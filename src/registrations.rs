@@ -93,6 +93,15 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         level_ended: crate::runtime::level_ended,
     });
 
+    // ── Settings ────────────────────────────────────────────────────────────
+
+    // The project's `physics` settings (how the simulation steps).
+    p.add(pulsar_settings::project::ProjectSettingsRegistration {
+        origin: p.origin(),
+        name: "physics.simulation",
+        register: crate::settings::register,
+    });
+
     // ── Scene rows ──────────────────────────────────────────────────────────
 
     // Bodies that push simulated water: each `PhysicsComponent` on the

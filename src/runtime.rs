@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
 use pulsar_events::EventHub;
+use pulsar_settings::project::Watch;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
@@ -64,6 +65,7 @@ use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
 use crate::physics_events::{self, EventIds};
+use crate::settings::SimConfig;
 use crate::sim::Sim;
 
 /// How long the simulation waits, at most, for the assets a mesh collider is
@@ -82,6 +84,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Inbox {
     parts: Vec<(usize, Part)>,
+    /// The project's settings, when they changed.
+    config: Option<SimConfig>,
     dt: f32,
     shutdown: bool,
 }
@@ -148,6 +152,8 @@ pub(crate) struct PhysicsSession {
     streams: Streams,
     /// The hub the physics events are registered on, and their ids there.
     events: Option<(EventHub, EventIds)>,
+    /// Reports a change of the project's physics settings.
+    settings: Watch,
     /// How long the first read has waited for a mesh collider's geometry.
     geometry_wait: f32,
 }
@@ -156,6 +162,7 @@ impl PhysicsSession {
     fn spawn(gravity: [f32; 3]) -> Self {
         let shared = Arc::new(Shared::default());
         let worker = Arc::clone(&shared);
+        let config = SimConfig::from_config(engine_state::settings::global_config());
         let thread = editor_task_queue::spawn_service(
             ServiceDescription::new(
                 "Physics simulation",
@@ -167,7 +174,7 @@ impl PhysicsSession {
             // Idle between frames with nothing to do; a busy step beats
             // at least this often.
             .heartbeat(Duration::from_secs(5)),
-            move |ctx| simulation_thread(worker, ctx, gravity),
+            move |ctx| simulation_thread(worker, ctx, gravity, config),
         )
         .map_err(|error| tracing::error!("could not start the physics thread: {error}"))
         .ok();
@@ -178,6 +185,7 @@ impl PhysicsSession {
             streams: Streams::default(),
             events: None,
             geometry_wait: 0.0,
+            settings: Watch::new(engine_state::settings::global_config(), crate::settings::OWNER),
         }
     }
 }
@@ -192,9 +200,15 @@ impl Drop for PhysicsSession {
     }
 }
 
-fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, gravity: [f32; 3]) {
+fn simulation_thread(
+    shared: Arc<Shared>,
+    ctx: &TaskContext,
+    gravity: [f32; 3],
+    mut config: SimConfig,
+) {
     profiling::set_thread_name("Pulsar-Physics");
     let mut sim = Sim::with_gravity(gravity);
+    sim.configure(config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
@@ -202,7 +216,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, gravity: [f32; 3]) 
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, dt, handled) = {
+        let (parts, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty() && inbox.dt == 0.0 && !inbox.shutdown {
                 inbox = shared
@@ -218,12 +232,17 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, gravity: [f32; 3]) 
             let handled = shared.submitted.load(Ordering::Acquire);
             (
                 std::mem::take(&mut inbox.parts),
+                inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
             )
         };
 
         ctx.set_idle(false);
+        if let Some(changed) = changed {
+            config = changed;
+            sim.configure(config);
+        }
         let started = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
@@ -240,6 +259,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, gravity: [f32; 3]) 
                     "the physics simulation panicked; it restarts from the scene on the next change"
                 );
                 sim = Sim::with_gravity(gravity);
+                sim.configure(config);
             }
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
@@ -406,6 +426,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         shared,
         streams,
         events: hub,
+        settings,
         ..
     } = session;
     let ids = hub.as_ref().map(|(_, ids)| ids);
@@ -424,6 +445,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         profiling::profile_scope!("Physics::Read");
         read_parts(world, streams, &moved, rescan_all)
     };
+    if settings.take() {
+        let config = SimConfig::from_config(engine_state::settings::global_config());
+        lock(&shared.inbox).config = Some(config);
+    }
     let seq = shared.submit(parts, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);

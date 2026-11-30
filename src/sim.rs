@@ -25,13 +25,8 @@ use rapier3d::prelude::*;
 
 use crate::behavior::{behaviors, Output, Part};
 use crate::math::vector;
+use crate::settings::SimConfig;
 
-/// Fixed simulation rate. Frames are accumulated into whole steps so the
-/// result does not depend on the frame rate.
-pub const STEP_SECONDS: f32 = 1.0 / 60.0;
-/// Most steps run for one frame's worth of time; beyond it time is dropped,
-/// not owed.
-const MAX_STEPS_PER_RUN: u32 = 5;
 /// The gravity of a level that sets none (World Settings' default).
 pub const GRAVITY: [f32; 3] = [0.0, -9.81, 0.0];
 
@@ -41,6 +36,21 @@ pub struct ColliderInfo {
     pub instance: Entity,
     pub owner: Entity,
     pub sensor: bool,
+}
+
+/// The project's sleeping policy on `body`: how long it rests before it
+/// sleeps, never with sleeping off. Only the delay changes, so a body whose
+/// component forbids sleeping (its thresholds) still never sleeps.
+fn apply_sleeping(config: SimConfig, body: &mut RigidBody) {
+    let activation = body.activation_mut();
+    activation.time_until_sleep = if config.sleeping {
+        config.sleep_delay
+    } else {
+        f32::INFINITY
+    };
+    if !config.sleeping {
+        body.wake_up(true);
+    }
 }
 
 /// One session's Rapier world.
@@ -53,6 +63,8 @@ pub struct Sim {
     pub multibody_joints: MultibodyJointSet,
     ccd: CCDSolver,
     params: IntegrationParameters,
+    /// How it steps (`configure`).
+    config: SimConfig,
     pub bodies: RigidBodySet,
     pub colliders: ColliderSet,
     /// The simulated body of each object (rigid body or character).
@@ -74,8 +86,7 @@ pub struct Sim {
 
 impl Default for Sim {
     fn default() -> Self {
-        let mut params = IntegrationParameters::default();
-        params.dt = STEP_SECONDS;
+        let params = IntegrationParameters::default();
         let (collision_tx, collisions) = channel();
         let (force_tx, _forces) = channel();
         let mut bodies = RigidBodySet::new();
@@ -89,6 +100,7 @@ impl Default for Sim {
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             params,
+            config: SimConfig::default(),
             bodies,
             colliders: ColliderSet::new(),
             owner_body: HashMap::new(),
@@ -110,6 +122,21 @@ impl Sim {
         Self {
             gravity,
             ..Self::default()
+        }
+    }
+
+    /// Step as `config` says from the next run on.
+    pub fn configure(&mut self, config: SimConfig) {
+        self.params.dt = config.step_seconds();
+        self.params.num_solver_iterations = config.solver_iterations;
+        self.params.max_ccd_substeps = config.ccd_substeps;
+        let sleep_changed = (config.sleeping, config.sleep_delay)
+            != (self.config.sleeping, self.config.sleep_delay);
+        self.config = config;
+        if sleep_changed {
+            for (_, body) in self.bodies.iter_mut() {
+                apply_sleeping(config, body);
+            }
         }
     }
 
@@ -145,7 +172,8 @@ impl Sim {
     }
 
     /// Insert a body for `owner` and remember it.
-    pub fn insert_body(&mut self, owner: Entity, body: RigidBody) -> RigidBodyHandle {
+    pub fn insert_body(&mut self, owner: Entity, mut body: RigidBody) -> RigidBodyHandle {
+        apply_sleeping(self.config, &mut body);
         let handle = self.bodies.insert(body);
         self.owner_body.insert(owner, handle);
         self.mark_dirty(owner);
@@ -194,8 +222,9 @@ impl Sim {
 
         self.accumulator += dt.clamp(0.0, 0.25);
         let mut steps = 0;
-        while self.accumulator >= STEP_SECONDS && steps < MAX_STEPS_PER_RUN {
-            self.accumulator -= STEP_SECONDS;
+        let step_seconds = self.config.step_seconds();
+        while self.accumulator >= step_seconds && steps < self.config.max_substeps {
+            self.accumulator -= step_seconds;
             steps += 1;
             profiling::profile_scope!("Physics::Step");
             for behavior in behaviors {
@@ -218,12 +247,12 @@ impl Sim {
                 &self.collector,
             );
         }
-        if steps == MAX_STEPS_PER_RUN {
+        if steps == self.config.max_substeps {
             self.accumulator = 0.0;
         }
         if steps > 0 {
             profiling::profile_scope!("Physics::Collect");
-            let seconds = steps as f32 * STEP_SECONDS;
+            let seconds = steps as f32 * step_seconds;
             for behavior in behaviors {
                 if let Some(after) = behavior.after_steps {
                     after(self, seconds, &mut out);
@@ -231,5 +260,66 @@ impl Sim {
             }
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod settings_tests {
+    use super::*;
+
+    fn falling_body(sim: &mut Sim, can_sleep: bool) -> RigidBodyHandle {
+        let body = RigidBodyBuilder::dynamic().can_sleep(can_sleep).build();
+        sim.insert_body(Entity::DANGLING, body)
+    }
+
+    #[test]
+    fn the_step_rate_and_the_step_limit_decide_how_much_one_run_simulates() {
+        let height = |config: SimConfig| {
+            let mut sim = Sim::with_gravity([0.0, -10.0, 0.0]);
+            sim.configure(config);
+            let handle = falling_body(&mut sim, true);
+            sim.bodies[handle].set_additional_mass(1.0, true);
+            sim.run(Vec::new(), 0.2);
+            sim.bodies[handle].translation().y
+        };
+        let defaults = SimConfig::default();
+        // 0.2 s is 12 steps at 60 Hz: five run by default, twelve allowed.
+        let capped = height(defaults);
+        let caught_up = height(SimConfig {
+            max_substeps: 16,
+            ..defaults
+        });
+        assert!(caught_up < capped, "{caught_up} {capped}");
+        // Twice the rate within the same five steps simulates half the time.
+        let faster = height(SimConfig {
+            step_hz: 120,
+            ..defaults
+        });
+        assert!(faster > capped, "{faster} {capped}");
+    }
+
+    #[test]
+    fn sleeping_follows_the_project_without_overriding_a_body_that_never_sleeps() {
+        let mut sim = Sim::default();
+        let before = falling_body(&mut sim, true);
+        let never = falling_body(&mut sim, false);
+        sim.configure(SimConfig {
+            sleeping: false,
+            ..SimConfig::default()
+        });
+        let after = falling_body(&mut sim, true);
+        for handle in [before, never, after] {
+            assert_eq!(
+                sim.bodies[handle].activation().time_until_sleep,
+                f32::INFINITY
+            );
+        }
+        sim.configure(SimConfig {
+            sleep_delay: 3.0,
+            ..SimConfig::default()
+        });
+        assert_eq!(sim.bodies[before].activation().time_until_sleep, 3.0);
+        assert!(sim.bodies[before].activation().normalized_linear_threshold >= 0.0);
+        assert!(sim.bodies[never].activation().normalized_linear_threshold < 0.0);
     }
 }

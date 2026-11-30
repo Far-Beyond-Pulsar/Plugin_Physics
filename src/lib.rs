@@ -32,6 +32,7 @@ mod math;
 mod physics_events;
 pub mod registrations;
 mod runtime;
+mod settings;
 mod sim;
 pub use components::*;
 #[cfg(feature = "editor")]

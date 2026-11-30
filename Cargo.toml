@@ -56,6 +56,8 @@ pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
+# The `project.physics` settings.
+pulsar_settings = { workspace = true }
 profiling = { workspace = true }
 # The simulation thread is a service in the engine's thread registry.
 editor_task_queue = { workspace = true }
