@@ -1,7 +1,7 @@
 //! The triangles a mesh collider is made from: the geometry an object shows,
 //! its own and that of every object under it in the hierarchy. A level's
 //! whole street becomes walkable with one `TriangleMesh` collider on the
-//! folder that holds it (Unreal's "use complex collision as simple", gathered
+//! folder that holds it (another engine's "use complex collision as simple", gathered
 //! per subtree).
 //!
 //! The triangles come from the engine's content geometry

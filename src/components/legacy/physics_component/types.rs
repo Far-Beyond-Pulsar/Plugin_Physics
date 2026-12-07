@@ -1,7 +1,7 @@
 use pulsar_reflection::{pulsar_type, ReflectError, ReflectResult};
 use serde::{Deserialize, Serialize};
 
-/// Unreal-style collision channels
+/// Conventional collision channels
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CollisionChannel {
     /// Dynamic world objects
@@ -76,7 +76,7 @@ fn deserialize_collision_channel_json(value: serde_json::Value) -> ReflectResult
 )]
 pub type RegisteredCollisionChannel = CollisionChannel;
 
-/// Unreal-style collision response type
+/// Conventional collision response type
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CollisionResponse {
     /// Ignore the channel completely
@@ -119,7 +119,7 @@ fn deserialize_collision_response_json(
 )]
 pub type RegisteredCollisionResponse = CollisionResponse;
 
-/// Unreal-style collision presets
+/// Conventional collision presets
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum CollisionPreset {
     /// Block all channels
