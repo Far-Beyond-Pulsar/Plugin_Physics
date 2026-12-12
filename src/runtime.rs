@@ -1123,12 +1123,12 @@ mod tests {
     struct TestFloor;
 
     inventory::submit! {
-        engine_backend::subsystems::render::helio_renderer::ContentGeometryRegistration {
+        engine_backend::subsystems::render::helio_renderer::PickRegistration {
             origin: pulsar_plugins::engine_origin!(),
             name: "physics.test_floor",
-            local_bounds: |_, _| None,
-            hit: |_, _, _, _| None,
-            triangles: |world, visit| {
+            shape: |_, _| None,
+            hit: None,
+            triangles: Some(|world, visit| {
                 for (object, _) in world.query::<&TestFloor>() {
                     let at = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
                     for triangle in [
@@ -1140,7 +1140,8 @@ mod tests {
                         }
                     }
                 }
-            },
+            }),
+            sub_objects: None,
         }
     }
 
