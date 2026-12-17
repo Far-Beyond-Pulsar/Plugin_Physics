@@ -136,6 +136,10 @@ struct Streams {
     /// Writes from runs before this submission are stale for the object.
     fences: HashMap<Entity, u64>,
     scratch: Vec<ComponentChange>,
+    /// Component writes the write-back made this frame, by behavior and
+    /// instance (`WriteCtx::wrote_component`); consumed by the next
+    /// `read_parts`, which skips an instance whose journal entries are all these.
+    self_component_writes: Vec<(&'static str, Entity)>,
 }
 
 /// A session's simulation: its thread, mailboxes, the component instances
@@ -569,6 +573,7 @@ fn apply(
         let mut ctx = WriteCtx {
             stale: &stale,
             written: &mut streams.self_writes,
+            component_writes: &mut streams.self_component_writes,
         };
         write_back(world, batch, &mut ctx);
     }
@@ -613,9 +618,38 @@ fn read_parts(
         match world.read_changes(&mut streams.components[index], &mut streams.scratch) {
             ChangeRead::Overflowed => touched.rescan = true,
             ChangeRead::Complete => {
+                // The write-backs this frame made to this behavior's components, per
+                // instance. Built only here (never on a rescan, which re-reads
+                // everything anyway), so the write path pays one `Vec::push` each.
+                let mut own: HashMap<Entity, u32> = HashMap::new();
+                for (name, instance) in &streams.self_component_writes {
+                    if *name == behavior.name {
+                        *own.entry(*instance).or_insert(0) += 1;
+                    }
+                }
+                // Entries per instance that are plain mutations, and instances with any
+                // other entry (insert, remove): those are never physics' own write-back.
+                let mut mutations: HashMap<Entity, u32> = HashMap::new();
+                let mut other: HashSet<Entity> = HashSet::new();
+                if !own.is_empty() {
+                    for change in &streams.scratch {
+                        if change.kind == ComponentChangeKind::Mutated {
+                            *mutations.entry(change.entity).or_insert(0) += 1;
+                        } else {
+                            other.insert(change.entity);
+                        }
+                    }
+                }
                 for change in &streams.scratch {
                     match change.kind {
                         ComponentChangeKind::Removed => touched.removed.push(change.entity),
+                        // Every entry of this instance is a write-back this frame made: the
+                        // simulation already has these values, so do not read the row again.
+                        ComponentChangeKind::Mutated
+                            if own.get(&change.entity).is_some_and(|ours| {
+                                mutations.get(&change.entity) == Some(ours)
+                                    && !other.contains(&change.entity)
+                            }) => {}
                         _ => touched.changed.push(change.entity),
                     }
                 }
@@ -625,6 +659,7 @@ fn read_parts(
             parts.push((index, part));
         }
     }
+    streams.self_component_writes.clear();
     parts
 }
 
@@ -674,6 +709,12 @@ pub fn wait_idle(state: &ComponentRuntimeState) {
         }
     }
 }
+
+#[cfg(test)]
+mod writeback_bench;
+
+#[cfg(test)]
+mod shared_micro;
 
 #[cfg(test)]
 mod tests {

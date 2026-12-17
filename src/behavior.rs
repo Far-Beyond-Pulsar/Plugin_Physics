@@ -99,6 +99,9 @@ pub fn behaviors() -> &'static [&'static PhysicsBehavior] {
 pub struct WriteCtx<'a> {
     pub(crate) stale: &'a dyn Fn(Entity) -> bool,
     pub(crate) written: &'a mut HashMap<Entity, Transform>,
+    /// Component writes made this frame by behavior and instance (see
+    /// [`WriteCtx::wrote_component`]).
+    pub(crate) component_writes: &'a mut Vec<(&'static str, Entity)>,
 }
 
 impl WriteCtx<'_> {
@@ -120,6 +123,15 @@ impl WriteCtx<'_> {
         edit(&mut transform);
         self.written.insert(owner, *transform);
         true
+    }
+
+    /// Record that this frame's write-back changed `behavior`'s component
+    /// `instance` (one call per `get_mut` guard that was written through).
+    /// SceneDB journals that write like anyone's; the driver uses the count to
+    /// recognise the entries physics made itself and not send the component
+    /// back to the simulation it came from (`crate::runtime::read_parts`).
+    pub fn wrote_component(&mut self, behavior: &'static str, instance: Entity) {
+        self.component_writes.push((behavior, instance));
     }
 }
 

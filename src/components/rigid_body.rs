@@ -330,11 +330,19 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
             continue;
         }
         if let Some(mut component) = world.get_mut::<RigidBodyComponent>(body.instance) {
+            let mut changed = false;
             if component.linear_velocity != body.linear {
                 component.linear_velocity = body.linear;
+                changed = true;
             }
             if component.angular_velocity != body.angular {
                 component.angular_velocity = body.angular;
+                changed = true;
+            }
+            // One guard written through is one journal entry; the driver matches the
+            // count so these entries are not sent back to the simulation.
+            if changed {
+                ctx.wrote_component(NAME, body.instance);
             }
         }
     }
@@ -355,3 +363,24 @@ inventory::submit! {
         write_back: Some(write_back),
     }
 }
+
+/// A write-back batch for the benchmark in `crate::runtime::writeback_bench`:
+/// every body moves by `step` along x and has a velocity that changes each call.
+#[cfg(test)]
+pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
+    let results: Vec<BodyOut> = bodies
+        .iter()
+        .map(|&(owner, instance)| BodyOut {
+            owner,
+            instance,
+            position: [step, 1.0, 0.0],
+            rotation: [0.0, step, 0.0],
+            linear: [step, 0.0, 0.0],
+            angular: [0.0, step, 0.0],
+        })
+        .collect();
+    Box::new(results)
+}
+
+#[cfg(test)]
+pub(crate) const BENCH_NAME: &str = NAME;
