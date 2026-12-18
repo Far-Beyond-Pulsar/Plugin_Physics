@@ -60,7 +60,7 @@ use pulsar_settings::project::Watch;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
-use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform};
+use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
@@ -132,7 +132,7 @@ struct Streams {
     links: Option<ChangeCursor>,
     transforms: Option<ChangeCursor>,
     /// The `Transform` physics last wrote per object.
-    self_writes: HashMap<Entity, Transform>,
+    self_writes: HashMap<Entity, TransformValue>,
     /// Writes from runs before this submission are stale for the object.
     fences: HashMap<Entity, u64>,
     scratch: Vec<ComponentChange>,
@@ -498,7 +498,7 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
             .map(|b| world.open_change_cursor_id((b.component)()))
             .collect();
         streams.links = Some(world.open_change_cursor::<ComponentOwner>());
-        streams.transforms = Some(world.open_change_cursor::<Transform>());
+        streams.transforms = Some(world.open_change_cursor_coalesced::<Transform>());
     }
     let mut moved = HashSet::new();
     let Some(cursor) = streams.transforms.as_mut() else {
@@ -513,7 +513,7 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
                     continue;
                 }
                 let entity = change.entity;
-                let now = world.get::<Transform>(entity).copied();
+                let now = world.get::<Transform>(entity).map(|t| t.load());
                 if now.is_some() && streams.self_writes.get(&entity) != now.as_ref() {
                     // A character's facing is gameplay's: turning it (the view, or the body
                     // toward its walk, every frame) is not a move. Counting it as one fenced
@@ -536,7 +536,7 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
 
 /// Whether `now` differs from `before` only in rotation and `entity` is a character
 /// controller's capsule, which the simulation never rotates.
-fn turned_character(world: &World, entity: Entity, before: &Transform, now: &Transform) -> bool {
+fn turned_character(world: &World, entity: Entity, before: &TransformValue, now: &TransformValue) -> bool {
     use pulsar_world_registry::pulsar_scene_model::attachments;
     before.position == now.position
         && before.scale == now.scale
@@ -740,10 +740,10 @@ mod tests {
         let e = world.spawn();
         world.insert(
             e,
-            Transform {
+            Transform::new(TransformValue {
                 position,
-                ..Transform::default()
-            },
+                ..TransformValue::default()
+            }),
         );
         e
     }
@@ -759,7 +759,7 @@ mod tests {
     }
 
     fn y(world: &World, e: Entity) -> f64 {
-        world.get::<Transform>(e).unwrap().position[1]
+        world.get::<Transform>(e).unwrap().load().position[1]
     }
 
     fn slab(world: &mut World) -> Entity {
@@ -788,7 +788,7 @@ mod tests {
             (0.9..1.1).contains(&rest),
             "box rests on the slab, y = {rest}"
         );
-        assert_eq!(world.get::<Transform>(ground).unwrap().position, [0.0; 3]);
+        assert_eq!(world.get::<Transform>(ground).unwrap().load().position, [0.0; 3]);
         let v = world
             .get::<RigidBodyComponent>(body)
             .unwrap()
@@ -846,9 +846,9 @@ mod tests {
         );
 
         // Teleporting the object moves the body there.
-        world.get_mut::<Transform>(owner).unwrap().position = [7.0, 100.0, 0.0];
+        world.get_mut::<Transform>(owner).unwrap().get_mut().position = [7.0, 100.0, 0.0];
         run(&mut world, &mut state, &hub, 0.1);
-        let t = world.get::<Transform>(owner).unwrap().position;
+        let t = world.get::<Transform>(owner).unwrap().load().position;
         assert!((t[0] - 7.0).abs() < 0.01 && t[1] > 90.0, "moved: {t:?}");
 
         // Making it static freezes it.
@@ -874,7 +874,7 @@ mod tests {
         run(&mut world, &mut state, &hub, 0.3);
         assert!(y(&world, late_collider) < 3.0, "falls without a shape");
         attach(&mut world, late_collider, ColliderComponent::default());
-        world.get_mut::<Transform>(late_collider).unwrap().position = [-5.0, 3.0, 0.0];
+        world.get_mut::<Transform>(late_collider).unwrap().get_mut().position = [-5.0, 3.0, 0.0];
 
         // Collider first (a static fixture), body added later.
         let late_body = object(&mut world, [5.0, 3.0, 0.0]);
@@ -1014,7 +1014,7 @@ mod tests {
         );
         run(&mut world, &mut state, &hub, 3.0);
 
-        let t = world.get::<Transform>(hero).unwrap().position;
+        let t = world.get::<Transform>(hero).unwrap().load().position;
         assert!(t[0] > 4.5, "walked through the trigger: {t:?}");
         let visitor = [DynValue::U64(hero.bits())];
         assert_eq!(entered.lock().unwrap().as_slice(), visitor);
@@ -1035,7 +1035,7 @@ mod tests {
         joint.connected_anchor = [0.0, 12.0, 0.0]; // world point
         attach(&mut world, pendulum, joint);
         run(&mut world, &mut state, &hub, 2.0);
-        let t = world.get::<Transform>(pendulum).unwrap().position;
+        let t = world.get::<Transform>(pendulum).unwrap().load().position;
         // Without the joint it would have fallen ~19 m.
         assert!(t[1] > 7.0, "held by the joint: {t:?}");
     }
@@ -1064,7 +1064,7 @@ mod tests {
             let thing = prop(&mut world, 2.0, shape, mass);
             // Let it settle on the slab first.
             run(&mut world, &mut state, &hub, 1.0);
-            let rest = world.get::<Transform>(thing).unwrap().position;
+            let rest = world.get::<Transform>(thing).unwrap().load().position;
             assert!((0.9..1.1).contains(&rest[1]), "rests on the slab: {rest:?}");
 
             let hero = object(&mut world, [0.0, 1.5, 0.0]);
@@ -1072,8 +1072,8 @@ mod tests {
             walker.desired_velocity = [3.0, 0.0, 0.0];
             attach(&mut world, hero, walker);
             run(&mut world, &mut state, &hub, 2.0);
-            let moved = world.get::<Transform>(thing).unwrap().position[0] - rest[0];
-            let hero_x = world.get::<Transform>(hero).unwrap().position[0];
+            let moved = world.get::<Transform>(thing).unwrap().load().position[0] - rest[0];
+            let hero_x = world.get::<Transform>(hero).unwrap().load().position[0];
             (moved, hero_x)
         };
         let (ball, hero_ball) = walk(crate::components::ColliderShape::Sphere, 2.0);
@@ -1096,7 +1096,7 @@ mod tests {
         let controller = attach(&mut world, hero, walker);
         run(&mut world, &mut state, &hub, 2.0);
 
-        let t = world.get::<Transform>(hero).unwrap().position;
+        let t = world.get::<Transform>(hero).unwrap().load().position;
         assert!(t[0] > 1.5, "walked: {t:?}");
         // Capsule 1.8 tall standing on a slab whose top is 0.5.
         assert!((1.3..1.6).contains(&t[1]), "stands on the ground: {t:?}");
@@ -1125,7 +1125,7 @@ mod tests {
         assert!(moved.is_empty() && !rescan);
         assert!(read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
         // Touching one component sends exactly that component.
-        world.get_mut::<Transform>(ground).unwrap().position = [1.0, 0.0, 0.0];
+        world.get_mut::<Transform>(ground).unwrap().get_mut().position = [1.0, 0.0, 0.0];
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.contains(&ground));
         assert!(!read_parts(&mut world, &mut streams, &moved, rescan).is_empty());

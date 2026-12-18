@@ -24,7 +24,7 @@ fn scene(n: usize) -> Scene {
         let owner = world.spawn();
         world.insert(
             owner,
-            Transform { position: [i as f64, 0.0, 0.0], ..Transform::default() },
+            Transform::new(TransformValue { position: [i as f64, 0.0, 0.0], ..TransformValue::default() }),
         );
         let instance = attachments::spawn_instance(&mut world, owner, NewInstance::new("bench")).unwrap();
         world.insert(instance, RigidBodyComponent::default());

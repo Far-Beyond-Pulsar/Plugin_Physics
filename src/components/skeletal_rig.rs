@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use helio_component::skinning::{skeletal_pose_access, SkeletalPose};
 use physics_api::{SkeletalJointKind, SkeletalMotion, SkeletalPhysicsAsset, SkeletalShape};
 use pulsar_scenedb::{component_id, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::Transform;
+use pulsar_world_registry::pulsar_scene_model::TransformValue;
 use rapier3d::prelude::*;
 
 use crate::behavior::{read_rows_with, Output, Part, PhysicsBehavior, Touched, WriteCtx};
@@ -28,7 +28,7 @@ struct RigRow {
     instance: Entity,
     owner: Entity,
     moved: bool,
-    transform: Transform,
+    transform: TransformValue,
     root_scale: [f32; 3],
     asset: Option<SkeletalPhysicsAsset>,
     bone_ids: Vec<String>,

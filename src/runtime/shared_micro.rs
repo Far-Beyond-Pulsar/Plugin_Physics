@@ -1,13 +1,13 @@
 //! What the write-back could cost with SceneDB's shared access, measured on a
-//! component laid out like `Transform` (48 bytes, f64x3 + f32x3 + f32x3). It
-//! uses a local type because `Transform` is not `SharedPlain` (that impl would
-//! live in `pulsar_scene_model`; see `.agents/PHYSICS_SHARED_ACCESS_PLAN.md`).
+//! component laid out like `Transform` (48 bytes, f64x3 + f32x3 + f32x3): a
+//! `SharedCell` over a local type, so the numbers do not depend on the scene
+//! model (see `.agents/PHYSICS_SHARED_ACCESS_PLAN.md`).
 //! Each pass writes every entity once and then drains the journal cursor, as
 //! the next frame's `read_moves` does. Nothing here changes what ships.
 //!
 //! cargo test --release -p physics_plugin shared_micro -- --ignored --nocapture --test-threads=1
 
-use pulsar_scenedb::{ChangeRead, Entity, SharedPlain, SharedWorld, World};
+use pulsar_scenedb::{ChangeRead, Entity, SharedCell, SharedPlain, SharedWorld, World};
 use std::time::Instant;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,7 +29,7 @@ fn world(n: usize) -> (World, Vec<Entity>) {
     let ids: Vec<Entity> = (0..n)
         .map(|i| {
             let e = world.spawn();
-            world.insert(e, value(i, 0));
+            world.insert(e, SharedCell::new(value(i, 0)));
             e
         })
         .collect();
@@ -69,11 +69,11 @@ fn shared_write_paths() {
         // A. today: exclusive get_mut, plain journal.
         let a = {
             let (mut w, ids) = world(n);
-            let mut cursor = w.open_change_cursor::<Xf>();
+            let mut cursor = w.open_change_cursor::<SharedCell<Xf>>();
             let mut out = Vec::new();
             run(n, 9, |p| {
                 for (i, &e) in ids.iter().enumerate() {
-                    *w.get_mut::<Xf>(e).unwrap() = value(i, p);
+                    w.get_mut::<SharedCell<Xf>>(e).unwrap().set(value(i, p));
                 }
                 out.clear();
                 w.read_changes(&mut cursor, &mut out) == ChangeRead::Overflowed
@@ -82,13 +82,13 @@ fn shared_write_paths() {
         // B. `shared_view` on the exclusive world (no gate), plain journal.
         let b = {
             let (mut w, ids) = world(n);
-            let mut cursor = w.open_change_cursor::<Xf>();
+            let mut cursor = w.open_change_cursor::<SharedCell<Xf>>();
             let mut out = Vec::new();
             run(n, 9, |p| {
                 {
                     let view = w.shared_view();
                     for (i, &e) in ids.iter().enumerate() {
-                        view.write(e, value(i, p)).unwrap();
+                        view.write::<SharedCell<Xf>>(e, value(i, p)).unwrap();
                     }
                 }
                 out.clear();
@@ -98,13 +98,13 @@ fn shared_write_paths() {
         // C. same, coalesced cursor.
         let c = {
             let (mut w, ids) = world(n);
-            let mut cursor = w.open_change_cursor_coalesced::<Xf>();
+            let mut cursor = w.open_change_cursor_coalesced::<SharedCell<Xf>>();
             let mut out = Vec::new();
             run(n, 9, |p| {
                 {
                     let view = w.shared_view();
                     for (i, &e) in ids.iter().enumerate() {
-                        view.write(e, value(i, p)).unwrap();
+                        view.write::<SharedCell<Xf>>(e, value(i, p)).unwrap();
                     }
                 }
                 out.clear();
@@ -114,12 +114,12 @@ fn shared_write_paths() {
         // D. `write_many` through a SharedWorld, coalesced cursor, one thread.
         let d = {
             let (mut w, ids) = world(n);
-            let mut cursor = w.open_change_cursor_coalesced::<Xf>();
+            let mut cursor = w.open_change_cursor_coalesced::<SharedCell<Xf>>();
             let shared = SharedWorld::new(w);
             let mut out = Vec::new();
             run(n, 9, |p| {
                 let items: Vec<(Entity, Xf)> = ids.iter().enumerate().map(|(i, &e)| (e, value(i, p))).collect();
-                shared.write_many(&items);
+                shared.write_many::<SharedCell<Xf>>(&items);
                 out.clear();
                 shared.exclusive().read_changes(&mut cursor, &mut out) == ChangeRead::Overflowed
             })
@@ -127,7 +127,7 @@ fn shared_write_paths() {
         // E. four threads, disjoint slices, `write_many`, coalesced cursor.
         let e = {
             let (mut w, ids) = world(n);
-            let mut cursor = w.open_change_cursor_coalesced::<Xf>();
+            let mut cursor = w.open_change_cursor_coalesced::<SharedCell<Xf>>();
             let shared = SharedWorld::new(w);
             let mut out = Vec::new();
             run(n, 9, |p| {
@@ -135,7 +135,7 @@ fn shared_write_paths() {
                 std::thread::scope(|s| {
                     for part in items.chunks(items.len().div_ceil(4)) {
                         let shared = &shared;
-                        s.spawn(move || shared.write_many(part));
+                        s.spawn(move || shared.write_many::<SharedCell<Xf>>(part));
                     }
                 });
                 out.clear();

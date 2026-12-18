@@ -33,7 +33,7 @@ use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
 use pulsar_scenedb::{component_id, Component, ComponentId, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner, Transform};
+use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner, Transform, TransformValue};
 
 use crate::physics_events::EventSpec;
 use crate::sim::Sim;
@@ -98,7 +98,7 @@ pub fn behaviors() -> &'static [&'static PhysicsBehavior] {
 /// moved since the run began are stale and must be skipped.
 pub struct WriteCtx<'a> {
     pub(crate) stale: &'a dyn Fn(Entity) -> bool,
-    pub(crate) written: &'a mut HashMap<Entity, Transform>,
+    pub(crate) written: &'a mut HashMap<Entity, TransformValue>,
     /// Component writes made this frame by behavior and instance (see
     /// [`WriteCtx::wrote_component`]).
     pub(crate) component_writes: &'a mut Vec<(&'static str, Entity)>,
@@ -112,7 +112,7 @@ impl WriteCtx<'_> {
         &mut self,
         world: &mut World,
         owner: Entity,
-        edit: impl FnOnce(&mut Transform),
+        edit: impl FnOnce(&mut TransformValue),
     ) -> bool {
         if (self.stale)(owner) {
             return false;
@@ -120,8 +120,9 @@ impl WriteCtx<'_> {
         let Some(mut transform) = world.get_mut::<Transform>(owner) else {
             return false;
         };
-        edit(&mut transform);
-        self.written.insert(owner, *transform);
+        let value = transform.get_mut();
+        edit(value);
+        self.written.insert(owner, *value);
         true
     }
 
@@ -165,7 +166,7 @@ impl Touched<'_> {
 pub struct Row<C> {
     pub instance: Entity,
     pub owner: Entity,
-    pub transform: Transform,
+    pub transform: TransformValue,
     /// Something other than physics changed the object's `Transform` (or
     /// this is the first read): put the simulated body there. Otherwise
     /// `transform` may be a frame behind the simulation and must not be used
@@ -197,7 +198,7 @@ fn row_of<T>(
     Some(Row {
         instance,
         owner,
-        transform: world.get::<Transform>(owner).copied().unwrap_or_default(),
+        transform: world.get::<Transform>(owner).map(|t| t.load()).unwrap_or_default(),
         moved: touched.rescan || touched.moved.contains(&owner),
         cfg,
     })
