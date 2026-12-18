@@ -28,6 +28,8 @@ pub struct LayerInspector {
     color: Entity<InputState>,
     description: Entity<InputState>,
     name_error: Option<&'static str>,
+    /// The document revision and the selected layer's texts last shown.
+    shown: (u64, [String; 3]),
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -125,6 +127,7 @@ impl LayerInspector {
             color,
             description,
             name_error: None,
+            shown: Default::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
@@ -134,17 +137,28 @@ impl LayerInspector {
     /// being typed in.
     fn sync_fields(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let layer = self.doc.read(cx).asset().layers[i].clone();
+        let link = self.doc.read(cx).link();
         let hex = layer.color.clone().unwrap_or_default();
-        for (input, text) in [
-            (&self.name, layer.name),
-            (&self.color, hex),
-            (&self.description, layer.description),
-        ] {
+        let texts = [layer.name, hex, layer.description];
+        let changed_by_others = self.shown.0 != link.revision;
+        for (n, (input, field)) in [
+            (&self.name, "name"),
+            (&self.color, "color"),
+            (&self.description, "description"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let text = &texts[n];
             let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
-            if !focused && input.read(cx).value().as_ref() != text.as_str() {
-                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            let forced = changed_by_others && self.shown.1[n] != *text;
+            if (forced || !focused) && input.read(cx).value().as_ref() != text.as_str() {
+                let text = text.clone();
+                input.update(cx, |input, cx| input.set_value_silent(text, window, cx));
             }
+            link.caret(input, &format!("layers/{i}/{field}"), window, cx);
         }
+        self.shown = (link.revision, texts);
         if !self
             .name
             .read(cx)

@@ -67,6 +67,21 @@ pub trait Asset: Clone + PartialEq + Send + 'static {
     /// What the file type is called in messages.
     const KIND: &'static str;
 
+    /// The fields that replicate between people editing the file (`*` is one
+    /// path segment, `**` the rest), as they appear in [`Self::shared_value`].
+    const SHARED_FIELDS: &'static [&'static str];
+
+    /// The asset as shared editing sees it: its file as JSON. Lists whose
+    /// items have no `id` give them one here, so they merge item by item.
+    fn shared_value(&self) -> Option<serde_json::Value> {
+        serde_json::from_str(&self.to_text()).ok()
+    }
+
+    /// The asset from what [`Self::shared_value`] gave.
+    fn from_shared(value: serde_json::Value) -> Result<Self, String> {
+        Self::parse(&value.to_string()).map(|(asset, _)| asset)
+    }
+
     /// A fresh asset, as the "new file" template creates one.
     fn new_default() -> Self;
 
@@ -137,5 +152,22 @@ mod tests {
                 assert_ne!(a, b);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_value_tests {
+    use super::layers::CollisionLayers;
+    use super::Asset;
+
+    #[test]
+    fn layers_come_back_from_their_shared_value() {
+        let mut layers = CollisionLayers::default();
+        layers.add(None);
+        layers.set_pair(0, 1, true);
+        let shared = layers.shared_value().unwrap();
+        let back = CollisionLayers::from_shared(shared.clone()).unwrap();
+        assert_eq!(back.shared_value().unwrap(), shared);
+        assert!(back.collides(0, 1));
     }
 }

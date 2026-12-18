@@ -62,6 +62,7 @@ impl MaterialEditor {
             }
             doc
         });
+        doc.update(cx, |d, cx| d.share(window, cx));
 
         let presets = cx.new(|cx| PresetsPanel::new(doc.clone(), window, cx));
         let preview = cx.new(|cx| PreviewPanel::new(doc.clone(), window, cx));

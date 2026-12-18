@@ -27,6 +27,8 @@ pub struct MaterialProperties {
     restitution: ScalarField<PhysicsMaterial>,
     density: ScalarField<PhysicsMaterial>,
     description: Entity<InputState>,
+    /// The document revision and description last shown.
+    shown_description: (u64, String),
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -118,6 +120,7 @@ impl MaterialProperties {
             restitution,
             density,
             description,
+            shown_description: Default::default(),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![subscription],
         }
@@ -304,20 +307,28 @@ impl Render for MaterialProperties {
         let theme = cx.theme().clone();
         let m = self.doc.read(cx).asset().clone();
 
-        // Controls follow the document: undo, redo and presets move them.
-        self.friction.sync(m.friction, window, cx);
-        self.restitution.sync(m.restitution, window, cx);
-        self.density.sync(m.density, window, cx);
+        // Controls follow the document: undo, redo, presets and others' edits
+        // move them.
+        let link = self.doc.read(cx).link();
+        self.friction.sync(m.friction, &link, window, cx);
+        self.restitution.sync(m.restitution, &link, window, cx);
+        self.density.sync(m.density, &link, window, cx);
         let focused = self
             .description
             .read(cx)
             .focus_handle(cx)
             .contains_focused(window, cx);
-        if !focused && self.description.read(cx).value().as_ref() != m.description.as_str() {
+        let forced =
+            self.shown_description.0 != link.revision && self.shown_description.1 != m.description;
+        if (forced || !focused)
+            && self.description.read(cx).value().as_ref() != m.description.as_str()
+        {
             let text = m.description.clone();
             self.description
-                .update(cx, |i, cx| i.set_value(text, window, cx));
+                .update(cx, |i, cx| i.set_value_silent(text, window, cx));
         }
+        self.shown_description = (link.revision, m.description.clone());
+        link.caret(&self.description, "description", window, cx);
 
         let issues = m.validate();
         let worst = issues.iter().map(|i| i.severity).max();

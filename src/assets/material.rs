@@ -459,6 +459,17 @@ const KNOWN_KEYS: [&str; 8] = [
 impl Asset for PhysicsMaterial {
     const KIND: &'static str = "physics material";
 
+    const SHARED_FIELDS: &'static [&'static str] = &[
+        "version",
+        "friction",
+        "restitution",
+        "friction_combine",
+        "restitution_combine",
+        "density",
+        "surface",
+        "description",
+    ];
+
     fn new_default() -> Self {
         Self::default()
     }

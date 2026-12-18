@@ -11,17 +11,42 @@
 //! merge key (a slider drag, typing in a field) collapse into one undo step.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::*;
 use plugin_editor_api::undo::lock;
 use plugin_editor_api::{DocumentId, SharedHistory, UndoEntry, UndoService};
+use ui::collab::{share_model, Change, ModelShare, SharedModel};
+use ui::input::InputState;
 
 use crate::assets::Asset;
 
-/// One undoable change: the asset on the other side of it.
+/// What `before` to `after` changed, as saved.
+fn record<A: Asset>(before: &A, after: &A) -> Change {
+    let value = |asset: &A| -> serde_json::Value { asset.shared_value().unwrap_or_default() };
+    Change::between(&value(before), &value(after))
+}
+
+/// Undo or redo `change` on the asset as it is now: fields others changed
+/// since keep their values.
+fn replay<A: Asset>(asset: &mut A, change: &Change, back: bool) {
+    let now: serde_json::Value = asset.shared_value().unwrap_or_default();
+    let next = if back {
+        change.revert(&now)
+    } else {
+        change.redo(&now)
+    };
+    match A::from_shared(next) {
+        Ok(replayed) => *asset = replayed,
+        Err(error) => tracing::warn!("couldn't undo or redo: {error}"),
+    }
+}
+
+/// One undoable change: the fields this person changed.
 pub struct AssetEdit<A> {
-    other: A,
+    change: Change,
+    kind: std::marker::PhantomData<fn() -> A>,
     label: &'static str,
     key: Option<&'static str>,
     /// How close together same-key edits must be to fold into this entry.
@@ -39,13 +64,14 @@ impl<A: Send + 'static> UndoEntry for AssetEdit<A> {
     }
 
     /// Edits with the same key in quick succession fold into the earliest,
-    /// whose `other` (the state before the whole run) is the one that matters.
+    /// which then undoes the whole run.
     fn merge(&mut self, next: &Self) -> bool {
         let same_gesture = self.key.is_some()
             && self.key == next.key
             && next.at.saturating_duration_since(self.at) < self.window;
         if same_gesture {
             self.at = next.at;
+            self.change.merge(&next.change);
         }
         same_gesture
     }
@@ -57,6 +83,66 @@ pub enum Status {
     Saved,
     Reverted,
     SaveFailed(String),
+}
+
+/// What a view needs to take part in shared editing of a document.
+#[derive(Clone, Default)]
+pub struct Link {
+    share: Option<Rc<ModelShare>>,
+    /// Changes whenever others' edits were taken into the document.
+    pub revision: u64,
+}
+
+impl Link {
+    /// Show others' carets in `input`, which edits the field called `name`.
+    pub fn caret<T: 'static>(
+        &self,
+        input: &Entity<InputState>,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<T>,
+    ) {
+        if let Some(share) = &self.share {
+            share.caret(input, name, window, cx);
+        }
+    }
+}
+
+impl<A: Asset> SharedModel for Document<A> {
+    fn shared_file(&self, _cx: &App) -> Option<PathBuf> {
+        self.path.clone().filter(|_| self.unreadable.is_none())
+    }
+
+    fn shared_snapshot(&self, _cx: &App) -> Option<serde_json::Value> {
+        if self.unreadable.is_some() {
+            return None;
+        }
+        self.asset.shared_value()
+    }
+
+    fn shared_apply(
+        &mut self,
+        model: serde_json::Value,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unreadable.is_some() {
+            return;
+        }
+        match A::from_shared(model) {
+            Ok(asset) => {
+                if asset == self.asset {
+                    return;
+                }
+                self.asset = asset;
+                self.remote_revision += 1;
+                self.remote_dirty = true;
+                self.status = None;
+                cx.notify();
+            }
+            Err(error) => tracing::warn!("physics: couldn't take a shared change: {error}"),
+        }
+    }
 }
 
 pub struct Document<A: Asset> {
@@ -72,9 +158,26 @@ pub struct Document<A: Asset> {
     /// See [`AssetEdit::window`]. Tests widen it: the window is measured in
     /// real time, so a slow machine would otherwise split a drag into steps.
     merge_window: Duration,
+    share: Option<Rc<ModelShare>>,
+    /// Counts the times others' edits replaced the asset.
+    remote_revision: u64,
+    /// Others' edits are not in the undo history, but are not saved either.
+    remote_dirty: bool,
 }
 
 impl<A: Asset> Document<A> {
+    /// Take part in shared editing of this file.
+    pub fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.share = Some(Rc::new(share_model(A::SHARED_FIELDS, window, cx)));
+    }
+
+    pub fn link(&self) -> Link {
+        Link {
+            share: self.share.clone(),
+            revision: self.remote_revision,
+        }
+    }
+
     /// A document for the file at `path`. A file that can't be read doesn't
     /// stop the editor opening: it shows the problem and refuses to save
     /// over it until [`Self::start_fresh`].
@@ -87,6 +190,9 @@ impl<A: Asset> Document<A> {
             unreadable: None,
             status: None,
             merge_window: MERGE_WINDOW,
+            share: None,
+            remote_revision: 0,
+            remote_dirty: false,
         };
         doc.load_from_disk();
         doc
@@ -152,7 +258,7 @@ impl<A: Asset> Document<A> {
     }
 
     pub fn is_dirty(&self) -> bool {
-        lock(&self.history).is_dirty()
+        self.remote_dirty || lock(&self.history).is_dirty()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -200,7 +306,8 @@ impl<A: Asset> Document<A> {
         }
         self.status = None;
         lock(&self.history).push(AssetEdit {
-            other: before,
+            change: record(&before, &self.asset),
+            kind: Default::default(),
             label,
             key: merge_key,
             window: self.merge_window,
@@ -214,7 +321,7 @@ impl<A: Asset> Document<A> {
         let asset = &mut self.asset;
         let done = lock(&history)
             .undo(|edit| {
-                std::mem::swap(asset, &mut edit.other);
+                replay(asset, &edit.change, true);
                 true
             })
             .is_some();
@@ -229,7 +336,7 @@ impl<A: Asset> Document<A> {
         let asset = &mut self.asset;
         let done = lock(&history)
             .redo(|edit| {
-                std::mem::swap(asset, &mut edit.other);
+                replay(asset, &edit.change, false);
                 true
             })
             .is_some();
@@ -243,11 +350,13 @@ impl<A: Asset> Document<A> {
     /// chose to give up on what was there).
     pub fn start_fresh(&mut self, cx: &mut Context<Self>) {
         self.unreadable = None;
+        self.remote_dirty = false;
         self.asset = A::new_default();
         lock(&self.history).clear();
         // Differs from the (unreadable) file on disk, so it's unsaved.
         lock(&self.history).push(AssetEdit {
-            other: A::new_default(),
+            change: Change::default(),
+            kind: Default::default(),
             label: "Start over",
             key: None,
             window: self.merge_window,
@@ -268,6 +377,7 @@ impl<A: Asset> Document<A> {
         match engine_fs::virtual_fs::write_file(&path, self.asset.to_text().as_bytes()) {
             Ok(()) => {
                 lock(&self.history).mark_saved();
+                self.remote_dirty = false;
                 self.status = Some(Status::Saved);
             }
             Err(error) => {
@@ -282,6 +392,7 @@ impl<A: Asset> Document<A> {
     pub fn revert(&mut self, cx: &mut Context<Self>) {
         self.load_from_disk();
         lock(&self.history).clear();
+        self.remote_dirty = false;
         self.status = Some(Status::Reverted);
         cx.notify();
     }
@@ -291,7 +402,7 @@ impl<A: Asset> Document<A> {
 mod tests {
     // Explicit imports: `super::*` would pull in `gpui::*`, whose own `test`
     // macro shadows the built-in `#[test]` attribute.
-    use super::{AssetEdit, Document, Instant, MERGE_WINDOW};
+    use super::{record, replay, AssetEdit, Document, Instant, MERGE_WINDOW};
     use crate::assets::material::PhysicsMaterial;
     use plugin_editor_api::undo::lock;
     use plugin_editor_api::SharedHistory;
@@ -307,7 +418,8 @@ mod tests {
             let before = asset.clone();
             asset.friction = value;
             lock(&history).push(AssetEdit {
-                other: before,
+                change: record(&before, asset),
+                kind: Default::default(),
                 label: "friction",
                 key,
                 window: MERGE_WINDOW,
@@ -324,31 +436,31 @@ mod tests {
         push(&mut asset, Some("friction"), 0.9);
         assert_eq!(lock(&history).len(), 2);
         lock(&history).undo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, true);
             true
         });
         assert_eq!(asset.friction, 0.7);
         lock(&history).redo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, false);
             true
         });
         lock(&history).undo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, true);
             true
         });
         lock(&history).undo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, true);
             true
         });
         assert_eq!(asset.friction, 0.4);
         lock(&history).redo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, false);
             true
         });
         assert_eq!(asset.friction, 0.7);
 
         let undone = lock(&history).undo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, true);
             true
         });
         assert!(undone.is_some());
@@ -357,7 +469,7 @@ mod tests {
             "undo restores the state before the drag"
         );
         let redone = lock(&history).redo(|edit| {
-            std::mem::swap(&mut asset, &mut edit.other);
+            replay(&mut asset, &edit.change, false);
             true
         });
         assert!(redone.is_some());
@@ -395,5 +507,19 @@ mod tests {
         assert_eq!(doc.asset().density, 5.0);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn undo_keeps_what_others_changed() {
+        let mut asset = PhysicsMaterial::default();
+        let before = asset.clone();
+        asset.friction = 0.9;
+        let change = record(&before, &asset);
+        // Someone else then edits another field.
+        asset.density = 5.0;
+        replay(&mut asset, &change, true);
+        assert_eq!((asset.friction, asset.density), (before.friction, 5.0));
+        replay(&mut asset, &change, false);
+        assert_eq!((asset.friction, asset.density), (0.9, 5.0));
     }
 }

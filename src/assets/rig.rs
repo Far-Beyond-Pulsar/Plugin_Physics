@@ -17,6 +17,38 @@ pub type RigIssue = Issue<()>;
 impl Asset for SkeletalPhysicsAsset {
     const KIND: &'static str = "skeletal physics asset";
 
+    const SHARED_FIELDS: &'static [&'static str] =
+        &["version", "skeletal_mesh", "bodies/**", "constraints/**"];
+
+    /// Bodies are keyed by bone and joints by the two bones they connect.
+    /// The added `id`s are ignored when reading the value back.
+    fn shared_value(&self) -> Option<Value> {
+        fn key(item: &mut Value, parts: &[&str]) {
+            let Value::Object(item) = item else {
+                return;
+            };
+            let id: Option<Vec<&str>> = parts
+                .iter()
+                .map(|part| {
+                    item.get(*part)
+                        .and_then(Value::as_str)
+                        .filter(|text| !text.is_empty())
+                })
+                .collect();
+            if let Some(id) = id.map(|id| id.join("|")) {
+                item.insert("id".into(), Value::String(id));
+            }
+        }
+        let mut value = serde_json::to_value(self).ok()?;
+        for body in value.get_mut("bodies")?.as_array_mut()? {
+            key(body, &["bone_id"]);
+        }
+        for joint in value.get_mut("constraints")?.as_array_mut()? {
+            key(joint, &["bone_id", "connected_bone_id"]);
+        }
+        Some(value)
+    }
+
     fn new_default() -> Self {
         Self::default()
     }

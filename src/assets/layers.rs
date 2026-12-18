@@ -618,6 +618,67 @@ impl CollisionLayers {
 impl Asset for CollisionLayers {
     const KIND: &'static str = "collision layers";
 
+    const SHARED_FIELDS: &'static [&'static str] = &["version", "layers/**"];
+
+    /// Each layer is keyed by its name, and `collides_with` is a set, so two
+    /// people toggling different pairs both keep their toggle.
+    fn shared_value(&self) -> Option<Value> {
+        let mut value: Value = serde_json::from_str(&self.to_text()).ok()?;
+        for layer in value.get_mut("layers")?.as_array_mut()? {
+            let Value::Object(entry) = layer else {
+                continue;
+            };
+            let Some(name) = entry
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+            else {
+                continue;
+            };
+            if entry.contains_key("id") {
+                continue;
+            }
+            entry.insert("id".into(), Value::String(name));
+            let set: Map<String, Value> = entry
+                .get("collides_with")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|other| (other.to_string(), Value::Bool(true)))
+                .collect();
+            entry.insert("collides_with".into(), Value::Object(set));
+        }
+        Some(value)
+    }
+
+    fn from_shared(mut value: Value) -> Result<Self, String> {
+        if let Some(layers) = value.get_mut("layers").and_then(Value::as_array_mut) {
+            let names: Vec<String> = layers
+                .iter()
+                .filter_map(|layer| layer.get("name").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect();
+            for layer in layers {
+                let Value::Object(entry) = layer else {
+                    continue;
+                };
+                if entry.get("id").is_some() && entry.get("id") == entry.get("name") {
+                    entry.remove("id");
+                }
+                if let Some(Value::Object(set)) = entry.get("collides_with") {
+                    let mut list: Vec<String> = set.keys().cloned().collect();
+                    list.sort_by_key(|other| {
+                        names.iter().position(|n| n == other).unwrap_or(names.len())
+                    });
+                    entry.insert("collides_with".into(), json!(list));
+                }
+            }
+        }
+        Self::parse(&value.to_string()).map(|(asset, _)| asset)
+    }
+
     fn new_default() -> Self {
         Self::default()
     }

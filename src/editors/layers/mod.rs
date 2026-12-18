@@ -52,6 +52,11 @@ pub struct LayersEditor {
     pub(crate) doc: Entity<Document<CollisionLayers>>,
     workspace: Entity<Workspace>,
     focus_handle: FocusHandle,
+    _follow: Subscription,
+}
+
+fn layer_names(layers: &CollisionLayers) -> Vec<String> {
+    layers.layers.iter().map(|l| l.name.clone()).collect()
 }
 
 impl LayersEditor {
@@ -68,6 +73,7 @@ impl LayersEditor {
             }
             doc
         });
+        doc.update(cx, |d, cx| d.share(window, cx));
         // Start with the first layer selected so the inspector isn't empty.
         let sel = cx.new(|_| LayerSelection::default());
         sel.update(cx, |s, cx| s.select(Some(0), cx));
@@ -94,10 +100,32 @@ impl LayersEditor {
             cx,
         );
 
+        // Others' edits can add, remove or move layers: keep the selection on
+        // the same layer.
+        let mut seen = (0, layer_names(doc.read(cx).asset()));
+        let selection = sel.clone();
+        let follow = cx.observe(&doc, move |_, doc, cx| {
+            let (revision, names) = {
+                let doc = doc.read(cx);
+                (doc.link().revision, layer_names(doc.asset()))
+            };
+            if revision != seen.0 {
+                let moved = selection
+                    .read(cx)
+                    .current(seen.1.len())
+                    .and_then(|i| names.iter().position(|n| *n == seen.1[i]));
+                if let Some(i) = moved {
+                    selection.update(cx, |s, cx| s.select(Some(i), cx));
+                }
+            }
+            seen = (revision, names);
+        });
+
         Self {
             doc,
             workspace,
             focus_handle: cx.focus_handle(),
+            _follow: follow,
         }
     }
 

@@ -7,7 +7,7 @@ use ui::{h_flex, ActiveTheme, Disableable, Sizable};
 
 use crate::assets::Asset;
 
-use super::document::Document;
+use super::document::{Document, Link};
 
 /// What a [`ScalarField`] edits and how.
 pub struct ScalarSpec<A: Asset> {
@@ -40,6 +40,8 @@ pub struct ScalarField<A: Asset> {
     slider: Entity<SliderState>,
     input: Entity<InputState>,
     spec: ScalarSpec<A>,
+    /// The document revision and value last shown.
+    shown: (u64, f32),
     _subscriptions: Vec<Subscription>,
 }
 
@@ -128,13 +130,24 @@ impl<A: Asset> ScalarField<A> {
             slider,
             input,
             spec,
+            shown: (0, initial),
             _subscriptions: subscriptions,
         }
     }
 
     /// Bring the controls to `value` (the document's). Cheap when they
-    /// already show it; leaves the typed field alone while it has focus.
-    pub fn sync<V: 'static>(&self, value: f32, window: &mut Window, cx: &mut Context<V>) {
+    /// already show it; leaves the typed field alone while it has focus,
+    /// unless someone else changed the value.
+    pub fn sync<V: 'static>(
+        &mut self,
+        value: f32,
+        link: &Link,
+        window: &mut Window,
+        cx: &mut Context<V>,
+    ) {
+        let forced = self.shown.0 != link.revision && self.shown.1 != value;
+        self.shown = (link.revision, value);
+        link.caret(&self.input, self.spec.key, window, cx);
         let target = value.clamp(self.spec.min, self.spec.max);
         if (self.slider.read(cx).value().end() - target).abs() > 1e-5 {
             self.slider
@@ -151,8 +164,9 @@ impl<A: Asset> ScalarField<A> {
             .trim()
             .parse::<f32>()
             .is_ok_and(|v| (v - value).abs() < 1e-6);
-        if !focused && current != text && !same_number {
-            self.input.update(cx, |i, cx| i.set_value(text, window, cx));
+        if (forced || !focused) && current != text && !same_number {
+            self.input
+                .update(cx, |i, cx| i.set_value_silent(text, window, cx));
         }
     }
 

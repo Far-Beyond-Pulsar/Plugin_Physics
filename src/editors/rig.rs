@@ -74,13 +74,31 @@ impl RigEditor {
                 }
             },
         );
+        doc.update(cx, |d, cx| d.share(window, cx));
+        let mut shown_mesh = doc.read(cx).asset().skeletal_mesh.clone();
+        let follow = cx.observe_in(&doc, window, move |this: &mut Self, doc, window, cx| {
+            let mesh = doc.read(cx).asset().skeletal_mesh.clone();
+            if mesh == shown_mesh {
+                return;
+            }
+            shown_mesh = mesh.clone();
+            // Undo or someone else's edit: the box and the skeleton follow.
+            let typed = SkeletalMeshId::parse(this.mesh_id.read(cx).value().trim());
+            if typed.as_ref() != Some(&mesh) {
+                this.mesh_id.update(cx, |input, cx| {
+                    input.set_value_silent(mesh.to_string(), window, cx)
+                });
+            }
+            this.reload_skeleton(cx);
+            cx.notify();
+        });
         let mut this = Self {
             doc,
             mesh_id,
             skeleton: None,
             load_error: None,
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![id_subscription],
+            _subscriptions: vec![id_subscription, follow],
         };
         this.reload_skeleton(cx);
         this
@@ -658,7 +676,9 @@ impl ui::dock::Panel for RigEditor {
 }
 
 impl Render for RigEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let link = self.doc.read(cx).link();
+        link.caret(&self.mesh_id, "skeletal_mesh", window, cx);
         let theme = cx.theme().clone();
         let toolbar = self.render_toolbar(cx);
         let banners = file_banners("physasset", &self.doc, cx);
