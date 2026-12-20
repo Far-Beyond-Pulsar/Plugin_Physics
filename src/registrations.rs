@@ -117,6 +117,20 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         derivation: None,
     });
 
+    // Colliders that displace simulated fog: each `ColliderComponent` flagged
+    // `fog_obstacle` derives an obstacle source row under neural fog's api
+    // (`helio_neural_fog_api::NEURAL_FOG_OBSTACLE_SOURCES_BUFFER`), which the
+    // neural fog plugin's join reads. Physics only provides the rows; it has
+    // no join of its own.
+    p.add(engine_backend::scene::SceneRowsRegistration {
+        origin: p.origin(),
+        name: "physics.neural_fog_obstacles",
+        register_columns: |store, device| {
+            crate::components::fog_obstacle::NeuralFogObstacleSourceRow::register_gpu_columns_growable(store, 64, device);
+        },
+        derivation: None,
+    });
+
     // ── Files ───────────────────────────────────────────────────────────────
 
     // The plugin's `examples/` folder: example materials, collision layer

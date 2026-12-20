@@ -125,6 +125,11 @@ pub struct ColliderComponent {
     /// Reports overlaps instead of blocking.
     #[property(category = "Filtering")]
     pub is_trigger: bool,
+    /// Displaces simulated fog (neural fog): the collider acts as a hard
+    /// wall the medium flows around. Primitive shapes only; mesh and convex
+    /// hull colliders derive no row.
+    #[property(category = "Filtering")]
+    pub fog_obstacle: bool,
     /// Project-relative path of a `.physmat` asset. Empty: engine defaults.
     #[property(category = "Filtering")]
     pub physics_material: PhysicsMaterialPath,
@@ -145,6 +150,7 @@ impl Default for ColliderComponent {
             axis: ColliderAxis::Y,
             mesh: CollisionMeshPath::default(),
             is_trigger: false,
+            fog_obstacle: false,
             physics_material: PhysicsMaterialPath::default(),
             layer: "Default".into(),
         }

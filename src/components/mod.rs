@@ -8,6 +8,7 @@
 mod character_controller;
 mod collider;
 mod collider_geometry;
+pub mod fog_obstacle;
 mod force_field;
 mod joint;
 pub mod legacy;

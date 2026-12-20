@@ -43,7 +43,10 @@ draws rigs and checks bone edits against it).
 Pulsar-Native#1605). Levels still carry them and a `PhysicsComponent` on the
 `WaterSim` channel pushes simulated water (its `WaterHitboxSourceRow`, under
 the water plugin's api), but the simulation reads the five components above;
-they go once `level_migrate` moves levels to them. A game links
+they go once `level_migrate` moves levels to them. A `ColliderComponent`
+flagged `fog_obstacle` likewise derives an obstacle row for the neural fog
+plugin's simulation (under its api): the collider acts as a hard wall the
+simulated fog is displaced around. A game links
 it without `editor`, so it builds the components, the simulation and the
 asset models but no editor; the editor links it with `editor` and `builtin`.
 A DLL build (`editor` without `builtin`) is loaded by the editor's plugin

@@ -46,7 +46,7 @@ category = "Physics"
 world_registered = true
 own_gpu_columns = false
 owner = "physics_plugin::components::collider"
-disposition = "non-render: physics plugin data (a collision shape, attached to its object's body or static); the plugin's runtime reads its change journal and sends what changed to its Rapier counterpart on the simulation thread. Nothing on the GPU reads it"
+disposition = "non-render: physics plugin data (a collision shape, attached to its object's body or static); the plugin's runtime reads its change journal and sends what changed to its Rapier counterpart on the simulation thread. Its GPU row is the derived NeuralFogObstacleSourceRow (neural fog's api): a collider flagged `fog_obstacle` displaces simulated fog as a hard wall"
 target_contract = "Phase 5; 04-state-notifications.md"
 test = "plugins/vendor/physics_plugin/src/runtime.rs (a_dynamic_box_falls_onto_a_static_collider_through_scenedb, colliders_and_bodies_find_each_other_in_either_order, a_trigger_reports_who_entered_it)"
 status = "verified"
@@ -115,6 +115,20 @@ test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_ch
 status = "verified"
 
 [[schema]]
+type = "NeuralFogObstacleSourceRow"
+path = "physics_plugin::components::fog_obstacle::NeuralFogObstacleSourceRow"
+buffers = ["neural_fog_obstacle_sources"]
+clears_on_remove = true
+releases_var_len = false
+registered = true
+writer = "ColliderComponent's derived GPU registration (edge softness, strength, the interaction flag, the shape kind, its centre, dimensions and axis; zero unless enabled, flagged `fog_obstacle` and not a trigger), on every insert, write, removal and replay"
+owner = "physics_plugin::components::fog_obstacle"
+disposition = "keep: the neural fog join's obstacle input; colliders displace simulated fog as hard walls"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/physics_plugin/src/components/fog_obstacle.rs (only_flagged_non_trigger_colliders_interact, the_row_is_neural_fogs_obstacle_source_row, each_primitive_shape_encodes_its_kind_and_dimensions)"
+status = "verified"
+
+[[schema]]
 type = "PhysicsComponentGpuMirror"
 path = "physics_plugin::components::legacy::physics_component::component::PhysicsComponentGpuMirror"
 buffers = []
@@ -152,6 +166,16 @@ owner = "physics_plugin::components::legacy::physics_component::water"
 disposition = "keep: PhysicsComponent's water interaction, derived on every write; the environment join reads it into water_hitboxes"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
+status = "verified"
+
+[[buffer]]
+key = "neural_fog_obstacle_sources"
+producers = ["NeuralFogObstacleSourceRow"]
+consumers = []
+owner = "physics_plugin::components::fog_obstacle"
+disposition = "keep: ColliderComponent's fog interaction, derived on every write; the neural fog join reads it into its obstacle rows"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/physics_plugin/src/components/fog_obstacle.rs (the_row_is_neural_fogs_obstacle_source_row)"
 status = "verified"
 
 # ── Lifecycle call sites ────────────────────────────────────────

@@ -72,6 +72,8 @@ physics_api = { workspace = true }
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
 # Water's api: the hitbox rows bodies on the WaterSim channel derive.
 helio-water-api = { workspace = true }
+# Neural fog's api: the obstacle rows colliders flagged `fog_obstacle` derive.
+helio-neural-fog-api = { workspace = true }
 pulsar_scenedb_derive = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"] }
 # `#[derive(SceneStore)]` output names `::wgpu` directly.
