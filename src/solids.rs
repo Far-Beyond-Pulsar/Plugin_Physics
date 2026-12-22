@@ -60,8 +60,10 @@ impl ColliderSolids {
 
     /// Takes over what is fixed in `sim` now.
     pub fn note(&self, sim: &Sim) {
+        // The ground of other plugins (`crate::ground`) is theirs to tell.
         let fixed = |collider: &Collider| {
-            collider.is_enabled()
+            collider.user_data != crate::ground::GROUND
+                && collider.is_enabled()
                 && !collider.is_sensor()
                 && collider
                     .parent()
@@ -308,6 +310,13 @@ mod tests {
                     .all(|(a, b)| near(a[0], b[0]) && near(a[1], b[1])),
             "{spans:?}, expected {expected:?}"
         );
+    }
+
+    /// Ground that another plugin tells of is not told of twice.
+    #[test]
+    fn other_plugins_ground_is_not_a_collider_of_this_one() {
+        let ground = ColliderBuilder::cuboid(2.0, 0.5, 2.0).user_data(crate::ground::GROUND);
+        close(&open(&noted(vec![ground.build()]), 0.5, 0.5), &[]);
     }
 
     /// Two triangles over the square from -2 to 2 at `height`, looking `up`.
