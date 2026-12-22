@@ -340,7 +340,7 @@ impl LayerInspector {
                     rust_i18n::t!("Physics.Inspector.Collides").to_string(),
                     format!("0x{mask:08X}"),
                 ))
-                .child(row("", binary(mask))),
+                .child(row(String::new(), binary(mask))),
             cx,
         )
     }
