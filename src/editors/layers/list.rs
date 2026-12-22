@@ -29,11 +29,18 @@ pub struct LayersList {
     _subscriptions: Vec<Subscription>,
 }
 
-dock_panel!(LayersList, "physics-layers-list", "Layers");
+dock_panel!(
+    LayersList,
+    "physics-layers-list",
+    rust_i18n::t!("Physics.List.Title").to_string()
+);
 
 impl LayersList {
     pub fn new(doc: Doc, sel: Sel, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter layers…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(rust_i18n::t!("Physics.List.Filter").to_string())
+        });
         let subscriptions = vec![
             cx.subscribe_in(&search, window, |_this, _i, event: &InputEvent, _w, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -184,7 +191,7 @@ impl Render for LayersList {
                             })
                             .text_color(theme.foreground)
                             .child(if layer.name.is_empty() {
-                                "(unnamed)".to_string()
+                                rust_i18n::t!("Physics.Common.Unnamed").to_string()
                             } else {
                                 layer.name.clone()
                             }),
@@ -205,7 +212,7 @@ impl Render for LayersList {
                                     .icon(IconName::ArrowUp)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Move up (Alt+Up)")
+                                    .tooltip(rust_i18n::t!("Physics.List.MoveUpTip").to_string())
                                     .on_click(move |_, _, cx| {
                                         move_layer(&up_doc, &up_sel, i, -1, cx)
                                     }),
@@ -215,7 +222,7 @@ impl Render for LayersList {
                                     .icon(IconName::ArrowDown)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Move down (Alt+Down)")
+                                    .tooltip(rust_i18n::t!("Physics.List.MoveDownTip").to_string())
                                     .on_click(move |_, _, cx| {
                                         move_layer(&down_doc, &down_sel, i, 1, cx)
                                     }),
@@ -225,7 +232,7 @@ impl Render for LayersList {
                                     .icon(IconName::Copy)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Duplicate (Ctrl+D)")
+                                    .tooltip(rust_i18n::t!("Physics.List.DuplicateTip").to_string())
                                     .on_click(move |_, _, cx| {
                                         duplicate_layer(&dup_doc, &dup_sel, i, cx)
                                     }),
@@ -235,7 +242,7 @@ impl Render for LayersList {
                                     .icon(IconName::Trash)
                                     .ghost()
                                     .xsmall()
-                                    .tooltip("Delete (Del)")
+                                    .tooltip(rust_i18n::t!("Physics.List.DeleteTip").to_string())
                                     .on_click(move |_, _, cx| {
                                         remove_layer(&del_doc, &del_sel, i, cx)
                                     }),
@@ -250,9 +257,13 @@ impl Render for LayersList {
                             .text_color(theme.muted_foreground)
                             .tooltip({
                                 move |window, cx| {
-                                    ui::tooltip::Tooltip::new(format!(
-                                        "Collides with {count} layer(s)"
-                                    ))
+                                    ui::tooltip::Tooltip::new(
+                                        rust_i18n::t!(
+                                            "Physics.List.CollidesWithCount",
+                                            count = count
+                                        )
+                                        .to_string(),
+                                    )
                                     .build(window, cx)
                                 }
                             })
@@ -268,11 +279,14 @@ impl Render for LayersList {
         let body = if rows.is_empty() {
             let (title, hint) = if len == 0 {
                 (
-                    "No layers",
-                    "Add a layer to start building the collision matrix",
+                    rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
+                    rust_i18n::t!("Physics.List.NoLayersHint").to_string(),
                 )
             } else {
-                ("No matches", "No layer name contains that text")
+                (
+                    rust_i18n::t!("Physics.List.NoMatches").to_string(),
+                    rust_i18n::t!("Physics.List.NoMatchesHint").to_string(),
+                )
             };
             div()
                 .flex_1()
@@ -298,7 +312,7 @@ impl Render for LayersList {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_key_down(e, cx)))
             .child(panel_header(
                 IconName::List,
-                "Layers",
+                rust_i18n::t!("Physics.List.Title").to_string(),
                 Some(
                     if at_limit {
                         Tag::warning()
@@ -335,14 +349,14 @@ impl Render for LayersList {
                     .child(
                         Button::new("layers-add")
                             .icon(IconName::Plus)
-                            .label("Add")
+                            .label(rust_i18n::t!("Physics.Common.Add").to_string())
                             .primary()
                             .small()
                             .disabled(at_limit)
                             .tooltip(if at_limit {
-                                "The engine's collision groups hold 32 layers"
+                                rust_i18n::t!("Physics.List.Limit").to_string()
                             } else {
-                                "Add a layer"
+                                rust_i18n::t!("Physics.List.AddLayer").to_string()
                             })
                             .on_click(move |_, _, cx| add_layer(&add_doc, &add_sel, cx)),
                     ),

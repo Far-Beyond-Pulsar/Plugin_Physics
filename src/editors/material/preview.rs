@@ -47,7 +47,11 @@ pub struct PreviewPanel {
     _subscriptions: Vec<Subscription>,
 }
 
-dock_panel!(PreviewPanel, "physics-material-preview", "Preview");
+dock_panel!(
+    PreviewPanel,
+    "physics-material-preview",
+    rust_i18n::t!("Physics.Preview.Title").to_string()
+);
 
 impl PreviewPanel {
     pub fn new(doc: Doc, _window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -110,7 +114,11 @@ impl PreviewPanel {
     ) -> impl IntoElement {
         let buttons = AGAINST.iter().enumerate().map(|(i, name)| {
             Button::new(SharedString::from(format!("{id}-{name}")))
-                .label(*name)
+                .label(if *name == "Itself" {
+                    rust_i18n::t!("Physics.Preview.Itself").to_string()
+                } else {
+                    name.to_string()
+                })
                 .ghost()
                 .xsmall()
                 .selected(i == current)
@@ -122,7 +130,7 @@ impl PreviewPanel {
         h_flex().gap_0p5().flex_wrap().children(buttons)
     }
 
-    fn card(title: &'static str, subtitle: &'static str, cx: &App) -> Div {
+    fn card(title: String, subtitle: String, cx: &App) -> Div {
         let t = cx.theme();
         v_flex()
             .flex_1()
@@ -186,98 +194,121 @@ impl PreviewPanel {
                 .child(text)
         };
 
-        Self::card("Bounce", "A ball dropped onto the surface", cx)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(caption("Against", cx))
-                    .child(self.against_picker(
-                        "bounce-against",
-                        self.bounce_against,
-                        |this, i| this.bounce_against = i,
-                        cx,
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(caption("Drop height", cx))
-                    .child(div().flex_1().child(Slider::new(&self.drop_height)))
-                    .child(
-                        div()
-                            .w(px(52.0))
-                            .child(mono(format!("{height:.2} m"), &theme)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                        Tag::info()
-                            .small()
-                            .child(format!("e = {e:.2} ({})", contact.restitution_rule.label())),
-                    )
-                    .child(mono(
-                        match bounces {
-                            0 => "does not bounce".to_string(),
-                            n if n >= 48 => "48+ bounces".to_string(),
-                            n => format!("{n} bounce{}", if n == 1 { "" } else { "s" }),
-                        },
-                        &theme,
-                    ))
-                    .children(first.map(|peak| mono(format!("first rebound {peak:.2} m"), &theme)))
-                    .child(mono(
-                        settle.map_or("never settles".to_string(), |t| {
-                            format!("rests after {t:.1} s")
-                        }),
-                        &theme,
-                    )),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(190.0))
-                    .child(
-                        gpui::canvas(
-                            |bounds, _window, _cx| bounds,
-                            move |_bounds, bounds, window, _cx| plot.paint(bounds, window),
+        Self::card(
+            rust_i18n::t!("Physics.Preview.Bounce").to_string(),
+            rust_i18n::t!("Physics.Preview.BounceSubtitle").to_string(),
+            cx,
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(caption(
+                    rust_i18n::t!("Physics.Preview.Against").to_string(),
+                    cx,
+                ))
+                .child(self.against_picker(
+                    "bounce-against",
+                    self.bounce_against,
+                    |this, i| this.bounce_against = i,
+                    cx,
+                )),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(caption(
+                    rust_i18n::t!("Physics.Preview.DropHeight").to_string(),
+                    cx,
+                ))
+                .child(div().flex_1().child(Slider::new(&self.drop_height)))
+                .child(
+                    div()
+                        .w(px(52.0))
+                        .child(mono(format!("{height:.2} m"), &theme)),
+                ),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(Tag::info().small().child(format!(
+                    "e = {e:.2} ({})",
+                    crate::editors::labels::rule(contact.restitution_rule)
+                )))
+                .child(mono(
+                    match bounces {
+                        0 => rust_i18n::t!("Physics.Preview.NoBounce").to_string(),
+                        n if n >= 48 => rust_i18n::t!("Physics.Preview.ManyBounces").to_string(),
+                        1 => rust_i18n::t!("Physics.Preview.OneBounce", count = 1).to_string(),
+                        n => rust_i18n::t!("Physics.Preview.Bounces", count = n).to_string(),
+                    },
+                    &theme,
+                ))
+                .children(first.map(|peak| {
+                    mono(
+                        rust_i18n::t!(
+                            "Physics.Preview.FirstRebound",
+                            metres = format!("{peak:.2}")
                         )
-                        .size_full(),
+                        .to_string(),
+                        &theme,
                     )
-                    .child(axis_label(
-                        format!("{height:.1} m"),
-                        4.0,
-                        PLOT_TOP - 7.0,
-                        &theme,
-                    ))
-                    .child(axis_label(
-                        format!("{:.1} m", height * 0.5),
-                        4.0,
-                        190.0 * 0.5 - 6.0,
-                        &theme,
-                    ))
-                    .child(axis_label(
-                        "0".to_string(),
-                        24.0,
-                        190.0 - PLOT_BOTTOM - 7.0,
-                        &theme,
-                    ))
-                    .child(
-                        div()
-                            .absolute()
-                            .right(px(PLOT_RIGHT))
-                            .bottom(px(3.0))
-                            .text_size(px(10.5))
-                            .font_family(MONO)
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{duration:.1} s")),
+                }))
+                .child(mono(
+                    settle.map_or(
+                        rust_i18n::t!("Physics.Preview.NeverSettles").to_string(),
+                        |t| {
+                            rust_i18n::t!("Physics.Preview.RestsAfter", seconds = format!("{t:.1}"))
+                                .to_string()
+                        },
                     ),
-            )
+                    &theme,
+                )),
+        )
+        .child(
+            div()
+                .relative()
+                .w_full()
+                .h(px(190.0))
+                .child(
+                    gpui::canvas(
+                        |bounds, _window, _cx| bounds,
+                        move |_bounds, bounds, window, _cx| plot.paint(bounds, window),
+                    )
+                    .size_full(),
+                )
+                .child(axis_label(
+                    format!("{height:.1} m"),
+                    4.0,
+                    PLOT_TOP - 7.0,
+                    &theme,
+                ))
+                .child(axis_label(
+                    format!("{:.1} m", height * 0.5),
+                    4.0,
+                    190.0 * 0.5 - 6.0,
+                    &theme,
+                ))
+                .child(axis_label(
+                    "0".to_string(),
+                    24.0,
+                    190.0 - PLOT_BOTTOM - 7.0,
+                    &theme,
+                ))
+                .child(
+                    div()
+                        .absolute()
+                        .right(px(PLOT_RIGHT))
+                        .bottom(px(3.0))
+                        .text_size(px(10.5))
+                        .font_family(MONO)
+                        .text_color(theme.muted_foreground)
+                        .child(format!("{duration:.1} s")),
+                ),
+        )
     }
 
     fn render_slope(&self, own: &PhysicsMaterial, cx: &mut Context<Self>) -> impl IntoElement {
@@ -298,7 +329,7 @@ impl PreviewPanel {
                 .text_color(theme.foreground.opacity(0.9))
                 .child(text)
         };
-        let legend = |label: &'static str, color: Hsla, theme: &ui::Theme| {
+        let legend = |label: String, color: Hsla, theme: &ui::Theme| {
             h_flex()
                 .gap_1()
                 .items_center()
@@ -311,83 +342,124 @@ impl PreviewPanel {
                 )
         };
 
-        Self::card("Slope", "A block resting on an incline", cx)
-            .child(
-                h_flex()
-                    .gap_1()
-                    .items_center()
-                    .child(caption("Against", cx))
-                    .child(self.against_picker(
-                        "slope-against",
-                        self.slope_against,
-                        |this, i| this.slope_against = i,
-                        cx,
-                    )),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(caption("Angle", cx))
-                    .child(div().flex_1().child(Slider::new(&self.angle)))
-                    .child(
-                        div()
-                            .w(px(52.0))
-                            .child(mono(format!("{angle:.1}°"), &theme)),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(if state.slipping {
-                        Tag::danger().small().child("Slides").into_any_element()
-                    } else {
-                        Tag::success().small().child("Holds").into_any_element()
-                    })
-                    .child(mono(
-                        format!(
-                            "μ = {:.2} ({})",
-                            contact.friction,
-                            contact.friction_rule.label()
-                        ),
-                        &theme,
-                    ))
-                    .child(mono(
-                        format!("holds up to {:.1}°", state.critical_deg),
-                        &theme,
-                    ))
-                    .children(state.slipping.then(|| {
-                        mono(
-                            format!(
-                                "a = {:.2} m/s², {:.1} m in 2 s",
-                                state.acceleration,
-                                slide_distance(&state, 2.0)
-                            ),
-                            &theme,
-                        )
-                    })),
-            )
-            .child(
-                div().w_full().h(px(190.0)).child(
-                    gpui::canvas(
-                        |bounds, _window, _cx| bounds,
-                        move |_bounds, bounds, window, _cx| plot.paint(bounds, window),
-                    )
-                    .size_full(),
+        Self::card(
+            rust_i18n::t!("Physics.Preview.Slope").to_string(),
+            rust_i18n::t!("Physics.Preview.SlopeSubtitle").to_string(),
+            cx,
+        )
+        .child(
+            h_flex()
+                .gap_1()
+                .items_center()
+                .child(caption(
+                    rust_i18n::t!("Physics.Preview.Against").to_string(),
+                    cx,
+                ))
+                .child(self.against_picker(
+                    "slope-against",
+                    self.slope_against,
+                    |this, i| this.slope_against = i,
+                    cx,
+                )),
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(caption(
+                    rust_i18n::t!("Physics.Preview.Angle").to_string(),
+                    cx,
+                ))
+                .child(div().flex_1().child(Slider::new(&self.angle)))
+                .child(
+                    div()
+                        .w(px(52.0))
+                        .child(mono(format!("{angle:.1}°"), &theme)),
                 ),
-            )
-            .child(
-                h_flex()
-                    .gap_3()
-                    .flex_wrap()
-                    .child(legend("Gravity", theme.foreground, &theme))
-                    .child(legend("Normal", theme.info, &theme))
-                    .child(legend("Friction", theme.warning, &theme))
-                    .child(legend("Net force", theme.danger, &theme))
-                    .child(legend("Friction limit", theme.warning.opacity(0.6), &theme)),
-            )
+        )
+        .child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .flex_wrap()
+                .child(if state.slipping {
+                    Tag::danger()
+                        .small()
+                        .child(rust_i18n::t!("Physics.Preview.Slides").to_string())
+                        .into_any_element()
+                } else {
+                    Tag::success()
+                        .small()
+                        .child(rust_i18n::t!("Physics.Preview.Holds").to_string())
+                        .into_any_element()
+                })
+                .child(mono(
+                    format!(
+                        "μ = {:.2} ({})",
+                        contact.friction,
+                        crate::editors::labels::rule(contact.friction_rule)
+                    ),
+                    &theme,
+                ))
+                .child(mono(
+                    rust_i18n::t!(
+                        "Physics.Preview.HoldsUpTo",
+                        degrees = format!("{:.1}", state.critical_deg)
+                    )
+                    .to_string(),
+                    &theme,
+                ))
+                .children(state.slipping.then(|| {
+                    mono(
+                        rust_i18n::t!(
+                            "Physics.Preview.Acceleration",
+                            a = format!("{:.2}", state.acceleration),
+                            metres = format!("{:.1}", slide_distance(&state, 2.0))
+                        )
+                        .to_string(),
+                        &theme,
+                    )
+                })),
+        )
+        .child(
+            div().w_full().h(px(190.0)).child(
+                gpui::canvas(
+                    |bounds, _window, _cx| bounds,
+                    move |_bounds, bounds, window, _cx| plot.paint(bounds, window),
+                )
+                .size_full(),
+            ),
+        )
+        .child(
+            h_flex()
+                .gap_3()
+                .flex_wrap()
+                .child(legend(
+                    rust_i18n::t!("Physics.Preview.Gravity").to_string(),
+                    theme.foreground,
+                    &theme,
+                ))
+                .child(legend(
+                    rust_i18n::t!("Physics.Preview.Normal").to_string(),
+                    theme.info,
+                    &theme,
+                ))
+                .child(legend(
+                    rust_i18n::t!("Physics.Preview.Friction").to_string(),
+                    theme.warning,
+                    &theme,
+                ))
+                .child(legend(
+                    rust_i18n::t!("Physics.Preview.NetForce").to_string(),
+                    theme.danger,
+                    &theme,
+                ))
+                .child(legend(
+                    rust_i18n::t!("Physics.Preview.FrictionLimit").to_string(),
+                    theme.warning.opacity(0.6),
+                    &theme,
+                )),
+        )
     }
 }
 
@@ -411,7 +483,12 @@ impl Render for PreviewPanel {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(IconName::Play, "Preview", None, cx))
+            .child(panel_header(
+                IconName::Play,
+                rust_i18n::t!("Physics.Preview.Title").to_string(),
+                None,
+                cx,
+            ))
             .child(
                 v_flex()
                     .id("material-preview-scroll")

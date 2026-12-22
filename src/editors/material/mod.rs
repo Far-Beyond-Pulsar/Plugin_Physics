@@ -104,7 +104,7 @@ impl MaterialEditor {
             (
                 doc.file_name(),
                 color_of(m.surface.tint()),
-                m.surface.label(),
+                crate::editors::labels::surface(m.surface),
                 issues.len(),
                 issues.iter().map(|i| i.severity).max(),
             )
@@ -141,15 +141,21 @@ impl MaterialEditor {
                 match w {
                     Severity::Error => Tag::danger()
                         .small()
-                        .child(format!("{issue_count} issues"))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Issues", count = issue_count).to_string(),
+                        )
                         .into_any_element(),
                     Severity::Warning => Tag::warning()
                         .small()
-                        .child(format!("{issue_count} issues"))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Issues", count = issue_count).to_string(),
+                        )
                         .into_any_element(),
                     Severity::Info => Tag::info()
                         .small()
-                        .child(format!("{issue_count} notes"))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Notes", count = issue_count).to_string(),
+                        )
                         .into_any_element(),
                 }
             }))

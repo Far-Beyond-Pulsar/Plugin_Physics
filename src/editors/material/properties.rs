@@ -36,7 +36,7 @@ pub struct MaterialProperties {
 dock_panel!(
     MaterialProperties,
     "physics-material-properties",
-    "Properties"
+    rust_i18n::t!("Physics.Properties.Title").to_string()
 );
 
 impl MaterialProperties {
@@ -44,7 +44,7 @@ impl MaterialProperties {
         let friction = ScalarField::new(
             &doc,
             ScalarSpec {
-                label: "Change friction",
+                label: "Physics.Edit.ChangeFriction",
                 key: "friction",
                 min: 0.0,
                 max: 2.0,
@@ -60,7 +60,7 @@ impl MaterialProperties {
         let restitution = ScalarField::new(
             &doc,
             ScalarSpec {
-                label: "Change restitution",
+                label: "Physics.Edit.ChangeRestitution",
                 key: "restitution",
                 min: 0.0,
                 max: 1.0,
@@ -76,7 +76,7 @@ impl MaterialProperties {
         let density = ScalarField::new(
             &doc,
             ScalarSpec {
-                label: "Change density",
+                label: "Physics.Edit.ChangeDensity",
                 key: "density",
                 min: 0.0,
                 max: 8000.0,
@@ -93,7 +93,7 @@ impl MaterialProperties {
         let initial = doc.read(cx).asset().description.clone();
         let description = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("What is this material for?")
+                .placeholder(rust_i18n::t!("Physics.Properties.DescriptionPlaceholder").to_string())
                 .default_value(initial)
         });
         let d = doc.clone();
@@ -105,9 +105,12 @@ impl MaterialProperties {
                     let text = input.read(cx).value().to_string();
                     if d.read(cx).asset().description != text {
                         d.update(cx, |d, cx| {
-                            d.edit("Edit description", Some("description"), cx, |m| {
-                                m.description = text
-                            })
+                            d.edit(
+                                "Physics.Edit.EditDescription",
+                                Some("description"),
+                                cx,
+                                |m| m.description = text,
+                            )
                         });
                     }
                 }
@@ -139,11 +142,11 @@ impl MaterialProperties {
         let buttons = CombineRule::ALL.map(|rule| {
             let doc = self.doc.clone();
             Button::new(SharedString::from(format!("{id}-{}", rule.id())))
-                .label(rule.label())
+                .label(crate::editors::labels::rule(rule))
                 .ghost()
                 .xsmall()
                 .selected(rule == current)
-                .tooltip(rule.description())
+                .tooltip(crate::editors::labels::rule_hint(rule))
                 .on_click(move |_, _, cx| {
                     doc.update(cx, |d, cx| d.edit(label, None, cx, |m| set(m, rule)));
                 })
@@ -155,7 +158,7 @@ impl MaterialProperties {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(current.description()),
+                    .child(crate::editors::labels::rule_hint(current)),
             )
     }
 
@@ -168,13 +171,15 @@ impl MaterialProperties {
             let doc = self.doc.clone();
             h_flex().gap_1().items_center().child(
                 Button::new(SharedString::from(format!("surface-{}", surface.id())))
-                    .label(surface.label())
+                    .label(crate::editors::labels::surface(surface))
                     .ghost()
                     .xsmall()
                     .selected(surface == m.surface)
                     .on_click(move |_, _, cx| {
                         doc.update(cx, |d, cx| {
-                            d.edit("Change surface type", None, cx, |m| m.surface = surface)
+                            d.edit("Physics.Edit.ChangeSurface", None, cx, |m| {
+                                m.surface = surface
+                            })
                         });
                     }),
             )
@@ -205,8 +210,20 @@ impl MaterialProperties {
                             )
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
                                 preset.map_or_else(
-                                    || format!("{} surface", m.surface.label()),
-                                    |p| format!("Matches the {} preset", p.name),
+                                    || {
+                                        rust_i18n::t!(
+                                            "Physics.Properties.SurfaceNamed",
+                                            surface = crate::editors::labels::surface(m.surface)
+                                        )
+                                        .to_string()
+                                    },
+                                    |p| {
+                                        rust_i18n::t!(
+                                            "Physics.Properties.MatchesPreset",
+                                            name = p.name
+                                        )
+                                        .to_string()
+                                    },
                                 ),
                             )),
                     ),
@@ -218,7 +235,7 @@ impl MaterialProperties {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Surface type"),
+                            .child(rust_i18n::t!("Physics.Properties.SurfaceType").to_string()),
                     )
                     .child(h_flex().gap_0p5().flex_wrap().children(chips)),
             )
@@ -229,7 +246,7 @@ impl MaterialProperties {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Notes"),
+                            .child(rust_i18n::t!("Physics.Properties.Notes").to_string()),
                     )
                     .child(TextInput::new(&self.description).small()),
             )
@@ -251,19 +268,37 @@ impl MaterialProperties {
                     .text_xs()
                     .font_family(MONO)
                     .text_color(theme.foreground.opacity(0.9))
-                    .child(format!("1 m³ weighs {:.1} kg", m.density)),
+                    .child(
+                        rust_i18n::t!(
+                            "Physics.Properties.WeighsPerCubicMetre",
+                            kg = format!("{:.1}", m.density)
+                        )
+                        .to_string(),
+                    ),
             )
             .child(if m.floats() {
-                Tag::info().small().child("Floats").into_any_element()
+                Tag::info()
+                    .small()
+                    .child(rust_i18n::t!("Physics.Mass.Floats").to_string())
+                    .into_any_element()
             } else {
-                Tag::secondary().small().child("Sinks").into_any_element()
+                Tag::secondary()
+                    .small()
+                    .child(rust_i18n::t!("Physics.Mass.Sinks").to_string())
+                    .into_any_element()
             })
             .child(
                 div()
                     .text_xs()
                     .font_family(MONO)
                     .text_color(theme.muted_foreground)
-                    .child(format!("{relative:.2}× water")),
+                    .child(
+                        rust_i18n::t!(
+                            "Physics.Properties.TimesWater",
+                            factor = format!("{relative:.2}")
+                        )
+                        .to_string(),
+                    ),
             )
     }
 
@@ -277,7 +312,7 @@ impl MaterialProperties {
                 let doc = doc.clone();
                 let fixes = issue
                     .fix
-                    .map(|f| vec![(f.label().to_string(), f)])
+                    .map(|f| vec![(crate::editors::labels::material_fix(f), f)])
                     .unwrap_or_default();
                 issue_row(
                     SharedString::from(format!("material-fix-{i}")),
@@ -285,7 +320,7 @@ impl MaterialProperties {
                     fixes,
                     move |fix, _, cx| {
                         doc.update(cx, |d, cx| {
-                            d.edit("Fix material", None, cx, |m| fix.apply(m))
+                            d.edit("Physics.Edit.FixMaterial", None, cx, |m| fix.apply(m))
                         });
                     },
                     cx,
@@ -295,7 +330,11 @@ impl MaterialProperties {
             .collect();
 
         if rows.is_empty() {
-            all_clear("Nothing wrong with this material", cx).into_any_element()
+            all_clear(
+                rust_i18n::t!("Physics.Properties.NothingWrong").to_string(),
+                cx,
+            )
+            .into_any_element()
         } else {
             v_flex().gap_1p5().children(rows).into_any_element()
         }
@@ -332,27 +371,27 @@ impl Render for MaterialProperties {
 
         let issues = m.validate();
         let worst = issues.iter().map(|i| i.severity).max();
-        let badge = match worst {
-            Some(Severity::Error) => Some(
-                Tag::danger()
-                    .small()
-                    .child(format!("{} issues", issues.len())),
-            ),
-            Some(Severity::Warning) => Some(
-                Tag::warning()
-                    .small()
-                    .child(format!("{} issues", issues.len())),
-            ),
-            Some(Severity::Info) => {
-                Some(Tag::info().small().child(format!("{} notes", issues.len())))
-            }
-            None => None,
-        };
+        let badge =
+            match worst {
+                Some(Severity::Error) => Some(Tag::danger().small().child(
+                    rust_i18n::t!("Physics.Count.Issues", count = issues.len()).to_string(),
+                )),
+                Some(Severity::Warning) => Some(Tag::warning().small().child(
+                    rust_i18n::t!("Physics.Count.Issues", count = issues.len()).to_string(),
+                )),
+                Some(Severity::Info) => {
+                    Some(Tag::info().small().child(
+                        rust_i18n::t!("Physics.Count.Notes", count = issues.len()).to_string(),
+                    ))
+                }
+                None => None,
+            };
 
         let friction_section = section(
-            "Friction",
+            rust_i18n::t!("Physics.Properties.Friction").to_string(),
             Some(
-                "How strongly surfaces grip each other. 0 is ice, around 1 is rubber on asphalt."
+                rust_i18n::t!("Physics.Properties.FrictionHint")
+                    .to_string()
                     .into(),
             ),
             v_flex()
@@ -361,37 +400,50 @@ impl Render for MaterialProperties {
                 .child(self.combine_picker(
                     "friction-combine",
                     m.friction_combine,
-                    "Change friction combine mode",
+                    "Physics.Edit.ChangeFrictionCombine",
                     |m, r| m.friction_combine = r,
                     cx,
                 )),
             cx,
         );
         let restitution_section = section(
-            "Restitution",
-            Some("Bounciness: the share of speed kept after an impact. 0 is a dead thud, 1 never loses energy.".into()),
+            rust_i18n::t!("Physics.Properties.Restitution").to_string(),
+            Some(
+                rust_i18n::t!("Physics.Properties.RestitutionHint")
+                    .to_string()
+                    .into(),
+            ),
             v_flex()
                 .gap_2()
                 .child(self.restitution.render(false, cx))
                 .child(self.combine_picker(
                     "restitution-combine",
                     m.restitution_combine,
-                    "Change restitution combine mode",
+                    "Physics.Edit.ChangeRestitutionCombine",
                     |m, r| m.restitution_combine = r,
                     cx,
                 )),
             cx,
         );
         let density_section = section(
-            "Density",
-            Some("kg per cubic metre. A body with mass 0 derives its mass from its colliders' volume times this.".into()),
+            rust_i18n::t!("Physics.Properties.Density").to_string(),
+            Some(
+                rust_i18n::t!("Physics.Properties.DensityHint")
+                    .to_string()
+                    .into(),
+            ),
             v_flex()
                 .gap_2()
                 .child(self.density.render(false, cx))
                 .child(self.render_density_hint(&m, cx)),
             cx,
         );
-        let issues_section = section("Validation", None, self.render_issues(&m, cx), cx);
+        let issues_section = section(
+            rust_i18n::t!("Physics.Properties.Validation").to_string(),
+            None,
+            self.render_issues(&m, cx),
+            cx,
+        );
 
         v_flex()
             .id("material-properties")
@@ -399,7 +451,7 @@ impl Render for MaterialProperties {
             .bg(theme.sidebar)
             .child(panel_header(
                 IconName::Settings,
-                "Material",
+                rust_i18n::t!("Physics.Properties.Material").to_string(),
                 badge.map(|b| b.into_any_element()),
                 cx,
             ))

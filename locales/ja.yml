@@ -1,0 +1,272 @@
+Physics.Toolbar.Undo: 元に戻す (Ctrl+Z)
+Physics.Toolbar.UndoNamed: "元に戻す: %{name} (Ctrl+Z)"
+Physics.Toolbar.Redo: やり直し (Ctrl+Shift+Z)
+Physics.Toolbar.RedoNamed: "やり直し: %{name} (Ctrl+Shift+Z)"
+Physics.Toolbar.Save: 保存
+Physics.Toolbar.SaveTip: 保存 (Ctrl+S)
+Physics.Toolbar.RevertTip: 未保存の変更を破棄してファイルを再読み込み
+Physics.Status.Unreadable: 読み取り不可
+Physics.Status.SaveFailed: 保存に失敗
+Physics.Status.Unsaved: 未保存の変更
+Physics.Status.NotOnDisk: ディスク上にありません
+Physics.Status.Reloaded: 再読み込み済み
+Physics.Status.Saved: 保存済み
+Physics.Banner.Unreadable: このファイルを読み込めませんでした (%{error})。最初からやり直さない限り上書きされません。
+Physics.Banner.StartOver: 最初からやり直す
+Physics.Banner.SaveFailed: "保存できませんでした: %{error}"
+Physics.Banner.Repaired: "読み込み時に修復しました: %{notes}"
+Physics.Banner.Dismiss: 閉じる
+Physics.Edit.StartOver: 最初からやり直す
+Physics.Count.Issues: 問題 %{count} 件
+Physics.Count.Notes: メモ %{count} 件
+Physics.Count.Errors: エラー %{count} 件
+Physics.Count.Warnings: 警告 %{count} 件
+Physics.Issues.Title: 問題
+Physics.Issues.FixAll: すべて修正
+Physics.Issues.FixAllTip: 提案された修復をすべて適用
+Physics.Common.Delete: 削除
+Physics.Common.Duplicate: 複製
+Physics.Common.Add: 追加
+Physics.Common.Name: 名前
+Physics.Common.Unnamed: (名前なし)
+Physics.Document.NewLayers: 新規衝突レイヤー
+Physics.Document.NewMaterial: 新規物理マテリアル
+Physics.Document.NewRig: 新規スケルタル物理アセット
+Physics.Edit.ChangeFriction: 摩擦を変更
+Physics.Edit.ChangeRestitution: 反発係数を変更
+Physics.Edit.ChangeDensity: 密度を変更
+Physics.Edit.ChangeFrictionCombine: 摩擦の合成モードを変更
+Physics.Edit.ChangeRestitutionCombine: 反発の合成モードを変更
+Physics.Edit.ChangeSurface: 表面タイプを変更
+Physics.Edit.EditDescription: 説明を編集
+Physics.Edit.FixMaterial: マテリアルを修正
+Physics.Edit.ApplyPreset: プリセットを適用
+Physics.Edit.ApplyLayerPreset: レイヤープリセットを適用
+Physics.Edit.RenameLayer: レイヤー名を変更
+Physics.Edit.ChangeLayerColor: レイヤーの色を変更
+Physics.Edit.ResetLayerColor: レイヤーの色をリセット
+Physics.Edit.EditLayerNotes: レイヤーのメモを編集
+Physics.Edit.ChangeCollisions: 衝突設定を変更
+Physics.Edit.ToggleCollision: 衝突を切り替え
+Physics.Edit.FixLayers: レイヤーを修正
+Physics.Edit.FixAllLayerIssues: レイヤーの問題をすべて修正
+Physics.Edit.CollideAll: すべて衝突
+Physics.Edit.CollideNone: すべて衝突なし
+Physics.Edit.ResolveOneSided: 片側のみの組を解消
+Physics.Edit.AddLayer: レイヤーを追加
+Physics.Edit.DeleteLayer: レイヤーを削除
+Physics.Edit.DuplicateLayer: レイヤーを複製
+Physics.Edit.ReorderLayers: レイヤーを並べ替え
+Physics.Edit.ChangeSkeletalMesh: スケルタルメッシュを変更
+Physics.Edit.GenerateBodies: ボーンボディとジョイントを生成
+Physics.Edit.ChangeShape: コライダー形状を変更
+Physics.Edit.ChangeMotion: ボディの動作を変更
+Physics.Edit.ResizeCollider: コライダーのサイズを変更
+Physics.Edit.ChangeJointType: ジョイントの種類を変更
+Physics.Edit.ToggleJointLimits: ジョイント制限を切り替え
+Physics.Edit.AdjustJointLimits: ジョイント制限を調整
+Physics.Graph.Title: グラフ
+Physics.Graph.FocusSelected: 選択に絞り込む
+Physics.Graph.FocusTip: 選択中のレイヤーの衝突のみ表示
+Physics.Graph.NoLayersHint: レイヤーを追加すると関係が表示されます
+Physics.Graph.Relationships: 関係
+Physics.Graph.PairCount: 衝突する組 %{count}
+Physics.Graph.RingHint: レイヤーを囲むリングは自分自身と衝突することを示します。
+Physics.Graph.AmberHint: 黄色の線は片側のみ
+Physics.Layers.NoLayers: レイヤーがありません
+Physics.Inspector.Title: インスペクター
+Physics.Inspector.NamePlaceholder: レイヤー名
+Physics.Inspector.DescriptionPlaceholder: このレイヤーに何を置きますか?
+Physics.Inspector.Color: 色
+Physics.Inspector.Auto: 自動
+Physics.Inspector.AutoColorTip: レイヤーの位置から色を選択
+Physics.Inspector.Notes: メモ
+Physics.Inspector.EngineView: エンジンから見た値
+Physics.Inspector.EngineViewHint: 衝突グループは32ビットマスクです。このレイヤーの位置がそのビットです。
+Physics.Inspector.LayerBit: レイヤービット
+Physics.Inspector.Group: グループ
+Physics.Inspector.Collides: 衝突先
+Physics.Inspector.Itself: "%{name} (自分自身)"
+Physics.Inspector.OneSided: 片側のみ
+Physics.Inspector.CollidesWith: 衝突対象
+Physics.Inspector.CollidesCount: "%{total} レイヤー中 %{count}"
+Physics.Inspector.All: すべて
+Physics.Inspector.AllTip: すべてのレイヤーと衝突
+Physics.Inspector.None: なし
+Physics.Inspector.NoneTip: どのレイヤーとも衝突しない
+Physics.Inspector.Invert: 反転
+Physics.Inspector.InvertTip: すべての組み合わせを反転
+Physics.Inspector.Up: 上へ
+Physics.Inspector.Down: 下へ
+Physics.Inspector.NoSelection: レイヤーが選択されていません
+Physics.Inspector.NoSelectionHint: リスト、マトリクス、グラフからレイヤーを選んでください
+Physics.Inspector.Bit: ビット %{bit}
+Physics.Rename.Empty: レイヤーには名前が必要です
+Physics.Rename.Duplicate: 同じ名前のレイヤーが既にあります
+Physics.Fix.BothCollide: 両方を衝突させる
+Physics.Fix.NeitherCollide: どちらも衝突させない
+Physics.Fix.RemoveReference: 参照を削除
+Physics.Fix.Rename: 名前を変更
+Physics.Fix.RemoveRepeats: 重複を削除
+Physics.Fix.AddDefault: Default を追加
+Physics.Fix.TrimLayers: 先頭の %{count} 個を残す
+Physics.Fix.ClampFriction: 摩擦を範囲内に制限
+Physics.Fix.ClampRestitution: 反発係数を範囲内に制限
+Physics.Fix.ResetDensity: 密度をリセット
+Physics.Issues.AllClear: "問題なし: すべての組が相互で、名前も一意です"
+Physics.Issues.LayerCount: "%{count} / %{max} レイヤー"
+Physics.Masks.Title: マスク
+Physics.Masks.CopyRust: Rustとしてコピー
+Physics.Masks.CopyRustTip: 各レイヤーの LAYER_/MASK_ 定数をコピー
+Physics.Masks.CopyTable: 表をコピー
+Physics.Masks.NoLayersHint: レイヤーを追加するとマスクが表示されます
+Physics.Masks.Bit: ビット
+Physics.Masks.Layer: レイヤー
+Physics.Masks.Group: グループ
+Physics.Masks.CollidesWith: 衝突マスク
+Physics.Masks.Partners: 相手
+Physics.List.Title: レイヤー
+Physics.List.Filter: レイヤーを絞り込み…
+Physics.List.MoveUpTip: 上へ移動 (Alt+↑)
+Physics.List.MoveDownTip: 下へ移動 (Alt+↓)
+Physics.List.DuplicateTip: 複製 (Ctrl+D)
+Physics.List.DeleteTip: 削除 (Del)
+Physics.List.CollidesWithCount: "%{count} 個のレイヤーと衝突"
+Physics.List.NoLayersHint: レイヤーを追加して衝突マトリクスの作成を始めましょう
+Physics.List.NoMatches: 一致なし
+Physics.List.NoMatchesHint: その文字列を含むレイヤー名はありません
+Physics.List.Limit: エンジンの衝突グループは32レイヤーまでです
+Physics.List.AddLayer: レイヤーを追加
+Physics.Matrix.Title: マトリクス
+Physics.Matrix.CollideAll: すべて衝突
+Physics.Matrix.CollideAllTip: すべてのレイヤーが互いに衝突します
+Physics.Matrix.CollideNone: すべて解除
+Physics.Matrix.CollideNoneTip: どのレイヤーも衝突しません
+Physics.Matrix.OneSidedPairs: "片側のみの組:"
+Physics.Matrix.MakeCollide: 衝突させる
+Physics.Matrix.Clear: 解除する
+Physics.Matrix.LegendCollide: 衝突
+Physics.Matrix.LegendIgnore: 無視
+Physics.Matrix.LegendOneSided: 片側のみ
+Physics.Matrix.NoLayersHint: レイヤーを追加すると衝突マトリクスが埋まります
+Physics.Matrix.TipCollide: "%{a} と %{b} は衝突します。クリックで切り替え。"
+Physics.Matrix.TipIgnore: "%{a} と %{b} は互いに無視します。クリックで切り替え。"
+Physics.Matrix.TipOneSided: "%{a} と %{b} は片側にしか登録されていません (衝突なし)。クリックで切り替え。"
+Physics.Matrix.PanelTitle: 衝突マトリクス
+Physics.Presets.Title: プリセット
+Physics.Presets.LayerCount: "%{count} レイヤー"
+Physics.Presets.Replaces: すべてのレイヤーを置き換えます。元に戻す (Ctrl+Z) で復元できます。
+Physics.LayerPreset.SingleName: 単一レイヤー
+Physics.LayerPreset.SingleDescription: Default にあるものは Default のすべてと衝突します。
+Physics.LayerPreset.ShooterName: シューター
+Physics.LayerPreset.ShooterDescription: プレイヤーと敵の弾は味方を無視し、アイテムとトリガーはプレイヤーだけが触れます。
+Physics.LayerPreset.PlatformerName: プラットフォーマー
+Physics.LayerPreset.PlatformerDescription: キャラクターは足場に乗り、危険物と収集物はセンサーです。
+Physics.LayerPreset.VehiclesName: 乗り物
+Physics.LayerPreset.VehiclesDescription: 車輪は地形にのみ触れるため、車体と車輪が干渉しません。
+Physics.LayerPreset.RpgName: 見下ろし型RPG
+Physics.LayerPreset.RpgDescription: 壁はすべてを遮り、NPC同士は重なれます。インタラクション領域はプレイヤーにのみ反応します。
+Physics.Interactions.Title: 相互作用
+Physics.Interactions.Subtitle: このマテリアルと各プリセットの組み合わせ
+Physics.Interactions.Surface: 表面
+Physics.Interactions.Friction: 摩擦
+Physics.Interactions.Restitution: 反発
+Physics.Mass.Title: 質量
+Physics.Mass.ThisMaterial: このマテリアル
+Physics.Mass.Box: ボックス (メートル)
+Physics.Mass.SphereRadius: 球の半径
+Physics.Mass.Compare: 同じボックスで他の素材
+Physics.Mass.Floats: 浮く
+Physics.Mass.Sinks: 沈む
+Physics.Mass.WaterWeight: 同じ体積の水の重さは %{kg} kg
+Physics.MaterialPresets.Search: プリセットを検索…
+Physics.MaterialPresets.NoMatch: 一致するプリセットがありません
+Physics.MaterialPresets.NoMatchHint: wood や metal などの表面名で検索してください
+Physics.PresetCategory.Engine: エンジン
+Physics.PresetCategory.Natural: 自然
+Physics.PresetCategory.ManMade: 人工
+Physics.PresetCategory.Special: 特殊
+Physics.Preview.Title: プレビュー
+Physics.Preview.Itself: 同じ素材
+Physics.Preview.Bounce: バウンド
+Physics.Preview.BounceSubtitle: 表面に落としたボール
+Physics.Preview.Against: 相手
+Physics.Preview.DropHeight: 落下高さ
+Physics.Preview.NoBounce: バウンドしない
+Physics.Preview.ManyBounces: 48回以上バウンド
+Physics.Preview.OneBounce: "%{count} 回バウンド"
+Physics.Preview.Bounces: "%{count} 回バウンド"
+Physics.Preview.FirstRebound: 最初の跳ね返り %{metres} m
+Physics.Preview.NeverSettles: 静止しない
+Physics.Preview.RestsAfter: "%{seconds} 秒後に静止"
+Physics.Preview.Slope: 斜面
+Physics.Preview.SlopeSubtitle: 斜面に置いたブロック
+Physics.Preview.Angle: 角度
+Physics.Preview.Slides: 滑る
+Physics.Preview.Holds: 静止
+Physics.Preview.HoldsUpTo: "%{degrees}° まで静止"
+Physics.Preview.Acceleration: a = %{a} m/s²、2秒で %{metres} m
+Physics.Preview.Gravity: 重力
+Physics.Preview.Normal: 垂直抗力
+Physics.Preview.Friction: 摩擦
+Physics.Preview.NetForce: 合力
+Physics.Preview.FrictionLimit: 摩擦の限界
+Physics.Properties.Title: プロパティ
+Physics.Properties.DescriptionPlaceholder: このマテリアルの用途は?
+Physics.Properties.SurfaceNamed: "表面: %{surface}"
+Physics.Properties.MatchesPreset: プリセット %{name} と一致
+Physics.Properties.SurfaceType: 表面タイプ
+Physics.Properties.Notes: メモ
+Physics.Properties.WeighsPerCubicMetre: 1 m³ の重さは %{kg} kg
+Physics.Properties.TimesWater: 水の %{factor} 倍
+Physics.Properties.NothingWrong: このマテリアルに問題はありません
+Physics.Properties.Material: マテリアル
+Physics.Properties.Friction: 摩擦
+Physics.Properties.FrictionHint: 表面同士の食いつきの強さ。0は氷、1前後はアスファルト上のゴムです。
+Physics.Properties.Restitution: 反発
+Physics.Properties.RestitutionHint: "反発の強さ: 衝突後に保たれる速度の割合。0は全く跳ねず、1はエネルギーを失いません。"
+Physics.Properties.Density: 密度
+Physics.Properties.DensityHint: 1立方メートルあたりのkg。質量0のボディは、コライダーの体積にこの値を掛けて質量を求めます。
+Physics.Properties.Validation: 検証
+Physics.Surface.Default: 既定
+Physics.Surface.Concrete: コンクリート
+Physics.Surface.Stone: 石
+Physics.Surface.Dirt: 土
+Physics.Surface.Sand: 砂
+Physics.Surface.Grass: 草
+Physics.Surface.Wood: 木
+Physics.Surface.Metal: 金属
+Physics.Surface.Glass: ガラス
+Physics.Surface.Plastic: プラスチック
+Physics.Surface.Rubber: ゴム
+Physics.Surface.Ice: 氷
+Physics.Surface.Cloth: 布
+Physics.Surface.Flesh: 肉
+Physics.Combine.Average: 平均
+Physics.Combine.Min: 最小
+Physics.Combine.Multiply: 乗算
+Physics.Combine.Max: 最大
+Physics.Combine.AverageHint: "2つの値の和の半分: 中立的な選択"
+Physics.Combine.MinHint: "小さい方: より滑りやすい/跳ねない表面が優先"
+Physics.Combine.MultiplyHint: "2つの値の積: どちらかが0なら接触は0"
+Physics.Combine.MaxHint: "大きい方: よりグリップする/跳ねる表面が優先"
+Physics.Rig.MeshPlaceholder: スケルタルメッシュのアセットID
+Physics.Rig.SaveFirst: 先に物理アセットをプロジェクト内に保存してください
+Physics.Rig.LoadingSkeleton: スケルトンを読み込み中…
+Physics.Rig.BodyCount: ボディ %{count}
+Physics.Rig.JointCount: ジョイント %{count}
+Physics.Rig.ShrinkTip: コライダーを縮小
+Physics.Rig.GrowTip: コライダーを拡大
+Physics.Rig.Limits: 制限 %{min}°..%{max}°
+Physics.Rig.LimitsOff: 制限なし
+Physics.Rig.LowerMinTip: 下限を下げる
+Physics.Rig.RaiseMaxTip: 上限を上げる
+Physics.Rig.BoneBodies: ボーンボディ
+Physics.Rig.Joints: ジョイントと制限
+Physics.Rig.Overlay: バインドポーズのコライダー表示
+Physics.Rig.Generate: スケルトンから生成
+Physics.Rig.Reload: 再読み込み
+Physics.Rig.MeshId: メッシュID
+Physics.Rig.Schematic: バインドポーズの模式図
+Physics.Rig.DuplicateAssets: "複数の .physasset ファイルがこのメッシュを参照しているため、実行時にこのリグはスキップされます: %{paths}"
+Physics.Rig.DuplicateCheckFailed: "重複する .physasset ファイルを確認できませんでした: %{error}"

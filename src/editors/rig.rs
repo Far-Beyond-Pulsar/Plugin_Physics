@@ -52,7 +52,7 @@ impl RigEditor {
         });
         let mesh_id = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Skeletal mesh asset ID")
+                .placeholder(rust_i18n::t!("Physics.Rig.MeshPlaceholder").to_string())
                 .default_value(doc.read(cx).asset().skeletal_mesh.to_string())
         });
         let d = doc.clone();
@@ -69,11 +69,16 @@ impl RigEditor {
                 };
                 if d.read(cx).asset().skeletal_mesh != id {
                     d.update(cx, |doc, cx| {
-                        doc.edit("Change skeletal mesh", Some("skeletal-mesh"), cx, |asset| {
-                            asset.skeletal_mesh = id;
-                            asset.bodies.clear();
-                            asset.constraints.clear();
-                        });
+                        doc.edit(
+                            "Physics.Edit.ChangeSkeletalMesh",
+                            Some("skeletal-mesh"),
+                            cx,
+                            |asset| {
+                                asset.skeletal_mesh = id;
+                                asset.bodies.clear();
+                                asset.constraints.clear();
+                            },
+                        );
                     });
                 }
             },
@@ -116,11 +121,11 @@ impl RigEditor {
         self.skeleton_load = None;
         let path = self.doc.read(cx).path().map(PathBuf::from);
         let Some(path) = path else {
-            self.load_error = Some("Save the physics asset inside the project first".into());
+            self.load_error = Some(rust_i18n::t!("Physics.Rig.SaveFirst").to_string());
             return;
         };
         let mesh_id = self.doc.read(cx).asset().skeletal_mesh.clone();
-        self.load_error = Some("Loading skeleton…".into());
+        self.load_error = Some(rust_i18n::t!("Physics.Rig.LoadingSkeleton").to_string());
         self.skeleton_load = Some(cx.in_task(
             TaskDescription::new("Load rig skeleton", "assets", TaskDuration::Short),
             move |ctx| {
@@ -148,7 +153,7 @@ impl RigEditor {
     fn generate(&mut self, cx: &mut Context<Self>) {
         let path = self.doc.read(cx).path().map(PathBuf::from);
         let Some(path) = path else {
-            self.load_error = Some("Save the physics asset inside the project first".into());
+            self.load_error = Some(rust_i18n::t!("Physics.Rig.SaveFirst").to_string());
             cx.notify();
             return;
         };
@@ -158,7 +163,7 @@ impl RigEditor {
                 let skeleton = skeleton.skeleton();
                 let id = mesh_id.clone();
                 self.doc.update(cx, |doc, cx| {
-                    doc.edit("Generate bone bodies and joints", None, cx, |asset| {
+                    doc.edit("Physics.Edit.GenerateBodies", None, cx, |asset| {
                         let extra = std::mem::take(&mut asset.extra);
                         *asset = SkeletalPhysicsAsset::from_skeleton(id, &skeleton);
                         asset.extra = extra;
@@ -174,7 +179,7 @@ impl RigEditor {
 
     fn cycle_shape(&self, bone_id: String, cx: &mut Context<Self>) {
         self.doc.update(cx, |doc, cx| {
-            doc.edit("Change collider shape", None, cx, |asset| {
+            doc.edit("Physics.Edit.ChangeShape", None, cx, |asset| {
                 if let Some(body) = asset.bodies.iter_mut().find(|body| body.bone_id == bone_id) {
                     body.shape = match body.shape {
                         SkeletalShape::Box => SkeletalShape::Sphere,
@@ -189,7 +194,7 @@ impl RigEditor {
 
     fn cycle_motion(&self, bone_id: String, cx: &mut Context<Self>) {
         self.doc.update(cx, |doc, cx| {
-            doc.edit("Change body motion", None, cx, |asset| {
+            doc.edit("Physics.Edit.ChangeMotion", None, cx, |asset| {
                 if let Some(body) = asset.bodies.iter_mut().find(|body| body.bone_id == bone_id) {
                     body.motion = match body.motion {
                         SkeletalMotion::Dynamic => SkeletalMotion::Kinematic,
@@ -203,7 +208,7 @@ impl RigEditor {
 
     fn scale_shape(&self, bone_id: String, scale: f32, cx: &mut Context<Self>) {
         self.doc.update(cx, |doc, cx| {
-            doc.edit("Resize collider", None, cx, |asset| {
+            doc.edit("Physics.Edit.ResizeCollider", None, cx, |asset| {
                 if let Some(body) = asset.bodies.iter_mut().find(|body| body.bone_id == bone_id) {
                     body.dimensions = body
                         .dimensions
@@ -215,7 +220,7 @@ impl RigEditor {
 
     fn cycle_joint_kind(&self, bone_id: String, cx: &mut Context<Self>) {
         self.doc.update(cx, |doc, cx| {
-            doc.edit("Change joint type", None, cx, |asset| {
+            doc.edit("Physics.Edit.ChangeJointType", None, cx, |asset| {
                 if let Some(joint) = asset
                     .constraints
                     .iter_mut()
@@ -233,7 +238,7 @@ impl RigEditor {
 
     fn toggle_limits(&self, bone_id: String, cx: &mut Context<Self>) {
         self.doc.update(cx, |doc, cx| {
-            doc.edit("Toggle joint limits", None, cx, |asset| {
+            doc.edit("Physics.Edit.ToggleJointLimits", None, cx, |asset| {
                 if let Some(joint) = asset
                     .constraints
                     .iter_mut()
@@ -247,7 +252,7 @@ impl RigEditor {
 
     fn adjust_limit(&self, bone_id: String, index: usize, amount: f32, cx: &mut Context<Self>) {
         self.doc.update(cx, |doc, cx| {
-            doc.edit("Adjust joint limits", None, cx, |asset| {
+            doc.edit("Physics.Edit.AdjustJointLimits", None, cx, |asset| {
                 if let Some(joint) = asset
                     .constraints
                     .iter_mut()
@@ -295,27 +300,31 @@ impl RigEditor {
             .child(
                 Tag::secondary()
                     .small()
-                    .child(format!("{body_count} bodies")),
+                    .child(rust_i18n::t!("Physics.Rig.BodyCount", count = body_count).to_string()),
             )
-            .child(
-                Tag::secondary()
-                    .small()
-                    .child(format!("{constraint_count} joints")),
-            )
+            .child(Tag::secondary().small().child(
+                rust_i18n::t!("Physics.Rig.JointCount", count = constraint_count).to_string(),
+            ))
             .child(div().flex_1())
             .children(worst.map(|severity| {
                 match severity {
                     Severity::Error => Tag::danger()
                         .small()
-                        .child(format!("{} issues", issues.len()))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Issues", count = issues.len()).to_string(),
+                        )
                         .into_any_element(),
                     Severity::Warning => Tag::warning()
                         .small()
-                        .child(format!("{} issues", issues.len()))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Issues", count = issues.len()).to_string(),
+                        )
                         .into_any_element(),
                     Severity::Info => Tag::info()
                         .small()
-                        .child(format!("{} notes", issues.len()))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Notes", count = issues.len()).to_string(),
+                        )
                         .into_any_element(),
                 }
             }))
@@ -358,7 +367,7 @@ impl RigEditor {
                     .label("−")
                     .ghost()
                     .xsmall()
-                    .tooltip("Shrink collider")
+                    .tooltip(rust_i18n::t!("Physics.Rig.ShrinkTip").to_string())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.scale_shape(smaller_doc.clone(), 0.9, cx)
                     })),
@@ -368,7 +377,7 @@ impl RigEditor {
                         .label("+")
                         .ghost()
                         .xsmall()
-                        .tooltip("Grow collider")
+                        .tooltip(rust_i18n::t!("Physics.Rig.GrowTip").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.scale_shape(larger_doc.clone(), 1.1, cx)
                         })),
@@ -383,17 +392,17 @@ impl RigEditor {
                         })),
                 )
                 .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(format!(
-                            "{} joints",
-                            asset
+                    div().text_xs().text_color(theme.muted_foreground).child(
+                        rust_i18n::t!(
+                            "Physics.Rig.JointCount",
+                            count = asset
                                 .constraints
                                 .iter()
                                 .filter(|joint| joint.bone_id == bone_id)
                                 .count()
-                        )),
+                        )
+                        .to_string(),
+                    ),
                 )
         });
         let joint_rows = constraints.iter().map(|joint| {
@@ -431,12 +440,14 @@ impl RigEditor {
                         joint.bone_id
                     )))
                     .label(if joint.limits_enabled {
-                        format!(
-                            "Limits {:.0}°..{:.0}°",
-                            joint.limits_degrees[0], joint.limits_degrees[1]
+                        rust_i18n::t!(
+                            "Physics.Rig.Limits",
+                            min = format!("{:.0}", joint.limits_degrees[0]),
+                            max = format!("{:.0}", joint.limits_degrees[1])
                         )
+                        .to_string()
                     } else {
-                        "Limits off".to_string()
+                        rust_i18n::t!("Physics.Rig.LimitsOff").to_string()
                     })
                     .ghost()
                     .xsmall()
@@ -453,7 +464,7 @@ impl RigEditor {
                         .label("−5°")
                         .ghost()
                         .xsmall()
-                        .tooltip("Lower minimum limit")
+                        .tooltip(rust_i18n::t!("Physics.Rig.LowerMinTip").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.adjust_limit(lower_id.clone(), 0, -5.0, cx)
                         })),
@@ -466,7 +477,7 @@ impl RigEditor {
                         .label("+5°")
                         .ghost()
                         .xsmall()
-                        .tooltip("Raise maximum limit")
+                        .tooltip(rust_i18n::t!("Physics.Rig.RaiseMaxTip").to_string())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.adjust_limit(upper_id.clone(), 1, 5.0, cx)
                         })),
@@ -482,7 +493,7 @@ impl RigEditor {
                     .text_xs()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
-                    .child("BONE BODIES"),
+                    .child(rust_i18n::t!("Physics.Rig.BoneBodies").to_string()),
             )
             .children(rows)
             .child(
@@ -492,7 +503,7 @@ impl RigEditor {
                     .text_xs()
                     .font_semibold()
                     .text_color(theme.muted_foreground)
-                    .child("JOINTS AND LIMITS"),
+                    .child(rust_i18n::t!("Physics.Rig.Joints").to_string()),
             )
             .children(joint_rows)
     }
@@ -515,19 +526,19 @@ impl RigEditor {
                         div()
                             .text_sm()
                             .font_semibold()
-                            .child("Bind pose collider overlay"),
+                            .child(rust_i18n::t!("Physics.Rig.Overlay").to_string()),
                     )
                     .child(div().flex_1())
                     .child(
                         Button::new("physasset-generate")
-                            .label("Generate from skeleton")
+                            .label(rust_i18n::t!("Physics.Rig.Generate").to_string())
                             .small()
                             .primary()
                             .on_click(cx.listener(|this, _, _, cx| this.generate(cx))),
                     )
                     .child(
                         Button::new("physasset-reload")
-                            .label("Reload")
+                            .label(rust_i18n::t!("Physics.Rig.Reload").to_string())
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -625,7 +636,7 @@ impl RigEditor {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child("Mesh ID"),
+                            .child(rust_i18n::t!("Physics.Rig.MeshId").to_string()),
                     )
                     .child(
                         div()
@@ -633,7 +644,11 @@ impl RigEditor {
                             .child(TextInput::new(&self.mesh_id).small()),
                     )
                     .child(div().flex_1())
-                    .child(Tag::warning().small().child("Schematic bind pose view")),
+                    .child(
+                        Tag::warning()
+                            .small()
+                            .child(rust_i18n::t!("Physics.Rig.Schematic").to_string()),
+                    ),
             )
             .child(
                 div()
@@ -647,18 +662,21 @@ impl RigEditor {
 
 fn duplicate_asset_diagnostic(path: &std::path::Path, mesh_id: &SkeletalMeshId) -> Option<String> {
     match physics_assets_for_mesh(path, mesh_id) {
-        Ok(paths) if paths.len() > 1 => Some(format!(
-            "Multiple .physasset files reference this mesh; runtime skips this rig: {}",
-            paths
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        )),
+        Ok(paths) if paths.len() > 1 => Some(
+            rust_i18n::t!(
+                "Physics.Rig.DuplicateAssets",
+                paths = paths
+                    .iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+            .to_string(),
+        ),
         Ok(_) => None,
-        Err(error) => Some(format!(
-            "Could not check for duplicate .physasset files: {error}"
-        )),
+        Err(error) => {
+            Some(rust_i18n::t!("Physics.Rig.DuplicateCheckFailed", error = error).to_string())
+        }
     }
 }
 
