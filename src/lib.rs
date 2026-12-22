@@ -19,6 +19,10 @@
 #[cfg(feature = "editor")]
 use plugin_editor_api::*;
 
+// The editors' text, in the Interface Language (`locales/`).
+#[cfg(feature = "editor")]
+rust_i18n::i18n!("locales", fallback = "en");
+
 pub mod assets;
 mod behavior;
 mod cadence;

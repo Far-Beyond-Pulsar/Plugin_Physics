@@ -1,0 +1,272 @@
+Physics.Toolbar.Undo: Annuler (Ctrl+Z)
+Physics.Toolbar.UndoNamed: Annuler %{name} (Ctrl+Z)
+Physics.Toolbar.Redo: Rétablir (Ctrl+Maj+Z)
+Physics.Toolbar.RedoNamed: Rétablir %{name} (Ctrl+Maj+Z)
+Physics.Toolbar.Save: Enregistrer
+Physics.Toolbar.SaveTip: Enregistrer (Ctrl+S)
+Physics.Toolbar.RevertTip: Abandonner les modifications non enregistrées et recharger le fichier
+Physics.Status.Unreadable: Illisible
+Physics.Status.SaveFailed: Échec de l'enregistrement
+Physics.Status.Unsaved: Modifications non enregistrées
+Physics.Status.NotOnDisk: Pas sur le disque
+Physics.Status.Reloaded: Rechargé
+Physics.Status.Saved: Enregistré
+Physics.Banner.Unreadable: Impossible de lire ce fichier (%{error}). Il ne sera pas écrasé, sauf si vous recommencez.
+Physics.Banner.StartOver: Recommencer
+Physics.Banner.SaveFailed: "Enregistrement impossible : %{error}"
+Physics.Banner.Repaired: "Réparé au chargement : %{notes}"
+Physics.Banner.Dismiss: Ignorer
+Physics.Edit.StartOver: Recommencer
+Physics.Count.Issues: "%{count} problèmes"
+Physics.Count.Notes: "%{count} remarques"
+Physics.Count.Errors: "%{count} erreurs"
+Physics.Count.Warnings: "%{count} avertissements"
+Physics.Issues.Title: Problèmes
+Physics.Issues.FixAll: Tout corriger
+Physics.Issues.FixAllTip: Appliquer toutes les réparations suggérées
+Physics.Common.Delete: Supprimer
+Physics.Common.Duplicate: Dupliquer
+Physics.Common.Add: Ajouter
+Physics.Common.Name: Nom
+Physics.Common.Unnamed: (sans nom)
+Physics.Document.NewLayers: Nouvelles couches de collision
+Physics.Document.NewMaterial: Nouveau matériau physique
+Physics.Document.NewRig: Nouvelle ressource de physique squelettique
+Physics.Edit.ChangeFriction: Modifier le frottement
+Physics.Edit.ChangeRestitution: Modifier la restitution
+Physics.Edit.ChangeDensity: Modifier la densité
+Physics.Edit.ChangeFrictionCombine: Modifier le mode de combinaison du frottement
+Physics.Edit.ChangeRestitutionCombine: Modifier le mode de combinaison de la restitution
+Physics.Edit.ChangeSurface: Modifier le type de surface
+Physics.Edit.EditDescription: Modifier la description
+Physics.Edit.FixMaterial: Corriger le matériau
+Physics.Edit.ApplyPreset: Appliquer le préréglage
+Physics.Edit.ApplyLayerPreset: Appliquer le préréglage de couches
+Physics.Edit.RenameLayer: Renommer la couche
+Physics.Edit.ChangeLayerColor: Modifier la couleur de la couche
+Physics.Edit.ResetLayerColor: Réinitialiser la couleur de la couche
+Physics.Edit.EditLayerNotes: Modifier les notes de la couche
+Physics.Edit.ChangeCollisions: Modifier les collisions
+Physics.Edit.ToggleCollision: Basculer la collision
+Physics.Edit.FixLayers: Corriger les couches
+Physics.Edit.FixAllLayerIssues: Corriger tous les problèmes de couches
+Physics.Edit.CollideAll: Tout faire entrer en collision
+Physics.Edit.CollideNone: Aucune collision
+Physics.Edit.ResolveOneSided: Résoudre les paires unilatérales
+Physics.Edit.AddLayer: Ajouter une couche
+Physics.Edit.DeleteLayer: Supprimer la couche
+Physics.Edit.DuplicateLayer: Dupliquer la couche
+Physics.Edit.ReorderLayers: Réordonner les couches
+Physics.Edit.ChangeSkeletalMesh: Modifier le maillage squelettique
+Physics.Edit.GenerateBodies: Générer les corps d'os et les articulations
+Physics.Edit.ChangeShape: Modifier la forme du collisionneur
+Physics.Edit.ChangeMotion: Modifier le mouvement du corps
+Physics.Edit.ResizeCollider: Redimensionner le collisionneur
+Physics.Edit.ChangeJointType: Modifier le type d'articulation
+Physics.Edit.ToggleJointLimits: Basculer les limites d'articulation
+Physics.Edit.AdjustJointLimits: Ajuster les limites d'articulation
+Physics.Graph.Title: Graphe
+Physics.Graph.FocusSelected: Cibler la sélection
+Physics.Graph.FocusTip: Afficher uniquement les collisions de la couche sélectionnée
+Physics.Graph.NoLayersHint: Ajoutez des couches pour voir leurs relations
+Physics.Graph.Relationships: Relations
+Physics.Graph.PairCount: "%{count} paires en collision"
+Physics.Graph.RingHint: Un anneau autour d'une couche signifie qu'elle entre en collision avec elle-même.
+Physics.Graph.AmberHint: les lignes ambrées sont unilatérales
+Physics.Layers.NoLayers: Aucune couche
+Physics.Inspector.Title: Inspecteur
+Physics.Inspector.NamePlaceholder: Nom de la couche
+Physics.Inspector.DescriptionPlaceholder: Que contient cette couche ?
+Physics.Inspector.Color: Couleur
+Physics.Inspector.Auto: Auto
+Physics.Inspector.AutoColorTip: Choisir une couleur d'après la position de la couche
+Physics.Inspector.Notes: Notes
+Physics.Inspector.EngineView: Ce que voit le moteur
+Physics.Inspector.EngineViewHint: Les groupes de collision sont des masques de 32 bits. La position de cette couche est son bit.
+Physics.Inspector.LayerBit: Bit de la couche
+Physics.Inspector.Group: Groupe
+Physics.Inspector.Collides: Collisions
+Physics.Inspector.Itself: "%{name} (elle-même)"
+Physics.Inspector.OneSided: unilatérale
+Physics.Inspector.CollidesWith: Entre en collision avec
+Physics.Inspector.CollidesCount: "%{count} sur %{total} couches"
+Physics.Inspector.All: Toutes
+Physics.Inspector.AllTip: Entrer en collision avec toutes les couches
+Physics.Inspector.None: Aucune
+Physics.Inspector.NoneTip: N'entrer en collision avec aucune couche
+Physics.Inspector.Invert: Inverser
+Physics.Inspector.InvertTip: Inverser toutes les paires
+Physics.Inspector.Up: Monter
+Physics.Inspector.Down: Descendre
+Physics.Inspector.NoSelection: Aucune couche sélectionnée
+Physics.Inspector.NoSelectionHint: Choisissez une couche dans la liste, la matrice ou le graphe
+Physics.Inspector.Bit: bit %{bit}
+Physics.Rename.Empty: Une couche doit avoir un nom
+Physics.Rename.Duplicate: Une autre couche porte déjà ce nom
+Physics.Fix.BothCollide: Faire entrer les deux en collision
+Physics.Fix.NeitherCollide: N'en faire entrer aucune en collision
+Physics.Fix.RemoveReference: Supprimer la référence
+Physics.Fix.Rename: Renommer
+Physics.Fix.RemoveRepeats: Supprimer les répétitions
+Physics.Fix.AddDefault: Ajouter Default
+Physics.Fix.TrimLayers: Garder les %{count} premières
+Physics.Fix.ClampFriction: Limiter le frottement
+Physics.Fix.ClampRestitution: Limiter la restitution
+Physics.Fix.ResetDensity: Réinitialiser la densité
+Physics.Issues.AllClear: "Aucun problème : chaque paire est réciproque et chaque nom unique"
+Physics.Issues.LayerCount: "%{count} / %{max} couches"
+Physics.Masks.Title: Masques
+Physics.Masks.CopyRust: Copier en Rust
+Physics.Masks.CopyRustTip: Copier une constante LAYER_/MASK_ pour chaque couche
+Physics.Masks.CopyTable: Copier le tableau
+Physics.Masks.NoLayersHint: Ajoutez des couches pour voir leurs masques
+Physics.Masks.Bit: BIT
+Physics.Masks.Layer: COUCHE
+Physics.Masks.Group: GROUPE
+Physics.Masks.CollidesWith: COLLISIONS
+Physics.Masks.Partners: PARTENAIRES
+Physics.List.Title: Couches
+Physics.List.Filter: Filtrer les couches…
+Physics.List.MoveUpTip: Monter (Alt+Haut)
+Physics.List.MoveDownTip: Descendre (Alt+Bas)
+Physics.List.DuplicateTip: Dupliquer (Ctrl+D)
+Physics.List.DeleteTip: Supprimer (Suppr)
+Physics.List.CollidesWithCount: En collision avec %{count} couche(s)
+Physics.List.NoLayersHint: Ajoutez une couche pour commencer la matrice de collision
+Physics.List.NoMatches: Aucun résultat
+Physics.List.NoMatchesHint: Aucun nom de couche ne contient ce texte
+Physics.List.Limit: Les groupes de collision du moteur acceptent 32 couches
+Physics.List.AddLayer: Ajouter une couche
+Physics.Matrix.Title: Matrice
+Physics.Matrix.CollideAll: Tout activer
+Physics.Matrix.CollideAllTip: Chaque couche entre en collision avec toutes les autres
+Physics.Matrix.CollideNone: Tout désactiver
+Physics.Matrix.CollideNoneTip: Aucune couche n'entre en collision avec une autre
+Physics.Matrix.OneSidedPairs: "Paires unilatérales :"
+Physics.Matrix.MakeCollide: Les faire entrer en collision
+Physics.Matrix.Clear: Les effacer
+Physics.Matrix.LegendCollide: collision
+Physics.Matrix.LegendIgnore: ignore
+Physics.Matrix.LegendOneSided: unilatéral
+Physics.Matrix.NoLayersHint: Ajoutez des couches pour remplir la matrice de collision
+Physics.Matrix.TipCollide: "%{a} et %{b} entrent en collision. Cliquez pour basculer."
+Physics.Matrix.TipIgnore: "%{a} et %{b} s'ignorent. Cliquez pour basculer."
+Physics.Matrix.TipOneSided: "%{a} et %{b} ne sont déclarées que d'un côté (pas de collision). Cliquez pour basculer."
+Physics.Matrix.PanelTitle: Matrice de collision
+Physics.Presets.Title: Préréglages
+Physics.Presets.LayerCount: "%{count} couches"
+Physics.Presets.Replaces: Remplace toutes les couches. Annuler (Ctrl+Z) restaure les vôtres.
+Physics.LayerPreset.SingleName: Couche unique
+Physics.LayerPreset.SingleDescription: Tout ce qui est sur Default entre en collision avec tout ce qui est sur Default.
+Physics.LayerPreset.ShooterName: Jeu de tir
+Physics.LayerPreset.ShooterDescription: Des projectiles du joueur et des ennemis qui ignorent leur propre camp, des objets et déclencheurs que seul le joueur peut toucher.
+Physics.LayerPreset.PlatformerName: Jeu de plateforme
+Physics.LayerPreset.PlatformerDescription: Les personnages tiennent sur les plateformes ; dangers et objets à ramasser sont des capteurs.
+Physics.LayerPreset.VehiclesName: Véhicules
+Physics.LayerPreset.VehiclesDescription: "Les roues ne touchent que le terrain : la caisse et les roues ne se gênent jamais."
+Physics.LayerPreset.RpgName: RPG vue de dessus
+Physics.LayerPreset.RpgDescription: Les murs bloquent tout le monde, les PNJ peuvent se chevaucher, les zones d'interaction ne réagissent qu'au joueur.
+Physics.Interactions.Title: Interactions
+Physics.Interactions.Subtitle: ce matériau face à chaque préréglage
+Physics.Interactions.Surface: Surface
+Physics.Interactions.Friction: Frottement
+Physics.Interactions.Restitution: Restitution
+Physics.Mass.Title: Masse
+Physics.Mass.ThisMaterial: Ce matériau
+Physics.Mass.Box: Boîte (mètres)
+Physics.Mass.SphereRadius: Rayon de la sphère
+Physics.Mass.Compare: Même boîte, autres matériaux
+Physics.Mass.Floats: Flotte
+Physics.Mass.Sinks: Coule
+Physics.Mass.WaterWeight: le même volume d'eau pèse %{kg} kg
+Physics.MaterialPresets.Search: Rechercher des préréglages…
+Physics.MaterialPresets.NoMatch: Aucun préréglage correspondant
+Physics.MaterialPresets.NoMatchHint: Essayez un nom de surface comme wood ou metal
+Physics.PresetCategory.Engine: Moteur
+Physics.PresetCategory.Natural: Naturels
+Physics.PresetCategory.ManMade: Artificiels
+Physics.PresetCategory.Special: Spéciaux
+Physics.Preview.Title: Aperçu
+Physics.Preview.Itself: Lui-même
+Physics.Preview.Bounce: Rebond
+Physics.Preview.BounceSubtitle: Une balle lâchée sur la surface
+Physics.Preview.Against: Contre
+Physics.Preview.DropHeight: Hauteur de chute
+Physics.Preview.NoBounce: ne rebondit pas
+Physics.Preview.ManyBounces: 48+ rebonds
+Physics.Preview.OneBounce: "%{count} rebond"
+Physics.Preview.Bounces: "%{count} rebonds"
+Physics.Preview.FirstRebound: premier rebond %{metres} m
+Physics.Preview.NeverSettles: ne s'arrête jamais
+Physics.Preview.RestsAfter: au repos après %{seconds} s
+Physics.Preview.Slope: Pente
+Physics.Preview.SlopeSubtitle: Un bloc posé sur un plan incliné
+Physics.Preview.Angle: Angle
+Physics.Preview.Slides: Glisse
+Physics.Preview.Holds: Tient
+Physics.Preview.HoldsUpTo: tient jusqu'à %{degrees}°
+Physics.Preview.Acceleration: a = %{a} m/s², %{metres} m en 2 s
+Physics.Preview.Gravity: Gravité
+Physics.Preview.Normal: Normale
+Physics.Preview.Friction: Frottement
+Physics.Preview.NetForce: Force résultante
+Physics.Preview.FrictionLimit: Limite de frottement
+Physics.Properties.Title: Propriétés
+Physics.Properties.DescriptionPlaceholder: À quoi sert ce matériau ?
+Physics.Properties.SurfaceNamed: "Surface : %{surface}"
+Physics.Properties.MatchesPreset: Correspond au préréglage %{name}
+Physics.Properties.SurfaceType: Type de surface
+Physics.Properties.Notes: Notes
+Physics.Properties.WeighsPerCubicMetre: 1 m³ pèse %{kg} kg
+Physics.Properties.TimesWater: "%{factor}× l'eau"
+Physics.Properties.NothingWrong: Ce matériau n'a aucun problème
+Physics.Properties.Material: Matériau
+Physics.Properties.Friction: Frottement
+Physics.Properties.FrictionHint: La force d'adhérence entre les surfaces. 0 correspond à la glace, environ 1 au caoutchouc sur l'asphalte.
+Physics.Properties.Restitution: Restitution
+Physics.Properties.RestitutionHint: "Rebond : la part de vitesse conservée après un impact. 0 amortit totalement, 1 ne perd jamais d'énergie."
+Physics.Properties.Density: Densité
+Physics.Properties.DensityHint: kg par mètre cube. Un corps de masse 0 calcule sa masse à partir du volume de ses collisionneurs multiplié par cette valeur.
+Physics.Properties.Validation: Validation
+Physics.Surface.Default: Par défaut
+Physics.Surface.Concrete: Béton
+Physics.Surface.Stone: Pierre
+Physics.Surface.Dirt: Terre
+Physics.Surface.Sand: Sable
+Physics.Surface.Grass: Herbe
+Physics.Surface.Wood: Bois
+Physics.Surface.Metal: Métal
+Physics.Surface.Glass: Verre
+Physics.Surface.Plastic: Plastique
+Physics.Surface.Rubber: Caoutchouc
+Physics.Surface.Ice: Glace
+Physics.Surface.Cloth: Tissu
+Physics.Surface.Flesh: Chair
+Physics.Combine.Average: Moyenne
+Physics.Combine.Min: Minimum
+Physics.Combine.Multiply: Multiplier
+Physics.Combine.Max: Maximum
+Physics.Combine.AverageHint: "La moitié de la somme des deux valeurs : le choix neutre"
+Physics.Combine.MinHint: "La plus faible des deux : la surface la plus glissante / amortie l'emporte"
+Physics.Combine.MultiplyHint: "Les deux multipliées : si l'une vaut zéro, le contact vaut zéro"
+Physics.Combine.MaxHint: "La plus forte des deux : la surface la plus adhérente / rebondissante l'emporte"
+Physics.Rig.MeshPlaceholder: ID de la ressource de maillage squelettique
+Physics.Rig.SaveFirst: Enregistrez d'abord la ressource physique dans le projet
+Physics.Rig.LoadingSkeleton: Chargement du squelette…
+Physics.Rig.BodyCount: "%{count} corps"
+Physics.Rig.JointCount: "%{count} articulations"
+Physics.Rig.ShrinkTip: Réduire le collisionneur
+Physics.Rig.GrowTip: Agrandir le collisionneur
+Physics.Rig.Limits: Limites %{min}°..%{max}°
+Physics.Rig.LimitsOff: Limites désactivées
+Physics.Rig.LowerMinTip: Abaisser la limite minimale
+Physics.Rig.RaiseMaxTip: Relever la limite maximale
+Physics.Rig.BoneBodies: CORPS D'OS
+Physics.Rig.Joints: ARTICULATIONS ET LIMITES
+Physics.Rig.Overlay: Superposition des collisionneurs en pose de liaison
+Physics.Rig.Generate: Générer depuis le squelette
+Physics.Rig.Reload: Recharger
+Physics.Rig.MeshId: ID du maillage
+Physics.Rig.Schematic: Vue schématique de la pose de liaison
+Physics.Rig.DuplicateAssets: "Plusieurs fichiers .physasset référencent ce maillage ; l'exécution ignore ce rig : %{paths}"
+Physics.Rig.DuplicateCheckFailed: "Impossible de rechercher des fichiers .physasset en double : %{error}"

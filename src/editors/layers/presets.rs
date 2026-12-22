@@ -17,7 +17,11 @@ pub struct LayerPresets {
     focus_handle: FocusHandle,
 }
 
-dock_panel!(LayerPresets, "physics-layers-presets", "Presets");
+dock_panel!(
+    LayerPresets,
+    "physics-layers-presets",
+    rust_i18n::t!("Physics.Presets.Title").to_string()
+);
 
 /// Replace every layer with `preset`'s, keeping fields this version doesn't know.
 pub fn apply(set: &mut crate::assets::layers::CollisionLayers, preset: &LayerPreset) {
@@ -58,7 +62,9 @@ impl Render for LayerPresets {
                 .hover(|s| s.bg(theme.list_hover))
                 .on_click(move |_, _, cx| {
                     doc.update(cx, |d, cx| {
-                        d.edit("Apply layer preset", None, cx, |set| apply(set, preset))
+                        d.edit("Physics.Edit.ApplyLayerPreset", None, cx, |set| {
+                            apply(set, preset)
+                        })
                     });
                     sel.update(cx, |s, cx| s.select(None, cx));
                 })
@@ -72,19 +78,20 @@ impl Render for LayerPresets {
                                 .text_sm()
                                 .font_semibold()
                                 .text_color(theme.foreground)
-                                .child(preset.name),
+                                .child(crate::editors::labels::layer_preset(preset).0),
                         )
                         .child(
-                            Tag::secondary()
-                                .small()
-                                .child(format!("{} layers", built.len())),
+                            Tag::secondary().small().child(
+                                rust_i18n::t!("Physics.Presets.LayerCount", count = built.len())
+                                    .to_string(),
+                            ),
                         ),
                 )
                 .child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(preset.description),
+                        .child(crate::editors::labels::layer_preset(preset).1),
                 )
                 .child(h_flex().gap_0p5().flex_wrap().children(strip))
         });
@@ -92,7 +99,12 @@ impl Render for LayerPresets {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(IconName::Network, "Presets", None, cx))
+            .child(panel_header(
+                IconName::Network,
+                rust_i18n::t!("Physics.Presets.Title").to_string(),
+                None,
+                cx,
+            ))
             .child(
                 div()
                     .w_full()
@@ -101,7 +113,7 @@ impl Render for LayerPresets {
                     .py_1p5()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("Replaces all layers. Undo (Ctrl+Z) brings yours back."),
+                    .child(rust_i18n::t!("Physics.Presets.Replaces").to_string()),
             )
             .child(
                 v_flex()

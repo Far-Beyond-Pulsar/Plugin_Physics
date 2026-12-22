@@ -74,7 +74,11 @@ pub struct LayerGraph {
     _subscription: Subscription,
 }
 
-dock_panel!(LayerGraph, "physics-layers-graph", "Graph");
+dock_panel!(
+    LayerGraph,
+    "physics-layers-graph",
+    rust_i18n::t!("Physics.Graph.Title").to_string()
+);
 
 impl LayerGraph {
     pub fn new(doc: Doc, sel: Sel, cx: &mut Context<Self>) -> Self {
@@ -240,11 +244,11 @@ impl Render for LayerGraph {
         let focus_toggle = {
             let this = cx.entity();
             Button::new("graph-focus")
-                .label("Focus selected")
+                .label(rust_i18n::t!("Physics.Graph.FocusSelected").to_string())
                 .ghost()
                 .small()
                 .selected(self.focus)
-                .tooltip("Show only the selected layer's collisions")
+                .tooltip(rust_i18n::t!("Physics.Graph.FocusTip").to_string())
                 .on_click(move |_, _, cx| {
                     this.update(cx, |g, cx| {
                         g.focus = !g.focus;
@@ -259,8 +263,8 @@ impl Render for LayerGraph {
                 .min_h_0()
                 .child(empty_message(
                     IconName::Network,
-                    "No layers",
-                    "Add layers to see how they relate",
+                    rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
+                    rust_i18n::t!("Physics.Graph.NoLayersHint").to_string(),
                     cx,
                 ))
                 .into_any_element()
@@ -280,11 +284,14 @@ impl Render for LayerGraph {
             .bg(theme.sidebar)
             .child(panel_header(
                 IconName::Network,
-                "Relationships",
+                rust_i18n::t!("Physics.Graph.Relationships").to_string(),
                 Some(
                     Tag::secondary()
                         .small()
-                        .child(format!("{pair_count} colliding pairs"))
+                        .child(
+                            rust_i18n::t!("Physics.Graph.PairCount", count = pair_count)
+                                .to_string(),
+                        )
                         .into_any_element(),
                 ),
                 cx,
@@ -302,11 +309,15 @@ impl Render for LayerGraph {
                     .child(focus_toggle)
                     .child(toolbar_divider(cx))
                     .child(caption(
-                        "A ring around a layer means it collides with itself.",
+                        rust_i18n::t!("Physics.Graph.RingHint").to_string(),
                         cx,
                     ))
                     .when(all_edges.iter().any(|e| e.one_sided), |bar| {
-                        bar.child(Tag::warning().small().child("amber lines are one-sided"))
+                        bar.child(
+                            Tag::warning()
+                                .small()
+                                .child(rust_i18n::t!("Physics.Graph.AmberHint").to_string()),
+                        )
                     }),
             )
             .child(body)

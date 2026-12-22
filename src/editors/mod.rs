@@ -2,6 +2,7 @@
 //! panels over a shared [`common::document::Document`].
 
 pub mod common;
+mod labels;
 pub mod layers;
 pub mod material;
 pub mod rig;

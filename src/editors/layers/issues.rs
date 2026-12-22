@@ -23,7 +23,7 @@ pub fn fixes_for(issue: &LayerIssue) -> Vec<(String, LayerFix)> {
     match &issue.fix {
         Some(LayerFix::SymmetrizePair { a, b, .. }) => vec![
             (
-                "Make both collide".to_string(),
+                rust_i18n::t!("Physics.Fix.BothCollide").to_string(),
                 LayerFix::SymmetrizePair {
                     a: a.clone(),
                     b: b.clone(),
@@ -31,7 +31,7 @@ pub fn fixes_for(issue: &LayerIssue) -> Vec<(String, LayerFix)> {
                 },
             ),
             (
-                "Make neither collide".to_string(),
+                rust_i18n::t!("Physics.Fix.NeitherCollide").to_string(),
                 LayerFix::SymmetrizePair {
                     a: a.clone(),
                     b: b.clone(),
@@ -39,7 +39,7 @@ pub fn fixes_for(issue: &LayerIssue) -> Vec<(String, LayerFix)> {
                 },
             ),
         ],
-        Some(fix) => vec![(fix.label(), fix.clone())],
+        Some(fix) => vec![(crate::editors::labels::layer_fix(fix), fix.clone())],
         None => Vec::new(),
     }
 }
@@ -66,7 +66,11 @@ pub struct IssuesPanel {
     focus_handle: FocusHandle,
 }
 
-dock_panel!(IssuesPanel, "physics-layers-issues", "Issues");
+dock_panel!(
+    IssuesPanel,
+    "physics-layers-issues",
+    rust_i18n::t!("Physics.Issues.Title").to_string()
+);
 
 impl IssuesPanel {
     pub fn new(doc: Doc, sel: Sel, cx: &mut Context<Self>) -> Self {
@@ -109,7 +113,9 @@ impl Render for IssuesPanel {
                     fixes_for(issue),
                     move |fix, _, cx| {
                         doc.update(cx, |d, cx| {
-                            d.edit("Fix layers", None, cx, |set| set.apply_fix(&fix))
+                            d.edit("Physics.Edit.FixLayers", None, cx, |set| {
+                                set.apply_fix(&fix)
+                            })
                         });
                         // Point the other panels at the layer the problem was about.
                         let index = doc.read(cx).asset().index_of(&subject);
@@ -128,7 +134,7 @@ impl Render for IssuesPanel {
                 .w_full()
                 .p_3()
                 .child(all_clear(
-                    "No problems: every pairing is mutual and every name is unique",
+                    rust_i18n::t!("Physics.Issues.AllClear").to_string(),
                     cx,
                 ))
                 .into_any_element()
@@ -144,23 +150,37 @@ impl Render for IssuesPanel {
         let tags = h_flex()
             .gap_1()
             .child(
-                Tag::secondary()
+                Tag::secondary().small().child(
+                    rust_i18n::t!(
+                        "Physics.Issues.LayerCount",
+                        count = set.len(),
+                        max = MAX_LAYERS
+                    )
+                    .to_string(),
+                ),
+            )
+            .children((errors > 0).then(|| {
+                Tag::danger()
                     .small()
-                    .child(format!("{} / {MAX_LAYERS} layers", set.len())),
-            )
-            .children((errors > 0).then(|| Tag::danger().small().child(format!("{errors} errors"))))
-            .children(
-                (warnings > 0)
-                    .then(|| Tag::warning().small().child(format!("{warnings} warnings"))),
-            )
-            .children((notes > 0).then(|| Tag::info().small().child(format!("{notes} notes"))));
+                    .child(rust_i18n::t!("Physics.Count.Errors", count = errors).to_string())
+            }))
+            .children((warnings > 0).then(|| {
+                Tag::warning()
+                    .small()
+                    .child(rust_i18n::t!("Physics.Count.Warnings", count = warnings).to_string())
+            }))
+            .children((notes > 0).then(|| {
+                Tag::info()
+                    .small()
+                    .child(rust_i18n::t!("Physics.Count.Notes", count = notes).to_string())
+            }));
 
         v_flex()
             .size_full()
             .bg(theme.sidebar)
             .child(panel_header(
                 IconName::TriangleAlert,
-                "Issues",
+                rust_i18n::t!("Physics.Issues.Title").to_string(),
                 Some(
                     h_flex()
                         .gap_2()
@@ -168,13 +188,13 @@ impl Render for IssuesPanel {
                         .child(tags)
                         .child(
                             Button::new("layers-fix-all")
-                                .label("Fix all")
+                                .label(rust_i18n::t!("Physics.Issues.FixAll").to_string())
                                 .small()
                                 .disabled(!fixable)
-                                .tooltip("Apply every suggested repair")
+                                .tooltip(rust_i18n::t!("Physics.Issues.FixAllTip").to_string())
                                 .on_click(move |_, _, cx| {
                                     fix_all_doc.update(cx, |d, cx| {
-                                        d.edit("Fix all layer issues", None, cx, fix_all)
+                                        d.edit("Physics.Edit.FixAllLayerIssues", None, cx, fix_all)
                                     })
                                 }),
                         )
@@ -200,7 +220,11 @@ pub struct MasksPanel {
     focus_handle: FocusHandle,
 }
 
-dock_panel!(MasksPanel, "physics-layers-masks", "Masks");
+dock_panel!(
+    MasksPanel,
+    "physics-layers-masks",
+    rust_i18n::t!("Physics.Masks.Title").to_string()
+);
 
 impl MasksPanel {
     pub fn new(doc: Doc, cx: &mut Context<Self>) -> Self {
@@ -218,7 +242,7 @@ impl Render for MasksPanel {
         let n = set.len().min(MAX_LAYERS);
 
         let (rust, table) = (set.to_rust_consts(), set.masks_table());
-        let header = |label: &'static str, width: f32| {
+        let header = |label: String, width: f32| {
             div()
                 .w(px(width))
                 .text_size(px(10.5))
@@ -292,23 +316,23 @@ impl Render for MasksPanel {
             .bg(theme.sidebar)
             .child(panel_header(
                 IconName::Table,
-                "Masks",
+                rust_i18n::t!("Physics.Masks.Title").to_string(),
                 Some(
                     h_flex()
                         .gap_1()
                         .child(
                             Button::new("masks-copy-rust")
-                                .label("Copy as Rust")
+                                .label(rust_i18n::t!("Physics.Masks.CopyRust").to_string())
                                 .ghost()
                                 .small()
-                                .tooltip("Copy a LAYER_/MASK_ constant for every layer")
+                                .tooltip(rust_i18n::t!("Physics.Masks.CopyRustTip").to_string())
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(rust.clone()))
                                 }),
                         )
                         .child(
                             Button::new("masks-copy-table")
-                                .label("Copy table")
+                                .label(rust_i18n::t!("Physics.Masks.CopyTable").to_string())
                                 .ghost()
                                 .small()
                                 .on_click(move |_, _, cx| {
@@ -325,8 +349,8 @@ impl Render for MasksPanel {
                     .min_h_0()
                     .child(empty_message(
                         IconName::Table,
-                        "No layers",
-                        "Add layers to see their masks",
+                        rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
+                        rust_i18n::t!("Physics.Masks.NoLayersHint").to_string(),
                         cx,
                     ))
                     .into_any_element()
@@ -343,11 +367,23 @@ impl Render for MasksPanel {
                             .gap_2()
                             .border_b_1()
                             .border_color(theme.border.opacity(0.6))
-                            .child(header("BIT", 30.0))
-                            .child(header("LAYER", 170.0))
-                            .child(header("GROUP", 96.0))
-                            .child(header("COLLIDES WITH", 96.0))
-                            .child(header("PARTNERS", 120.0)),
+                            .child(header(rust_i18n::t!("Physics.Masks.Bit").to_string(), 30.0))
+                            .child(header(
+                                rust_i18n::t!("Physics.Masks.Layer").to_string(),
+                                170.0,
+                            ))
+                            .child(header(
+                                rust_i18n::t!("Physics.Masks.Group").to_string(),
+                                96.0,
+                            ))
+                            .child(header(
+                                rust_i18n::t!("Physics.Masks.CollidesWith").to_string(),
+                                96.0,
+                            ))
+                            .child(header(
+                                rust_i18n::t!("Physics.Masks.Partners").to_string(),
+                                120.0,
+                            )),
                     )
                     .child(
                         v_flex()
