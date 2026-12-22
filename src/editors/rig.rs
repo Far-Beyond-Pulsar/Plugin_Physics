@@ -9,6 +9,7 @@ use plugin_editor_api::{Redo, Undo, UndoService};
 use skeletal_assets::ids::SkeletalMeshId;
 use skeletal_assets::skeleton::Skeleton;
 use ui::button::{Button, ButtonVariants};
+use ui::confirm::ConfirmHost;
 use ui::input::{InputEvent, InputState, TextInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
@@ -33,6 +34,7 @@ pub struct RigEditor {
     /// The pending read of the mesh and skeleton; replaced by the next one.
     skeleton_load: Option<Task<()>>,
     focus_handle: FocusHandle,
+    pub(crate) confirm: ConfirmHost,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -103,6 +105,7 @@ impl RigEditor {
             load_error: None,
             skeleton_load: None,
             focus_handle: cx.focus_handle(),
+            confirm: ConfirmHost::new(cx),
             _subscriptions: vec![id_subscription, follow],
         };
         this.reload_skeleton(cx);
@@ -279,7 +282,7 @@ impl RigEditor {
             .bg(theme.secondary)
             .border_b_1()
             .border_color(theme.border)
-            .child(document_controls("physasset", &self.doc, cx))
+            .child(document_controls("physasset", &self.doc, &self.confirm, cx))
             .child(
                 Icon::new(IconName::Box)
                     .size(px(15.0))
@@ -665,8 +668,10 @@ fn duplicate_asset_diagnostic(path: &std::path::Path, mesh_id: &SkeletalMeshId) 
 impl EventEmitter<ui::dock::PanelEvent> for RigEditor {}
 
 impl Focusable for RigEditor {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.confirm
+            .focus_handle(cx)
+            .unwrap_or_else(|| self.focus_handle.clone())
     }
 }
 
@@ -703,7 +708,7 @@ impl Render for RigEditor {
         let theme = cx.theme().clone();
         let toolbar = self.render_toolbar(cx);
         let banners = file_banners("physasset", &self.doc, cx);
-        div()
+        let content = div()
             .id("skeletal-physics-editor")
             .key_context("SkeletalPhysicsEditor")
             .track_focus(&self.focus_handle)
@@ -725,7 +730,8 @@ impl Render for RigEditor {
             }))
             .child(toolbar)
             .children(banners)
-            .child(self.render_skeleton_overlay(cx))
+            .child(self.render_skeleton_overlay(cx));
+        self.confirm.wrap(content)
     }
 }
 

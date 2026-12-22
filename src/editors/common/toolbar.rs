@@ -3,6 +3,7 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use ui::button::{Button, ButtonVariants};
+use ui::confirm::ConfirmHost;
 use ui::tag::Tag;
 use ui::{h_flex, Disableable, IconName, Sizable};
 
@@ -16,6 +17,7 @@ use super::document::{Document, Status};
 pub fn document_controls<A: Asset>(
     id: &'static str,
     doc: &Entity<Document<A>>,
+    confirm: &ConfirmHost,
     cx: &App,
 ) -> impl IntoElement {
     let d = doc.read(cx);
@@ -36,6 +38,8 @@ pub fn document_controls<A: Asset>(
 
     let (save_doc, revert_doc, undo_doc, redo_doc) =
         (doc.clone(), doc.clone(), doc.clone(), doc.clone());
+
+    let confirm = confirm.clone();
 
     h_flex()
         .gap_1()
@@ -58,7 +62,9 @@ pub fn document_controls<A: Asset>(
                 .small()
                 .disabled(!dirty || !can_save)
                 .tooltip("Discard unsaved changes and reload the file")
-                .on_click(move |_, _, cx| revert_doc.update(cx, |d, cx| d.revert(cx))),
+                .on_click(move |_, window, cx| {
+                    revert_doc.update(cx, |d, cx| d.request_revert(&confirm, window, cx))
+                }),
         )
         .child(toolbar_divider(cx))
         .child(
