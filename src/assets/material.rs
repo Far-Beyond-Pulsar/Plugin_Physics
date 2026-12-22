@@ -2,8 +2,9 @@
 //!
 //! Friction, restitution and density, how each combines with the surface it
 //! touches, and authoring metadata (a surface type and notes). Its defaults
-//! ([`DEFAULT_FRICTION`], [`DEFAULT_RESTITUTION`]) are every physics
-//! default's: a new `.physmat` and an unauthored component behave alike.
+//! ([`DEFAULT_FRICTION`], [`DEFAULT_RESTITUTION`]) are a new `.physmat`'s; a
+//! collider without a material has the solver's own (friction 0.5, no
+//! bounce).
 //!
 //! The model also owns the physics the editor previews: Rapier's combine
 //! rules, the height of each bounce, and when a block starts to slide. They
@@ -16,9 +17,9 @@ use super::{Asset, Issue, Severity};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
-/// Friction of a surface nobody authored.
+/// Friction of a new material.
 pub const DEFAULT_FRICTION: f32 = 0.4;
-/// Restitution of a surface nobody authored.
+/// Restitution of a new material.
 pub const DEFAULT_RESTITUTION: f32 = 0.2;
 
 /// Standard gravity, m/s².

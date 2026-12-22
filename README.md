@@ -12,6 +12,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 - [Asset types](#asset-types)
 - [The editors](#the-editors)
 - [Events](#events)
+- [Asking and pushing the scene](#asking-and-pushing-the-scene)
 - [How it works](#how-it-works)
 - [Adding or changing a component](#adding-or-changing-a-component)
 - [Threading, profiling and timing](#threading-profiling-and-timing)
@@ -29,15 +30,17 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
 | Events | Eleven events in Gamma's `physics` namespace, hookable from scripts |
 | Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them |
+| Queries and pushes | Rays, sweeps, overlaps, impulses, forces and blasts, for Rust, scripts and Blueprints |
 | Profiler | `Physics::*` scopes in the editor's flamegraph |
 
 The crate (`physics_plugin`) is the plugin's root crate: `src/registrations.rs`
 is the one place it submits what it contributes (the component classes, the
-water hitbox rows, the simulation's component tick, its still colliders as
-solid ground, the events offered to scripts and, with the `editor` feature, the editor provider). Beside it,
-`api/` (`physics_api`) is the plugin's contract other plugins read: the
-`.physasset` skeletal physics schema (data only; the animation plugin's editor
-draws rigs and checks bone edits against it).
+water hitbox rows, the simulation's component tick, its still
+colliders as solid ground, the events offered to scripts and, with the `editor` feature, the editor provider). Beside it,
+`api/` (`physics_api`) is the plugin's contract other plugins read: asking and
+pushing the simulated scene (`physics_api::world`), and the `.physasset`
+skeletal physics schema (the animation plugin's editor draws rigs and checks
+bone edits against it).
 
 `src/components/legacy` holds the first physics model, `PhysicsComponent` and
 `RigidbodyComponent` (moved from Pulsar-Native's `pulsar_physics`,
@@ -70,7 +73,7 @@ Makes an object move under the simulation.
 | Property | Meaning |
 |---|---|
 | `body_type` | `Dynamic` (forces, gravity, collisions), `Kinematic` (follows the object's `Transform`, pushes dynamic bodies) or `Static` (never moves) |
-| `mass` | Total mass in kg; `0` derives it from the colliders' density |
+| `mass` | Total mass in kg, whatever the colliders are made of; `0` derives it from the colliders' density (their material's, else 1 kg/m³) |
 | `gravity_scale`, `linear_damping`, `angular_damping` | Per-body tuning |
 | `can_sleep`, `continuous_collision` | Resting and anti-tunnelling |
 | `lock_position_*`, `lock_rotation_*` | Per-axis constraints |
@@ -86,6 +89,10 @@ fixture when there is none. `is_trigger` makes it a sensor that reports
 overlaps instead of blocking. Colliders and bodies find each other in either
 order, and when a body is added or removed the collider re-attaches or stays
 where it was.
+
+`layer` names a layer of the project's collision layers and `physics_material`
+a `.physmat` file ([Asset types](#asset-types)); both may change while the
+level runs.
 
 Its **Effects** category says which effects may use it as a collision
 source (`helio_frame_api::collision`). `affects_fluids` (levels saved before
@@ -115,6 +122,14 @@ step height, slope limit, snap-to-ground and skin width. Scripts drive it:
 | `desired_velocity` | in | Walking velocity in m/s, written each frame |
 | `vertical_velocity` | in/out | Gravity changes it; set it positive to jump |
 | `grounded` | out | Whether it stood on ground after its last move |
+| `height`, `radius` | in | The capsule asked for; both may change while it runs |
+| `layer` | in | The collision layer it is on: what stops it, and what queries find it as |
+| `capsule_height` | out | The capsule's height now: `height`, or less while there is no room for it |
+
+A change of size keeps the feet and the object's origin where they are, so
+nothing the object carries (a mesh, a camera) jumps: a shorter capsule loses
+its top. A taller one takes the new size once it fits, asked again every run,
+so a crouched character stays low under a ceiling and stands up past it.
 
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
@@ -123,7 +138,8 @@ same object.
 
 A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Drag`, with `strength`, `radius` and `falloff` (`Constant`, `Linear`,
-`Quadratic`).
+`Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
+it names (separated by commas); empty is every body.
 
 ## Asset types
 
@@ -131,6 +147,19 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 |---|---|---|
 | Physics Material | `.physmat` | friction, restitution, their combine modes, density |
 | Collision Layers | `.physlayers` | named layers and their collision matrix |
+
+**Physics materials** apply to the colliders that name them: friction and bounce
+in every contact, density in the body's mass, and the surface's name in what a
+query answers. A collider that names none has the solver's defaults (friction
+0.5, no bounce).
+
+**Collision layers** are on once the project chooses a `.physlayers` file:
+Project Settings > Physics > Collision > *Collision Layers*, a project-relative
+path. Then two colliders, or a character and a collider, touch only when their
+layers collide. A name the table lacks counts as `Default`. Without a chosen
+file everything collides with everything. A packaged game ships the chosen file.
+A name or a file that means nothing is listed in the Problems panel under
+*Physics*. An edit to either kind of file reaches a level that is being played.
 
 Both are plain JSON and creatable from the file manager under **physics/**.
 Double-clicking one opens its editor. Files keep any field this version
@@ -227,6 +256,49 @@ let _sub = hub.bus().subscribe_dyn(
     |event| { /* event.fields = [entity, component, other] as U64 entity bits */ },
 );
 ```
+
+## Asking and pushing the scene
+
+From Rust, `physics_api::world` (in a game's own `src/`: `crate::plugins::physics`):
+
+```rust
+let Some(physics) = physics_api::world::of(world) else { return };
+let ray = Ray::new(eye, forward, 50.0);
+let filter = Filter { ignore: &[shooter], ..Filter::on(physics.layers("Enemies, World")) };
+if let Some(hit) = physics.raycast(&ray, &filter) {
+    if let Some(object) = hit.object {
+        physics.push(Push::on(object, PushKind::Impulse(forward * 5.0)).at(hit.point));
+    }
+}
+```
+
+Scripts and Blueprints have the same under **Physics**:
+
+| Function | Answers or does |
+|---|---|
+| `physics::raycast(start, end, layers, ignore)` | hit, object, point, normal, distance, surface |
+| `physics::raycast_all(start, end, layers, ignore)` | every hit, nearest first: lists of objects, points, normals, distances |
+| `physics::sweep_sphere(start, end, radius, layers, ignore)` | as `raycast`, for a moving sphere |
+| `physics::overlap_sphere(center, radius, layers, ignore)`, `overlap_box(center, size, ..)` | the objects in it |
+| `physics::radial_impulse(center, radius, impulse, layers, ignore)` | a blast: pushes dynamic bodies away |
+| `RigidBodyComponent` `add_impulse`, `add_impulse_at`, `add_torque_impulse` | change the velocity at once, by the impulse divided by the mass |
+| `RigidBodyComponent` `add_force`, `add_force_at`, `add_torque` | push for this frame; call every frame to keep pushing |
+
+`linear_velocity` and `angular_velocity` are properties of the body: read them,
+or write them to set the velocity.
+
+- **Queries** see the colliders as the last finished run left them, which is
+  what the objects' `Transform`s show. They wait for nothing and give the same
+  answer all frame. A collider made this frame is found a frame or two later.
+  Triggers are passed through unless `Filter::triggers` asks for them.
+- **Pushes** are applied by the next run, in order, before it steps. A force
+  lasts as long as the frame it was asked in, so it does not depend on the frame
+  rate. Only dynamic bodies move, and a push wakes them.
+
+`queries.rs` answers from a snapshot of the colliders with a tree of its own.
+The simulation keeps three and brings the one nobody reads up to date with the
+colliders the last runs touched, so the cost follows what moved and not the size
+of the level, and a level at rest makes none.
 
 ## How it works
 
@@ -351,9 +423,12 @@ stops with the last component and with the session.
 ## Current limits
 
 - Mesh colliders (convex hull, triangle mesh) are skipped with a warning.
-- `.physmat` materials and `.physlayers` filtering are not applied by the
-  simulation yet: friction and restitution use Rapier defaults. The editors
-  author the data, and the Masks panel shows exactly what the engine will read.
+- The bodies of a skeletal rig are on the `Default` layer, have no material,
+  and are not pushed by `add_impulse` on their object (a blast does push them).
+- The colliders' layers are not in their collision source rows
+  (`helio_frame_api::collision`), which no effect filters by.
+- Script vectors are 32-bit, so a script's query is exact to about a millimetre
+  ten kilometres from the origin; Rust's are 64-bit, but the simulation is not.
 - Object scale and parent transforms are ignored; bodies use the object's
   own `Transform`.
 - `push_dynamic_bodies` on the character controller is not implemented.
@@ -372,6 +447,13 @@ stops with the last component and with the session.
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |
+| `src/queries.rs` | Rays, sweeps and overlaps, and the snapshots they are answered from |
+| `src/pushes.rs` | Impulses, forces and blasts, applied at the start of a run |
+| `src/handle.rs` | `physics_api::world::Physics` for a session: the last snapshot, the queue of pushes |
+| `src/natives.rs` | The `physics::` functions of scripts and Blueprints |
+| `src/groups.rs`, `src/surfaces.rs` | The project's layers and materials as the simulation uses them |
+| `src/colliders.rs` | The collider set, which remembers what was touched |
+| `src/project_files.rs`, `src/problems.rs` | Reading those files and hearing of edits; what is wrong with them, for the Problems panel |
 | `src/math.rs` | `Transform` to Rapier conversions |
 | `src/file_types.rs` | `.physmat`, `.physlayers` and `.physasset`: ids, templates, the editor's file types (`editor`) |
 | `src/assets/` | The asset formats as typed models: parsing, validation, repairs, presets and the physics the editors preview. Plain data, fully unit-tested |

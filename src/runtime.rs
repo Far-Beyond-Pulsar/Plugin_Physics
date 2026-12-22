@@ -55,16 +55,21 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
+use physics_api::world::PhysicsHere;
 use pulsar_events::EventHub;
-use pulsar_settings::project::Watch;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
+use pulsar_settings::project::Watch;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
+use crate::groups::Layers;
+use crate::handle::Handle;
 use crate::physics_events::{self, EventIds};
+use crate::pushes::Pushed;
+use crate::queries::Snapshot;
 use crate::settings::SimConfig;
 use crate::sim::Sim;
 use crate::solids::{ColliderSolids, SolidsHere};
@@ -85,8 +90,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Inbox {
     parts: Vec<(usize, Part)>,
-    /// The project's settings, when they changed.
-    config: Option<SimConfig>,
+    /// Impulses and forces asked for, in order.
+    pushes: Vec<Pushed>,
+    /// The project's settings, when they changed: how it steps and the
+    /// layer table's path.
+    config: Option<(SimConfig, String)>,
     dt: f32,
     shutdown: bool,
 }
@@ -95,6 +103,8 @@ struct Inbox {
 struct Outbox {
     /// Batches in run order, with the run each came from.
     batches: Vec<(u64, &'static str, Part)>,
+    /// The colliders after the last run, when it changed any.
+    snapshot: Option<Arc<Snapshot>>,
     events: Vec<PhysEvent>,
 }
 
@@ -103,6 +113,8 @@ struct Shared {
     inbox: Mutex<Inbox>,
     wake: Condvar,
     outbox: Mutex<Outbox>,
+    /// What others ask and push the scene through.
+    handle: Arc<Handle>,
     /// (bodies, colliders, joints) after the last run.
     counts: Mutex<(usize, usize, usize)>,
     /// The fixed colliders, for other plugins.
@@ -115,9 +127,11 @@ struct Shared {
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
     fn submit(&self, parts: Vec<(usize, Part)>, dt: f32) -> u64 {
+        let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
+            inbox.pushes.extend(pushes);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
         };
@@ -169,7 +183,7 @@ impl PhysicsSession {
     fn spawn(gravity: [f32; 3]) -> Self {
         let shared = Arc::new(Shared::default());
         let worker = Arc::clone(&shared);
-        let config = SimConfig::from_config(engine_state::settings::global_config());
+        let config = settings();
         let thread = editor_task_queue::spawn_service(
             ServiceDescription::new(
                 "Physics simulation",
@@ -192,9 +206,43 @@ impl PhysicsSession {
             streams: Streams::default(),
             events: None,
             geometry_wait: 0.0,
-            settings: Watch::new(engine_state::settings::global_config(), crate::settings::OWNER),
+            settings: Watch::new(
+                engine_state::settings::global_config(),
+                crate::settings::OWNER,
+            ),
         }
     }
+}
+
+/// The project's physics settings now.
+fn settings() -> (SimConfig, String) {
+    let config = engine_state::settings::global_config();
+    (
+        SimConfig::from_config(config),
+        crate::settings::collision_layers(config),
+    )
+}
+
+/// Read the layer table at `path` for the simulation and for queries.
+fn read_layers(sim: &mut Sim, handle: &Handle, path: &str) {
+    sim.layers = Layers::default();
+    if !path.is_empty() {
+        match Layers::load(path) {
+            Ok(layers) => sim.layers = layers,
+            Err(error) => sim.problems.table(path, &error),
+        }
+    }
+    handle.set_layers(sim.layers.clone());
+}
+
+/// A simulation as the project and the level set it up.
+fn new_sim(handle: &Handle, gravity: [f32; 3], config: &(SimConfig, String)) -> Sim {
+    let mut sim = Sim::with_gravity(gravity);
+    sim.configure(config.0);
+    // The last one's problems go with it.
+    sim.problems.clear();
+    read_layers(&mut sim, handle, &config.1);
+    sim
 }
 
 impl Drop for PhysicsSession {
@@ -211,11 +259,11 @@ fn simulation_thread(
     shared: Arc<Shared>,
     ctx: &TaskContext,
     gravity: [f32; 3],
-    mut config: SimConfig,
+    mut config: (SimConfig, String),
 ) {
     profiling::set_thread_name("Pulsar-Physics");
-    let mut sim = Sim::with_gravity(gravity);
-    sim.configure(config);
+    let mut files = crate::project_files::changes();
+    let mut sim = new_sim(&shared.handle, gravity, &config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
@@ -223,9 +271,13 @@ fn simulation_thread(
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, changed, dt, handled) = {
+        let (parts, pushes, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
-            while inbox.parts.is_empty() && inbox.dt == 0.0 && !inbox.shutdown {
+            while inbox.parts.is_empty()
+                && inbox.pushes.is_empty()
+                && inbox.dt == 0.0
+                && !inbox.shutdown
+            {
                 inbox = shared
                     .wake
                     .wait(inbox)
@@ -239,6 +291,7 @@ fn simulation_thread(
             let handled = shared.submitted.load(Ordering::Acquire);
             (
                 std::mem::take(&mut inbox.parts),
+                std::mem::take(&mut inbox.pushes),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
@@ -246,20 +299,31 @@ fn simulation_thread(
         };
 
         ctx.set_idle(false);
+        let files_now = crate::project_files::changes();
+        let table_changed = changed.as_ref().is_some_and(|c| c.1 != config.1);
         if let Some(changed) = changed {
             config = changed;
-            sim.configure(config);
+            sim.configure(config.0);
         }
+        if files_now != files || table_changed {
+            files = files_now;
+            sim.problems.clear();
+            sim.surfaces.forget();
+            read_layers(&mut sim, &shared.handle, &config.1);
+            sim.refresh = true;
+        }
+        sim.pushes = pushes;
         let started = Instant::now();
         let told = !parts.is_empty();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
-            sim.run(parts, dt)
+            (sim.run(parts, dt), sim.snapshot())
         }));
         match result {
-            Ok(output) => {
+            Ok((output, snapshot)) => {
                 profiling::profile_scope!("Physics::Publish");
-                publish(&shared, output, handled);
+                publish(&shared, output, snapshot, handled);
+                sim.problems.publish();
                 *lock(&shared.counts) = sim.counts();
                 if told {
                     shared.solids.note(&sim);
@@ -269,8 +333,7 @@ fn simulation_thread(
                 tracing::error!(
                     "the physics simulation panicked; it restarts from the scene on the next change"
                 );
-                sim = Sim::with_gravity(gravity);
-                sim.configure(config);
+                sim = new_sim(&shared.handle, gravity, &config);
             }
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
@@ -288,8 +351,11 @@ fn simulation_thread(
     }
 }
 
-fn publish(shared: &Shared, output: Output, seq: u64) {
+fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq: u64) {
     let mut outbox = lock(&shared.outbox);
+    if snapshot.is_some() {
+        outbox.snapshot = snapshot;
+    }
     outbox.batches.extend(
         output
             .batches
@@ -369,7 +435,14 @@ struct CarriedMembers(HashSet<Entity>);
 /// level's gravity and read of its objects, ends (its thread is joined). The
 /// next level's starts afresh, so it waits for its own mesh collider geometry
 /// again; components that persist join it.
-pub(crate) fn level_ended(_world: &mut World, scope: &mut SessionScope) {
+pub(crate) fn level_ended(world: &mut World, scope: &mut SessionScope) {
+    let shown = world
+        .query::<&PhysicsHere>()
+        .next()
+        .map(|(entity, _)| entity);
+    if let Some(entity) = shown {
+        world.remove::<PhysicsHere>(entity);
+    }
     let Some(mut session) = scope.remove_resource::<PhysicsSession>() else {
         return;
     };
@@ -389,6 +462,7 @@ pub(crate) fn end(world: &mut World, cx: &mut ActorCx<'_>) {
     };
     if world.is_alive(instance) {
         world.remove::<SolidsHere>(instance);
+        world.remove::<PhysicsHere>(instance);
     }
     let scope = cx.session();
     if let Some(carried) = scope.resource_mut::<CarriedMembers>() {
@@ -425,7 +499,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
         return;
     };
+    show(world, session);
     if holds_for_geometry(world, session, delta_seconds) {
+        // Nothing moves yet, and what pushes meanwhile must not add up.
+        session.shared.handle.take_pushes(0.0);
         return;
     }
     if !session
@@ -452,7 +529,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     };
     {
         profiling::profile_scope!("Physics::Apply");
-        let finished = std::mem::take(&mut *lock(&shared.outbox));
+        let mut finished = std::mem::take(&mut *lock(&shared.outbox));
+        if let Some(snapshot) = finished.snapshot.take() {
+            shared.handle.show(snapshot);
+        }
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
         }
@@ -462,8 +542,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         read_parts(world, streams, &moved, rescan_all)
     };
     if settings.take() {
-        let config = SimConfig::from_config(engine_state::settings::global_config());
-        lock(&shared.inbox).config = Some(config);
+        lock(&shared.inbox).config = Some(self::settings());
     }
     let seq = shared.submit(parts, delta_seconds);
     for owner in &moved {
@@ -487,6 +566,26 @@ fn show_solids(world: &mut World, session: &PhysicsSession) {
     }
     if let Some(member) = session.members.iter().copied().find(|&member| world.is_alive(member)) {
         world.insert(member, SolidsHere(solids.clone()));
+    }
+}
+
+/// Keep the simulation on one of its components, where others find it
+/// ([`physics_api::world::of`]). Nothing to do on most frames.
+fn show(world: &mut World, session: &PhysicsSession) {
+    let handle: Arc<dyn physics_api::world::Physics> = session.shared.handle.clone();
+    let shown = world
+        .query::<&PhysicsHere>()
+        .next()
+        .map(|(entity, here)| (entity, Arc::ptr_eq(&here.0, &handle)));
+    match shown {
+        Some((_, true)) => return,
+        // The last level's, on a component that outlived it.
+        Some((entity, false)) => drop(world.remove::<PhysicsHere>(entity)),
+        None => {}
+    }
+    let member = session.members.iter().copied().find(|&m| world.is_alive(m));
+    if let Some(member) = member {
+        world.insert(member, PhysicsHere(handle));
     }
 }
 
@@ -551,7 +650,9 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
                     // the object, dropped the simulation's results for it as stale and sent
                     // the capsule back to the position SceneDB still held, so walking or
                     // falling stalled while the view turned.
-                    if let (Some(now), Some(before)) = (now, streams.self_writes.get(&entity).copied()) {
+                    if let (Some(now), Some(before)) =
+                        (now, streams.self_writes.get(&entity).copied())
+                    {
                         if turned_character(world, entity, &before, &now) {
                             streams.self_writes.insert(entity, now);
                             continue;
@@ -567,15 +668,22 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
 
 /// Whether `now` differs from `before` only in rotation and `entity` is a character
 /// controller's capsule, which the simulation never rotates.
-fn turned_character(world: &World, entity: Entity, before: &TransformValue, now: &TransformValue) -> bool {
+fn turned_character(
+    world: &World,
+    entity: Entity,
+    before: &TransformValue,
+    now: &TransformValue,
+) -> bool {
     use pulsar_world_registry::pulsar_scene_model::attachments;
     before.position == now.position
         && before.scale == now.scale
-        && attachments::instances(world, entity).iter().any(|instance| {
-            attachments::meta(world, *instance).is_some_and(|meta| {
-                meta.class_name == crate::components::CHARACTER_CONTROLLER_CLASS_NAME
+        && attachments::instances(world, entity)
+            .iter()
+            .any(|instance| {
+                attachments::meta(world, *instance).is_some_and(|meta| {
+                    meta.class_name == crate::components::CHARACTER_CONTROLLER_CLASS_NAME
+                })
             })
-        })
 }
 
 fn apply(
@@ -742,6 +850,9 @@ pub fn wait_idle(state: &ComponentRuntimeState) {
 }
 
 #[cfg(test)]
+mod gameplay_tests;
+
+#[cfg(test)]
 mod writeback_bench;
 
 #[cfg(test)]
@@ -819,7 +930,10 @@ mod tests {
             (0.9..1.1).contains(&rest),
             "box rests on the slab, y = {rest}"
         );
-        assert_eq!(world.get::<Transform>(ground).unwrap().load().position, [0.0; 3]);
+        assert_eq!(
+            world.get::<Transform>(ground).unwrap().load().position,
+            [0.0; 3]
+        );
         let v = world
             .get::<RigidBodyComponent>(body)
             .unwrap()
@@ -909,7 +1023,11 @@ mod tests {
         );
 
         // Teleporting the object moves the body there.
-        world.get_mut::<Transform>(owner).unwrap().get_mut().position = [7.0, 100.0, 0.0];
+        world
+            .get_mut::<Transform>(owner)
+            .unwrap()
+            .get_mut()
+            .position = [7.0, 100.0, 0.0];
         run(&mut world, &mut state, &hub, 0.1);
         let t = world.get::<Transform>(owner).unwrap().load().position;
         assert!((t[0] - 7.0).abs() < 0.01 && t[1] > 90.0, "moved: {t:?}");
@@ -937,7 +1055,11 @@ mod tests {
         run(&mut world, &mut state, &hub, 0.3);
         assert!(y(&world, late_collider) < 3.0, "falls without a shape");
         attach(&mut world, late_collider, ColliderComponent::default());
-        world.get_mut::<Transform>(late_collider).unwrap().get_mut().position = [-5.0, 3.0, 0.0];
+        world
+            .get_mut::<Transform>(late_collider)
+            .unwrap()
+            .get_mut()
+            .position = [-5.0, 3.0, 0.0];
 
         // Collider first (a static fixture), body added later.
         let late_body = object(&mut world, [5.0, 3.0, 0.0]);
@@ -1082,7 +1204,11 @@ mod tests {
         let visitor = [DynValue::U64(hero.bits())];
         assert_eq!(entered.lock().unwrap().as_slice(), visitor);
         assert_eq!(exited.lock().unwrap().as_slice(), visitor);
-        assert_eq!(*by_component.lock().unwrap(), 1, "heard on the component's channel");
+        assert_eq!(
+            *by_component.lock().unwrap(),
+            1,
+            "heard on the component's channel"
+        );
     }
 
     #[test]
@@ -1104,7 +1230,12 @@ mod tests {
     }
 
     /// A prop: a dynamic body of the given shape and mass, resting on the slab.
-    fn prop(world: &mut World, x: f64, shape: crate::components::ColliderShape, mass: f32) -> Entity {
+    fn prop(
+        world: &mut World,
+        x: f64,
+        shape: crate::components::ColliderShape,
+        mass: f32,
+    ) -> Entity {
         let e = object(world, [x, 1.0, 0.0]);
         let mut collider = ColliderComponent::default();
         collider.shape = shape;
@@ -1145,7 +1276,10 @@ mod tests {
         assert!(ball > 1.5, "the ball was pushed away: {ball}");
         assert!(hero_ball > 2.0, "the character kept walking: {hero_ball}");
         assert!(light_crate > 1.0, "a light crate slides: {light_crate}");
-        assert!(crate_ < ball * 0.5, "a heavy crate moves less: {crate_} vs {ball}");
+        assert!(
+            crate_ < ball * 0.5,
+            "a heavy crate moves less: {crate_} vs {ball}"
+        );
     }
 
     #[test]
@@ -1171,6 +1305,74 @@ mod tests {
         );
     }
 
+    /// A shorter controller keeps its feet and its origin: nothing falls, nothing
+    /// jumps. Under a beam it cannot grow back; past it, it does by itself.
+    #[test]
+    fn a_controller_gets_shorter_from_the_top_and_grows_back_where_there_is_room() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        // A beam over x = 1..3 whose underside is 1.4 m above the slab's top (0.5):
+        // lower than the standing capsule (1.8 m), higher than the short one (1.2 m).
+        let beam = object(&mut world, [2.0, 2.4, 0.0]);
+        let mut collider = ColliderComponent::default();
+        collider.half_extents = [1.0, 0.5, 5.0];
+        attach(&mut world, beam, collider);
+        let hero = object(&mut world, [-1.0, 1.45, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        let at = |world: &World| world.get::<Transform>(hero).unwrap().load().position;
+        let mut set = |world: &mut World,
+                       state: &mut ComponentRuntimeState,
+                       height: f32,
+                       speed: f32,
+                       seconds| {
+            let mut c = world
+                .get_mut::<CharacterControllerComponent>(controller)
+                .unwrap();
+            c.height = height;
+            c.desired_velocity = [speed, 0.0, 0.0];
+            drop(c);
+            run(world, state, &hub, seconds);
+            let c = world
+                .get::<CharacterControllerComponent>(controller)
+                .unwrap();
+            (at(world), c.grounded, c.capsule_height)
+        };
+
+        let (standing, grounded, height) = set(&mut world, &mut state, 1.8, 0.0, 1.0);
+        assert!(grounded && height == 1.8, "{standing:?} {height}");
+        let (blocked, _, _) = set(&mut world, &mut state, 1.8, 2.0, 2.0);
+        assert!(blocked[0] < 1.0, "standing, the beam stops it: {blocked:?}");
+
+        let (short, grounded, height) = set(&mut world, &mut state, 1.2, 0.0, 0.3);
+        assert!(grounded && height == 1.2, "{short:?} {height}");
+        assert!(
+            (short[1] - standing[1]).abs() < 0.01,
+            "its origin stays: {standing:?} {short:?}"
+        );
+        let (under, grounded, _) = set(&mut world, &mut state, 1.2, 2.0, 0.75);
+        assert!(
+            grounded && (1.2..2.8).contains(&under[0]),
+            "under the beam: {under:?}"
+        );
+
+        let (under, grounded, height) = set(&mut world, &mut state, 1.8, 0.0, 0.3);
+        assert!(
+            grounded && height == 1.2,
+            "no room to stand: {under:?} {height}"
+        );
+        assert!(
+            (under[1] - standing[1]).abs() < 0.01,
+            "and not pushed down: {under:?}"
+        );
+        let (out, grounded, height) = set(&mut world, &mut state, 1.8, 2.0, 1.5);
+        assert!(
+            out[0] > 3.3 && grounded && height == 1.8,
+            "stands by itself: {out:?} {height}"
+        );
+        assert!((out[1] - standing[1]).abs() < 0.01, "{out:?}");
+    }
+
     #[test]
     fn an_idle_scene_sends_nothing_to_the_simulation() {
         let mut world = World::new();
@@ -1188,7 +1390,11 @@ mod tests {
         assert!(moved.is_empty() && !rescan);
         assert!(read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
         // Touching one component sends exactly that component.
-        world.get_mut::<Transform>(ground).unwrap().get_mut().position = [1.0, 0.0, 0.0];
+        world
+            .get_mut::<Transform>(ground)
+            .unwrap()
+            .get_mut()
+            .position = [1.0, 0.0, 0.0];
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.contains(&ground));
         assert!(!read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
@@ -1271,7 +1477,12 @@ mod tests {
         // The floor is at 1.5; the capsule is 1.8 m tall around its centre.
         let height = y(&world, walker);
         assert!((height - 2.4).abs() < 0.1, "stands on the floor: {height}");
-        assert!(world.get::<CharacterControllerComponent>(controller).unwrap().grounded);
+        assert!(
+            world
+                .get::<CharacterControllerComponent>(controller)
+                .unwrap()
+                .grounded
+        );
     }
 
     #[test]
@@ -1310,7 +1521,10 @@ mod tests {
 
         state.set_settings(serde_json::json!({ "gravity": [0.0, 0.0, 0.0] }));
         run(&mut world, &mut state, &hub, 0.2);
-        assert!(simulation_running(&state), "the kept body is simulated again");
+        assert!(
+            simulation_running(&state),
+            "the kept body is simulated again"
+        );
         assert_eq!(simulated_counts(&state), (1, 1));
         // The body keeps its velocity; without gravity it no longer speeds up.
         let mut travelled = || {

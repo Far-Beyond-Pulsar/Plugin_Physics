@@ -100,6 +100,20 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         sources: crate::solids::sources,
     });
 
+    // An edited material or layer table reaches a running simulation.
+    p.add(engine_backend::scene::game_hooks::AssetChangedRegistration {
+        origin: p.origin(),
+        name: "physics.files",
+        on_changed: crate::project_files::asset_changed,
+    });
+
+    // The `physics::` functions of scripts and Blueprints.
+    p.add(pulsar_world_registry::ScriptFunctionsRegistration {
+        origin: p.origin(),
+        namespace: "physics",
+        functions: crate::natives::all,
+    });
+
     // ── Settings ────────────────────────────────────────────────────────────
 
     // The project's `physics` settings (how the simulation steps).

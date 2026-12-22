@@ -1,6 +1,7 @@
 //! The project's physics simulation settings (`project.physics`): how often
-//! and how accurately the simulation steps, and when bodies sleep. A running
-//! simulation takes a change on its next frame.
+//! and how accurately the simulation steps, when bodies sleep, and which
+//! collision layers there are. A running simulation takes a change on its next
+//! frame.
 //!
 //! What a body is and does stays on its components; gravity and whether a
 //! level simulates at all are the level's (World Settings).
@@ -13,6 +14,9 @@ use rapier3d::dynamics::RigidBodyActivation;
 
 /// The project settings owner.
 pub const OWNER: &str = "physics";
+
+/// The setting that names the project's `.physlayers` table.
+const COLLISION_LAYERS: &str = "collision_layers";
 
 /// The step rates offered (steps a second).
 const STEP_RATES: [i64; 6] = [30, 60, 90, 120, 180, 240];
@@ -83,6 +87,22 @@ impl SimConfig {
     }
 }
 
+/// The project's `.physlayers` table; empty: none.
+pub fn collision_layers(config: &ConfigManager) -> String {
+    config
+        .get(NS_PROJECT, OWNER, COLLISION_LAYERS)
+        .ok()
+        .and_then(|value| value.as_str().ok().map(|path| path.trim().to_owned()))
+        .unwrap_or_default()
+}
+
+/// Choose the project's table.
+#[cfg(test)]
+pub fn choose_collision_layers(config: &ConfigManager, path: &str) {
+    let owner = config.owner_handle(NS_PROJECT, OWNER).unwrap();
+    owner.set(COLLISION_LAYERS, path).unwrap();
+}
+
 fn slider(
     description: &str,
     label: &str,
@@ -104,83 +124,97 @@ fn slider(
 /// Register the `project.physics` settings.
 pub fn register(cfg: &'static ConfigManager) {
     let defaults = SimConfig::default();
-    let schema = NamespaceSchema::new("Physics", "How the physics simulation steps")
-        .setting(
-            "step_rate",
-            SchemaEntry::new(
-                "Fixed simulation steps a second, whatever the frame rate. Higher is more \
+    let schema = NamespaceSchema::new(
+        "Physics",
+        "How the physics simulation steps and what collides",
+    )
+    .setting(
+        "step_rate",
+        SchemaEntry::new(
+            "Fixed simulation steps a second, whatever the frame rate. Higher is more \
                  accurate and steadier for fast or stacked bodies, and costs in proportion",
-                i64::from(defaults.step_hz),
-            )
-            .label("Step Rate")
-            .page("Stepping")
-            .field_type(FieldType::Dropdown {
-                options: STEP_RATES
-                    .iter()
-                    .map(|hz| DropdownOption::new(format!("{hz} Hz"), hz.to_string()))
-                    .collect(),
-            })
-            .validator(Validator::int_range(STEP_RATES[0], STEP_RATES[5])),
+            i64::from(defaults.step_hz),
         )
-        .setting(
-            "max_substeps",
-            slider(
-                "Most steps run to catch up on one long frame; past it the simulation slows \
+        .label("Step Rate")
+        .page("Stepping")
+        .field_type(FieldType::Dropdown {
+            options: STEP_RATES
+                .iter()
+                .map(|hz| DropdownOption::new(format!("{hz} Hz"), hz.to_string()))
+                .collect(),
+        })
+        .validator(Validator::int_range(STEP_RATES[0], STEP_RATES[5])),
+    )
+    .setting(
+        "max_substeps",
+        slider(
+            "Most steps run to catch up on one long frame; past it the simulation slows \
                  down instead of stalling further",
-                "Max Steps per Frame",
-                "Stepping",
-                i64::from(defaults.max_substeps),
-                (1, 16),
-            ),
-        )
-        .setting(
-            "solver_iterations",
-            slider(
-                "Constraint solver iterations a step: more keep stacks and joints stiffer, \
+            "Max Steps per Frame",
+            "Stepping",
+            i64::from(defaults.max_substeps),
+            (1, 16),
+        ),
+    )
+    .setting(
+        "solver_iterations",
+        slider(
+            "Constraint solver iterations a step: more keep stacks and joints stiffer, \
                  and cost more",
-                "Solver Iterations",
-                "Accuracy",
-                defaults.solver_iterations as i64,
-                (1, 32),
-            ),
-        )
-        .setting(
-            "ccd_substeps",
-            slider(
-                "Most extra passes a step for bodies with continuous collision detection, so \
+            "Solver Iterations",
+            "Accuracy",
+            defaults.solver_iterations as i64,
+            (1, 32),
+        ),
+    )
+    .setting(
+        "ccd_substeps",
+        slider(
+            "Most extra passes a step for bodies with continuous collision detection, so \
                  fast ones do not pass through walls (0: none)",
-                "Continuous Collision Passes",
-                "Accuracy",
-                defaults.ccd_substeps as i64,
-                (0, 8),
-            ),
-        )
-        .setting(
-            "allow_sleeping",
-            SchemaEntry::new(
-                "Bodies at rest stop being simulated until something touches them. Off, every \
+            "Continuous Collision Passes",
+            "Accuracy",
+            defaults.ccd_substeps as i64,
+            (0, 8),
+        ),
+    )
+    .setting(
+        "allow_sleeping",
+        SchemaEntry::new(
+            "Bodies at rest stop being simulated until something touches them. Off, every \
                  body is simulated every step",
-                defaults.sleeping,
-            )
-            .label("Allow Sleeping")
-            .page("Sleeping")
-            .field_type(FieldType::Checkbox),
+            defaults.sleeping,
         )
-        .setting(
-            "sleep_delay",
-            SchemaEntry::new(
-                "Seconds a body must rest before it sleeps",
-                ConfigValue::Float(f64::from(defaults.sleep_delay)),
-            )
-            .label("Sleep Delay (s)")
-            .page("Sleeping")
-            .field_type(FieldType::Slider {
-                min: 0.1,
-                max: 10.0,
-                step: 0.1,
-            })
-            .validator(Validator::float_range(0.1, 10.0)),
-        );
+        .label("Allow Sleeping")
+        .page("Sleeping")
+        .field_type(FieldType::Checkbox),
+    )
+    .setting(
+        "sleep_delay",
+        SchemaEntry::new(
+            "Seconds a body must rest before it sleeps",
+            ConfigValue::Float(f64::from(defaults.sleep_delay)),
+        )
+        .label("Sleep Delay (s)")
+        .page("Sleeping")
+        .field_type(FieldType::Slider {
+            min: 0.1,
+            max: 10.0,
+            step: 0.1,
+        })
+        .validator(Validator::float_range(0.1, 10.0)),
+    )
+    .setting(
+        COLLISION_LAYERS,
+        SchemaEntry::new(
+            "The .physlayers file whose layers colliders, characters and queries name, \
+                 project-relative. Empty: everything collides with everything",
+            "",
+        )
+        .label("Collision Layers")
+        .page("Collision")
+        .field_type(FieldType::PathSelector { directory: false }),
+    );
     let _ = cfg.register(NS_PROJECT, OWNER, schema);
 }
 
@@ -198,6 +232,14 @@ pub(crate) mod tests {
     #[test]
     fn the_schema_defaults_are_the_default_configuration() {
         assert_eq!(SimConfig::from_config(config()), SimConfig::default());
+    }
+
+    #[test]
+    fn the_collision_layers_are_the_chosen_file() {
+        let config = config();
+        assert_eq!(collision_layers(config), "");
+        choose_collision_layers(config, " physics/game.physlayers ");
+        assert_eq!(collision_layers(config), "physics/game.physlayers");
     }
 
     #[test]

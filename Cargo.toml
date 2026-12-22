@@ -61,13 +61,18 @@ pulsar_solids = { workspace = true }
 # The `project.physics` settings.
 pulsar_settings = { workspace = true }
 profiling = { workspace = true }
+# What is wrong with a level's layers and materials (the Problems panel).
+pulsar_findings = { workspace = true }
+# The `physics::` functions of scripts and Blueprints, and their vectors.
+pulsar_script_vm = { workspace = true }
 # The simulation thread is a service in the engine's thread registry.
 editor_task_queue = { workspace = true }
 inventory = { workspace = true }
 rapier3d = { workspace = true }
 glam = { workspace = true }
 skeletal_assets = { workspace = true }
-# The plugin's contracts other plugins read: the `.physasset` schema.
+# The plugin's contracts other plugins read: asking and pushing the simulated
+# scene, and the `.physasset` schema.
 physics_api = { workspace = true }
 # The scene rows physics provides (water hitboxes), registered with the
 # engine's GPU mirror through `SceneRowsRegistration`.

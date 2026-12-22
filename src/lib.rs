@@ -22,19 +22,28 @@ use plugin_editor_api::*;
 pub mod assets;
 mod behavior;
 mod cadence;
+mod colliders;
 mod components;
 #[cfg(feature = "editor")]
 mod editors;
 mod examples;
 mod file_types;
+mod groups;
+mod handle;
 mod lifecycle;
 mod math;
+mod natives;
 mod physics_events;
+mod problems;
+mod project_files;
+mod pushes;
+mod queries;
 pub mod registrations;
 mod runtime;
 mod settings;
 mod sim;
 pub mod solids;
+mod surfaces;
 pub use components::*;
 #[cfg(feature = "editor")]
 pub use editors::{
@@ -49,6 +58,9 @@ pub use file_types::{
     COLLISION_LAYERS_EXT, COLLISION_LAYERS_ID, COMBINE_MODES, PHYSICS_MATERIAL_EXT,
     PHYSICS_MATERIAL_ID, SKELETAL_PHYSICS_EXT, SKELETAL_PHYSICS_ID,
 };
+/// Asking and pushing the simulated scene, for the game's own Rust code
+/// (`crate::plugins::physics`). Another plugin uses `physics_api`.
+pub use physics_api::world as physics;
 pub use runtime::{simulated_counts, simulation_running, wait_idle};
 
 #[cfg(test)]
