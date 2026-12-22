@@ -124,16 +124,16 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         derivation: None,
     });
 
-    // Colliders that displace simulated fog: each `ColliderComponent` flagged
-    // `fog_obstacle` derives an obstacle source row under neural fog's api
-    // (`helio_neural_fog_api::NEURAL_FOG_OBSTACLE_SOURCES_BUFFER`), which the
-    // neural fog plugin's join reads. Physics only provides the rows; it has
-    // no join of its own.
+    // The colliders as every effect reads them: each `ColliderComponent`
+    // derives a collision source row under the frame's contract
+    // (`helio_frame_api::collision::COLLISION_SOURCES`), with its body's
+    // velocity while it moves. Whatever effect reacts to colliders places
+    // the rows meant for it in its own join; physics names none of them.
     p.add(engine_backend::scene::SceneRowsRegistration {
         origin: p.origin(),
-        name: "physics.neural_fog_obstacles",
+        name: "physics.collision_sources",
         register_columns: |store, device| {
-            crate::components::fog_obstacle::NeuralFogObstacleSourceRow::register_gpu_columns_growable(store, 64, device);
+            crate::components::collision_source::ColliderSourceRow::register_gpu_columns_growable(store, 64, device);
         },
         derivation: None,
     });
