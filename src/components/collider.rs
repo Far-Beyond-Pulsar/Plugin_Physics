@@ -138,6 +138,11 @@ pub struct ColliderComponent {
     #[property(category = "Effects")]
     #[serde(alias = "fog_obstacle")]
     pub affects_fluids: bool,
+    /// Particles that collide (an emitter's own choice) bounce off this
+    /// collider: it is published as a collision source for simulations of
+    /// points. Primitive shapes only, as above.
+    #[property(category = "Effects")]
+    pub affects_particles: bool,
     /// The `.physmat` it is made of: its friction, bounce and density, and
     /// the surface a ray reports. Empty: engine defaults.
     #[property(category = "Filtering")]
@@ -161,6 +166,7 @@ impl Default for ColliderComponent {
             mesh: CollisionMeshPath::default(),
             is_trigger: false,
             affects_fluids: false,
+            affects_particles: true,
             physics_material: PhysicsMaterialPath::default(),
             layer: "Default".into(),
         }
