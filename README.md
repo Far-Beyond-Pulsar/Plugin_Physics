@@ -114,6 +114,13 @@ step height, slope limit, snap-to-ground and skin width. Scripts drive it:
 | `desired_velocity` | in | Walking velocity in m/s, written each frame |
 | `vertical_velocity` | in/out | Gravity changes it; set it positive to jump |
 | `grounded` | out | Whether it stood on ground after its last move |
+| `height`, `radius` | in | The capsule asked for; both may change while it runs |
+| `capsule_height` | out | The capsule's height now: `height`, or less while there is no room for it |
+
+A change of size keeps the feet and the object's origin where they are, so
+nothing the object carries (a mesh, a camera) jumps: a shorter capsule loses
+its top. A taller one takes the new size once it fits, asked again every run,
+so a crouched character stays low under a ceiling and stands up past it.
 
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.

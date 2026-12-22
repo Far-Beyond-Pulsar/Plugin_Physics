@@ -29,7 +29,9 @@ pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent"
 pub struct CharacterControllerComponent {
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Capsule")]
     pub radius: f32,
-    /// Total height including both caps.
+    /// Total height including both caps. While it changes the feet and the
+    /// object's origin stay where they are: the capsule gets shorter from the
+    /// top, and grows back once there is room above it (see `capsule_height`).
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Capsule")]
     pub height: f32,
     /// Gap kept between the capsule and surfaces.
@@ -71,6 +73,10 @@ pub struct CharacterControllerComponent {
     /// by the simulation).
     #[property(category = "Motion")]
     pub grounded: bool,
+    /// The capsule's height now (written by the simulation): `height`, or
+    /// less while something overhead keeps it from growing to that.
+    #[property(min = 0.0, max = 100.0, step = 0.01, category = "Motion")]
+    pub capsule_height: f32,
 }
 
 impl Default for CharacterControllerComponent {
@@ -89,14 +95,36 @@ impl Default for CharacterControllerComponent {
             desired_velocity: [0.0; 3],
             vertical_velocity: 0.0,
             grounded: false,
+            capsule_height: 1.8,
         }
     }
 }
 
 impl CharacterControllerComponent {
-    /// Length of the straight part between the two caps (never negative).
-    pub fn cylinder_height(&self) -> f32 {
-        (self.height - 2.0 * self.radius).max(0.0)
+    /// The capsule it asks for.
+    fn capsule(&self) -> Size {
+        let radius = self.radius.max(0.01);
+        Size { radius, height: self.height.max(2.0 * radius) }
+    }
+}
+
+/// A capsule's size: the height includes both caps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Size {
+    radius: f32,
+    height: f32,
+}
+
+impl Size {
+    /// Half the straight part between the caps.
+    fn half_cylinder(&self) -> f32 {
+        self.height * 0.5 - self.radius
+    }
+
+    /// The capsule standing on the point `feet` below the object's origin.
+    fn standing(&self, feet: f32) -> Capsule {
+        let low = Vector::Y * (self.radius - feet);
+        Capsule::new(low, low + Vector::Y * (2.0 * self.half_cylinder()), self.radius)
     }
 }
 
@@ -115,11 +143,6 @@ declare_events! {
 }
 
 impl CharacterControllerComponent {
-    /// What decides the capsule; a change rebuilds the body.
-    fn signature(&self) -> (u32, u32) {
-        (self.radius.to_bits(), self.height.to_bits())
-    }
-
     fn controller(&self) -> KinematicCharacterController {
         KinematicCharacterController {
             up: Vector::Y,
@@ -146,7 +169,13 @@ impl CharacterControllerComponent {
 struct Tracked {
     owner: Entity,
     cfg: CharacterControllerComponent,
-    signature: (u32, u32),
+    /// The capsule it has now: what `cfg` asks for, or the last one while
+    /// that does not fit.
+    capsule: Size,
+    /// How far below the object's origin its feet are: half the height it
+    /// started with. A change of size keeps it, so the object (its mesh, its
+    /// camera) does not jump when the capsule gets shorter.
+    feet: f32,
     /// Vertical speed the simulation carries between runs. A component
     /// value that is neither the last one the simulation reported nor the
     /// one it last held was set by a script (a jump) and wins.
@@ -198,31 +227,28 @@ fn apply(sim: &mut Sim, part: Part) {
             forget(state, sim, instance);
         }
         for row in rows.upsert {
-            let signature = row.cfg.signature();
             if let Some(t) = state.controllers.get_mut(&row.instance) {
-                if t.signature == signature {
-                    if row.moved {
-                        if let Some(body) = sim
-                            .owner_body
-                            .get(&row.owner)
-                            .and_then(|&h| sim.bodies.get_mut(h))
-                        {
-                            body.set_position(
-                                pose(simulated(row.transform.position), row.transform.rotation),
-                                true,
-                            );
-                        }
+                if row.moved {
+                    if let Some(body) = sim
+                        .owner_body
+                        .get(&row.owner)
+                        .and_then(|&h| sim.bodies.get_mut(h))
+                    {
+                        body.set_position(
+                            pose(simulated(row.transform.position), row.transform.rotation),
+                            true,
+                        );
                     }
-                    let held = row.cfg.vertical_velocity;
-                    if held != t.vertical_token && held != t.vertical_seen {
-                        t.vertical = held;
-                        t.vertical_token = held;
-                    }
-                    t.vertical_seen = held;
-                    t.cfg = row.cfg;
-                    continue;
                 }
-                forget(state, sim, row.instance);
+                let held = row.cfg.vertical_velocity;
+                if held != t.vertical_token && held != t.vertical_seen {
+                    t.vertical = held;
+                    t.vertical_token = held;
+                }
+                t.vertical_seen = held;
+                // A new size is taken by the next run, where it fits.
+                t.cfg = row.cfg;
+                continue;
             }
             // One body per object.
             if sim.owner_body.contains_key(&row.owner) {
@@ -235,11 +261,9 @@ fn apply(sim: &mut Sim, part: Part) {
                 ))
                 .build();
             let body = sim.insert_body(row.owner, body);
-            let collider = ColliderBuilder::capsule_y(
-                row.cfg.cylinder_height() * 0.5,
-                row.cfg.radius.max(0.01),
-            )
-            .build();
+            let capsule = row.cfg.capsule();
+            let feet = capsule.height * 0.5;
+            let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet))).build();
             let handle = sim
                 .colliders
                 .insert_with_parent(collider, body, &mut sim.bodies);
@@ -255,7 +279,8 @@ fn apply(sim: &mut Sim, part: Part) {
                 row.instance,
                 Tracked {
                     owner: row.owner,
-                    signature,
+                    capsule,
+                    feet,
                     vertical: row.cfg.vertical_velocity,
                     vertical_token: row.cfg.vertical_velocity,
                     vertical_seen: row.cfg.vertical_velocity,
@@ -265,6 +290,41 @@ fn apply(sim: &mut Sim, part: Part) {
             );
         }
     });
+}
+
+/// Give a controller the capsule it asks for, if that fits where it stands.
+/// A smaller one always does; a taller one needs the room above (it is asked
+/// again every run until there is), so a character stays low under a ceiling.
+fn resize(sim: &mut Sim, t: &mut Tracked, handle: RigidBodyHandle) {
+    let wanted = t.cfg.capsule();
+    if wanted == t.capsule {
+        return;
+    }
+    let Some(body) = sim.bodies.get(handle) else {
+        return;
+    };
+    let Some(&collider) = body.colliders().first() else {
+        return;
+    };
+    if wanted.radius > t.capsule.radius || wanted.height > t.capsule.height {
+        // What it stands on and leans against is not in the way: the sides
+        // and the feet are tested in by the gap the controller keeps.
+        let gap = t.cfg.skin_width.clamp(0.001, wanted.radius * 0.5);
+        let mut room = wanted.standing(t.feet);
+        room.radius -= gap;
+        room.segment.b.y += gap;
+        let dispatcher = DefaultQueryDispatcher;
+        let filter = QueryFilter::default().exclude_rigid_body(handle).exclude_sensors();
+        let queries =
+            sim.broad_phase.as_query_pipeline(&dispatcher, &sim.bodies, &sim.colliders, filter);
+        if queries.intersect_shape(*body.position(), &room).next().is_some() {
+            return;
+        }
+    }
+    if let Some(collider) = sim.colliders.get_mut(collider) {
+        collider.set_shape(SharedShape::new(wanted.standing(t.feet)));
+        t.capsule = wanted;
+    }
 }
 
 /// Push the dynamic bodies a controller walked into this run.
@@ -338,6 +398,7 @@ struct MoveOut {
     position: [f32; 3],
     vertical: f32,
     grounded: bool,
+    capsule_height: f32,
 }
 
 /// Move every controller by what it wants this run, collide, and report.
@@ -348,6 +409,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             let Some(&handle) = sim.owner_body.get(&t.owner) else {
                 continue;
             };
+            resize(sim, t, handle);
             let Some(body) = sim.bodies.get(handle) else {
                 continue;
             };
@@ -362,7 +424,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 (cfg.desired_velocity[1] + t.vertical) * seconds,
                 cfg.desired_velocity[2] * seconds,
             ]);
-            let shape = Capsule::new_y(cfg.cylinder_height() * 0.5, cfg.radius.max(0.01));
+            let shape = t.capsule.standing(t.feet);
             let dispatcher = DefaultQueryDispatcher;
             let queries = sim.broad_phase.as_query_pipeline(
                 &dispatcher,
@@ -419,6 +481,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 position: new_position,
                 vertical: t.vertical,
                 grounded: t.grounded,
+                capsule_height: t.capsule.height,
             });
         }
     });
@@ -442,6 +505,9 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
             }
             if c.grounded != r.grounded {
                 c.grounded = r.grounded;
+            }
+            if c.capsule_height != r.capsule_height {
+                c.capsule_height = r.capsule_height;
             }
         }
     }
