@@ -67,6 +67,7 @@ use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
 use crate::physics_events::{self, EventIds};
 use crate::settings::SimConfig;
 use crate::sim::Sim;
+use crate::solids::{ColliderSolids, SolidsHere};
 
 /// How long the simulation waits, at most, for the assets a mesh collider is
 /// made from.
@@ -104,6 +105,8 @@ struct Shared {
     outbox: Mutex<Outbox>,
     /// (bodies, colliders, joints) after the last run.
     counts: Mutex<(usize, usize, usize)>,
+    /// The fixed colliders, for other plugins.
+    solids: Arc<ColliderSolids>,
     submitted: AtomicU64,
     processed: Mutex<u64>,
     settled: Condvar,
@@ -248,6 +251,7 @@ fn simulation_thread(
             sim.configure(config);
         }
         let started = Instant::now();
+        let told = !parts.is_empty();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
             sim.run(parts, dt)
@@ -257,6 +261,9 @@ fn simulation_thread(
                 profiling::profile_scope!("Physics::Publish");
                 publish(&shared, output, handled);
                 *lock(&shared.counts) = sim.counts();
+                if told {
+                    shared.solids.note(&sim);
+                }
             }
             Err(_) => {
                 tracing::error!(
@@ -375,11 +382,14 @@ pub(crate) fn level_ended(_world: &mut World, scope: &mut SessionScope) {
 
 /// A physics component ended play: forget it. The last one stops the
 /// simulation thread (joined here); the next `begin` starts a new one.
-pub(crate) fn end(cx: &mut ActorCx<'_>) {
+pub(crate) fn end(world: &mut World, cx: &mut ActorCx<'_>) {
     profiling::profile_scope!("Physics::End");
     let Some(instance) = cx.instance else {
         return;
     };
+    if world.is_alive(instance) {
+        world.remove::<SolidsHere>(instance);
+    }
     let scope = cx.session();
     if let Some(carried) = scope.resource_mut::<CarriedMembers>() {
         carried.0.remove(&instance);
@@ -426,6 +436,8 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         session.events = Some((events.clone(), physics_events::register_all(events)));
     }
 
+    show_solids(world, session);
+
     let PhysicsSession {
         shared,
         streams,
@@ -456,6 +468,25 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     let seq = shared.submit(parts, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
+    }
+}
+
+/// Keeps the session's fixed colliders on one of its components, where other
+/// plugins look for them. Nothing to do on most frames.
+fn show_solids(world: &mut World, session: &PhysicsSession) {
+    let solids = &session.shared.solids;
+    let shown = world
+        .query::<&SolidsHere>()
+        .next()
+        .map(|(entity, here)| (entity, Arc::ptr_eq(&here.0, solids)));
+    match shown {
+        Some((_, true)) => return,
+        // The last level's, on a component that outlived it.
+        Some((entity, false)) => drop(world.remove::<SolidsHere>(entity)),
+        None => {}
+    }
+    if let Some(member) = session.members.iter().copied().find(|&member| world.is_alive(member)) {
+        world.insert(member, SolidsHere(solids.clone()));
     }
 }
 
@@ -795,6 +826,38 @@ mod tests {
             .linear_velocity;
         assert!(v[1].abs() < 0.5, "settled: {v:?}");
         assert_eq!(simulated_counts(&state), (1, 2));
+    }
+
+    #[test]
+    fn a_static_collider_is_solid_ground_while_it_is_in_play() {
+        use pulsar_solids::{ColumnArea, SolidColumns};
+        use pulsar_world_registry::pulsar_scene_model::SceneWorldExt;
+        let sources = |world: &World| {
+            let mut out = Vec::new();
+            crate::solids::sources(world, &mut out);
+            out
+        };
+        let top = |world: &World| {
+            let area = ColumnArea { min: [0.0; 2], cell: 1.0, size: [1; 2] };
+            let (mut solids, mut top) = (SolidColumns::default(), None);
+            let [here] = &sources(world)[..] else { panic!("one source") };
+            assert!(here.source.columns(&area, &mut solids));
+            solids.open(1, |spans| top = spans.first().map(|span| span[0]));
+            top
+        };
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let ground = slab(&mut world);
+        run(&mut world, &mut state, &hub, 0.1);
+        assert_eq!(top(&world), Some(0.5));
+
+        world.get_mut::<Transform>(ground).unwrap().get_mut().position[1] = 2.0;
+        run(&mut world, &mut state, &hub, 0.1);
+        assert_eq!(top(&world), Some(2.5));
+
+        world.despawn_tree(ground);
+        run(&mut world, &mut state, &hub, 0.1);
+        assert!(sources(&world).is_empty());
     }
 
     #[test]

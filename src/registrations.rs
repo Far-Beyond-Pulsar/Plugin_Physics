@@ -93,6 +93,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         level_ended: crate::runtime::level_ended,
     });
 
+    // Fixed colliders are solid ground for whoever simulates on it (fluids).
+    p.add(pulsar_solids::SolidsRegistration {
+        origin: p.origin(),
+        name: "physics.colliders",
+        sources: crate::solids::sources,
+    });
+
     // ── Settings ────────────────────────────────────────────────────────────
 
     // The project's `physics` settings (how the simulation steps).
