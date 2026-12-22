@@ -4,6 +4,12 @@
       "name": "CharacterControllerComponent",
       "properties": [
         {
+          "name": "capsule_height",
+          "display_name": "Capsule Height",
+          "category": "Motion",
+          "type": "f32"
+        },
+        {
           "name": "desired_velocity",
           "display_name": "Desired Velocity",
           "category": "Motion",
@@ -83,6 +89,17 @@
         }
       ],
       "methods": [
+        {
+          "name": "get_capsule_height",
+          "display_name": "Get Capsule_height",
+          "category": "Motion",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
         {
           "name": "get_desired_velocity",
           "display_name": "Get Desired_velocity",
@@ -223,6 +240,22 @@
           "return_type": "f32",
           "flags": {
             "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_capsule_height",
+          "display_name": "Set Capsule_height",
+          "category": "Motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
             "deterministic": false
           }
         },

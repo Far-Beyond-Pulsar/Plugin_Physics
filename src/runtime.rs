@@ -56,10 +56,10 @@ use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
 use pulsar_events::EventHub;
-use pulsar_settings::project::Watch;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
+use pulsar_settings::project::Watch;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
@@ -189,7 +189,10 @@ impl PhysicsSession {
             streams: Streams::default(),
             events: None,
             geometry_wait: 0.0,
-            settings: Watch::new(engine_state::settings::global_config(), crate::settings::OWNER),
+            settings: Watch::new(
+                engine_state::settings::global_config(),
+                crate::settings::OWNER,
+            ),
         }
     }
 }
@@ -520,7 +523,9 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
                     // the object, dropped the simulation's results for it as stale and sent
                     // the capsule back to the position SceneDB still held, so walking or
                     // falling stalled while the view turned.
-                    if let (Some(now), Some(before)) = (now, streams.self_writes.get(&entity).copied()) {
+                    if let (Some(now), Some(before)) =
+                        (now, streams.self_writes.get(&entity).copied())
+                    {
                         if turned_character(world, entity, &before, &now) {
                             streams.self_writes.insert(entity, now);
                             continue;
@@ -536,15 +541,22 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
 
 /// Whether `now` differs from `before` only in rotation and `entity` is a character
 /// controller's capsule, which the simulation never rotates.
-fn turned_character(world: &World, entity: Entity, before: &TransformValue, now: &TransformValue) -> bool {
+fn turned_character(
+    world: &World,
+    entity: Entity,
+    before: &TransformValue,
+    now: &TransformValue,
+) -> bool {
     use pulsar_world_registry::pulsar_scene_model::attachments;
     before.position == now.position
         && before.scale == now.scale
-        && attachments::instances(world, entity).iter().any(|instance| {
-            attachments::meta(world, *instance).is_some_and(|meta| {
-                meta.class_name == crate::components::CHARACTER_CONTROLLER_CLASS_NAME
+        && attachments::instances(world, entity)
+            .iter()
+            .any(|instance| {
+                attachments::meta(world, *instance).is_some_and(|meta| {
+                    meta.class_name == crate::components::CHARACTER_CONTROLLER_CLASS_NAME
+                })
             })
-        })
 }
 
 fn apply(
@@ -788,7 +800,10 @@ mod tests {
             (0.9..1.1).contains(&rest),
             "box rests on the slab, y = {rest}"
         );
-        assert_eq!(world.get::<Transform>(ground).unwrap().load().position, [0.0; 3]);
+        assert_eq!(
+            world.get::<Transform>(ground).unwrap().load().position,
+            [0.0; 3]
+        );
         let v = world
             .get::<RigidBodyComponent>(body)
             .unwrap()
@@ -846,7 +861,11 @@ mod tests {
         );
 
         // Teleporting the object moves the body there.
-        world.get_mut::<Transform>(owner).unwrap().get_mut().position = [7.0, 100.0, 0.0];
+        world
+            .get_mut::<Transform>(owner)
+            .unwrap()
+            .get_mut()
+            .position = [7.0, 100.0, 0.0];
         run(&mut world, &mut state, &hub, 0.1);
         let t = world.get::<Transform>(owner).unwrap().load().position;
         assert!((t[0] - 7.0).abs() < 0.01 && t[1] > 90.0, "moved: {t:?}");
@@ -874,7 +893,11 @@ mod tests {
         run(&mut world, &mut state, &hub, 0.3);
         assert!(y(&world, late_collider) < 3.0, "falls without a shape");
         attach(&mut world, late_collider, ColliderComponent::default());
-        world.get_mut::<Transform>(late_collider).unwrap().get_mut().position = [-5.0, 3.0, 0.0];
+        world
+            .get_mut::<Transform>(late_collider)
+            .unwrap()
+            .get_mut()
+            .position = [-5.0, 3.0, 0.0];
 
         // Collider first (a static fixture), body added later.
         let late_body = object(&mut world, [5.0, 3.0, 0.0]);
@@ -1019,7 +1042,11 @@ mod tests {
         let visitor = [DynValue::U64(hero.bits())];
         assert_eq!(entered.lock().unwrap().as_slice(), visitor);
         assert_eq!(exited.lock().unwrap().as_slice(), visitor);
-        assert_eq!(*by_component.lock().unwrap(), 1, "heard on the component's channel");
+        assert_eq!(
+            *by_component.lock().unwrap(),
+            1,
+            "heard on the component's channel"
+        );
     }
 
     #[test]
@@ -1041,7 +1068,12 @@ mod tests {
     }
 
     /// A prop: a dynamic body of the given shape and mass, resting on the slab.
-    fn prop(world: &mut World, x: f64, shape: crate::components::ColliderShape, mass: f32) -> Entity {
+    fn prop(
+        world: &mut World,
+        x: f64,
+        shape: crate::components::ColliderShape,
+        mass: f32,
+    ) -> Entity {
         let e = object(world, [x, 1.0, 0.0]);
         let mut collider = ColliderComponent::default();
         collider.shape = shape;
@@ -1082,7 +1114,10 @@ mod tests {
         assert!(ball > 1.5, "the ball was pushed away: {ball}");
         assert!(hero_ball > 2.0, "the character kept walking: {hero_ball}");
         assert!(light_crate > 1.0, "a light crate slides: {light_crate}");
-        assert!(crate_ < ball * 0.5, "a heavy crate moves less: {crate_} vs {ball}");
+        assert!(
+            crate_ < ball * 0.5,
+            "a heavy crate moves less: {crate_} vs {ball}"
+        );
     }
 
     #[test]
@@ -1108,6 +1143,74 @@ mod tests {
         );
     }
 
+    /// A shorter controller keeps its feet and its origin: nothing falls, nothing
+    /// jumps. Under a beam it cannot grow back; past it, it does by itself.
+    #[test]
+    fn a_controller_gets_shorter_from_the_top_and_grows_back_where_there_is_room() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        // A beam over x = 1..3 whose underside is 1.4 m above the slab's top (0.5):
+        // lower than the standing capsule (1.8 m), higher than the short one (1.2 m).
+        let beam = object(&mut world, [2.0, 2.4, 0.0]);
+        let mut collider = ColliderComponent::default();
+        collider.half_extents = [1.0, 0.5, 5.0];
+        attach(&mut world, beam, collider);
+        let hero = object(&mut world, [-1.0, 1.45, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        let at = |world: &World| world.get::<Transform>(hero).unwrap().load().position;
+        let mut set = |world: &mut World,
+                       state: &mut ComponentRuntimeState,
+                       height: f32,
+                       speed: f32,
+                       seconds| {
+            let mut c = world
+                .get_mut::<CharacterControllerComponent>(controller)
+                .unwrap();
+            c.height = height;
+            c.desired_velocity = [speed, 0.0, 0.0];
+            drop(c);
+            run(world, state, &hub, seconds);
+            let c = world
+                .get::<CharacterControllerComponent>(controller)
+                .unwrap();
+            (at(world), c.grounded, c.capsule_height)
+        };
+
+        let (standing, grounded, height) = set(&mut world, &mut state, 1.8, 0.0, 1.0);
+        assert!(grounded && height == 1.8, "{standing:?} {height}");
+        let (blocked, _, _) = set(&mut world, &mut state, 1.8, 2.0, 2.0);
+        assert!(blocked[0] < 1.0, "standing, the beam stops it: {blocked:?}");
+
+        let (short, grounded, height) = set(&mut world, &mut state, 1.2, 0.0, 0.3);
+        assert!(grounded && height == 1.2, "{short:?} {height}");
+        assert!(
+            (short[1] - standing[1]).abs() < 0.01,
+            "its origin stays: {standing:?} {short:?}"
+        );
+        let (under, grounded, _) = set(&mut world, &mut state, 1.2, 2.0, 0.75);
+        assert!(
+            grounded && (1.2..2.8).contains(&under[0]),
+            "under the beam: {under:?}"
+        );
+
+        let (under, grounded, height) = set(&mut world, &mut state, 1.8, 0.0, 0.3);
+        assert!(
+            grounded && height == 1.2,
+            "no room to stand: {under:?} {height}"
+        );
+        assert!(
+            (under[1] - standing[1]).abs() < 0.01,
+            "and not pushed down: {under:?}"
+        );
+        let (out, grounded, height) = set(&mut world, &mut state, 1.8, 2.0, 1.5);
+        assert!(
+            out[0] > 3.3 && grounded && height == 1.8,
+            "stands by itself: {out:?} {height}"
+        );
+        assert!((out[1] - standing[1]).abs() < 0.01, "{out:?}");
+    }
+
     #[test]
     fn an_idle_scene_sends_nothing_to_the_simulation() {
         let mut world = World::new();
@@ -1125,7 +1228,11 @@ mod tests {
         assert!(moved.is_empty() && !rescan);
         assert!(read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
         // Touching one component sends exactly that component.
-        world.get_mut::<Transform>(ground).unwrap().get_mut().position = [1.0, 0.0, 0.0];
+        world
+            .get_mut::<Transform>(ground)
+            .unwrap()
+            .get_mut()
+            .position = [1.0, 0.0, 0.0];
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.contains(&ground));
         assert!(!read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
@@ -1208,7 +1315,12 @@ mod tests {
         // The floor is at 1.5; the capsule is 1.8 m tall around its centre.
         let height = y(&world, walker);
         assert!((height - 2.4).abs() < 0.1, "stands on the floor: {height}");
-        assert!(world.get::<CharacterControllerComponent>(controller).unwrap().grounded);
+        assert!(
+            world
+                .get::<CharacterControllerComponent>(controller)
+                .unwrap()
+                .grounded
+        );
     }
 
     #[test]
@@ -1247,7 +1359,10 @@ mod tests {
 
         state.set_settings(serde_json::json!({ "gravity": [0.0, 0.0, 0.0] }));
         run(&mut world, &mut state, &hub, 0.2);
-        assert!(simulation_running(&state), "the kept body is simulated again");
+        assert!(
+            simulation_running(&state),
+            "the kept body is simulated again"
+        );
         assert_eq!(simulated_counts(&state), (1, 1));
         // The body keeps its velocity; without gravity it no longer speeds up.
         let mut travelled = || {
