@@ -34,7 +34,9 @@ impl LayerSelection {
 pub fn add_layer(doc: &Doc, sel: &Sel, cx: &mut App) {
     let mut added = None;
     doc.update(cx, |d, cx| {
-        d.edit("Add layer", None, cx, |set| added = set.add(None))
+        d.edit("Physics.Edit.AddLayer", None, cx, |set| {
+            added = set.add(None)
+        })
     });
     if let Some(i) = added {
         sel.update(cx, |s, cx| s.select(Some(i), cx));
@@ -45,7 +47,7 @@ pub fn add_layer(doc: &Doc, sel: &Sel, cx: &mut App) {
 pub fn remove_layer(doc: &Doc, sel: &Sel, i: usize, cx: &mut App) {
     let mut left = 0;
     doc.update(cx, |d, cx| {
-        d.edit("Delete layer", None, cx, |set| {
+        d.edit("Physics.Edit.DeleteLayer", None, cx, |set| {
             set.remove(i);
             left = set.len();
         })
@@ -62,7 +64,9 @@ pub fn remove_layer(doc: &Doc, sel: &Sel, i: usize, cx: &mut App) {
 pub fn duplicate_layer(doc: &Doc, sel: &Sel, i: usize, cx: &mut App) {
     let mut copy = None;
     doc.update(cx, |d, cx| {
-        d.edit("Duplicate layer", None, cx, |set| copy = set.duplicate(i))
+        d.edit("Physics.Edit.DuplicateLayer", None, cx, |set| {
+            copy = set.duplicate(i)
+        })
     });
     if let Some(c) = copy {
         sel.update(cx, |s, cx| s.select(Some(c), cx));
@@ -77,7 +81,9 @@ pub fn move_layer(doc: &Doc, sel: &Sel, i: usize, delta: isize, cx: &mut App) {
         return;
     }
     doc.update(cx, |d, cx| {
-        d.edit("Reorder layers", None, cx, |set| set.move_layer(i, target))
+        d.edit("Physics.Edit.ReorderLayers", None, cx, |set| {
+            set.move_layer(i, target)
+        })
     });
     sel.update(cx, |s, cx| s.select(Some(target), cx));
 }

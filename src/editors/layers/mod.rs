@@ -162,28 +162,44 @@ impl LayersEditor {
                     .child(name),
             )
             .child(if layers >= MAX_LAYERS {
-                Tag::warning()
-                    .small()
-                    .child(format!("{layers} / {MAX_LAYERS} layers"))
+                Tag::warning().small().child(
+                    rust_i18n::t!(
+                        "Physics.Issues.LayerCount",
+                        count = layers,
+                        max = MAX_LAYERS
+                    )
+                    .to_string(),
+                )
             } else {
-                Tag::secondary()
-                    .small()
-                    .child(format!("{layers} / {MAX_LAYERS} layers"))
+                Tag::secondary().small().child(
+                    rust_i18n::t!(
+                        "Physics.Issues.LayerCount",
+                        count = layers,
+                        max = MAX_LAYERS
+                    )
+                    .to_string(),
+                )
             })
             .child(div().flex_1())
             .children(worst.map(|w| {
                 match w {
                     Severity::Error => Tag::danger()
                         .small()
-                        .child(format!("{} issues", issues.len()))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Issues", count = issues.len()).to_string(),
+                        )
                         .into_any_element(),
                     Severity::Warning => Tag::warning()
                         .small()
-                        .child(format!("{} issues", issues.len()))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Issues", count = issues.len()).to_string(),
+                        )
                         .into_any_element(),
                     Severity::Info => Tag::info()
                         .small()
-                        .child(format!("{} notes", issues.len()))
+                        .child(
+                            rust_i18n::t!("Physics.Count.Notes", count = issues.len()).to_string(),
+                        )
                         .into_any_element(),
                 }
             }))

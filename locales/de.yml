@@ -1,0 +1,272 @@
+Physics.Toolbar.Undo: Rückgängig (Strg+Z)
+Physics.Toolbar.UndoNamed: "%{name} rückgängig (Strg+Z)"
+Physics.Toolbar.Redo: Wiederholen (Strg+Umschalt+Z)
+Physics.Toolbar.RedoNamed: "%{name} wiederholen (Strg+Umschalt+Z)"
+Physics.Toolbar.Save: Speichern
+Physics.Toolbar.SaveTip: Speichern (Strg+S)
+Physics.Toolbar.RevertTip: Nicht gespeicherte Änderungen verwerfen und Datei neu laden
+Physics.Status.Unreadable: Nicht lesbar
+Physics.Status.SaveFailed: Speichern fehlgeschlagen
+Physics.Status.Unsaved: Ungespeicherte Änderungen
+Physics.Status.NotOnDisk: Nicht auf dem Datenträger
+Physics.Status.Reloaded: Neu geladen
+Physics.Status.Saved: Gespeichert
+Physics.Banner.Unreadable: Diese Datei konnte nicht gelesen werden (%{error}). Sie wird nur überschrieben, wenn Sie neu beginnen.
+Physics.Banner.StartOver: Neu beginnen
+Physics.Banner.SaveFailed: "Speichern nicht möglich: %{error}"
+Physics.Banner.Repaired: "Beim Laden repariert: %{notes}"
+Physics.Banner.Dismiss: Ausblenden
+Physics.Edit.StartOver: Neu beginnen
+Physics.Count.Issues: "%{count} Probleme"
+Physics.Count.Notes: "%{count} Hinweise"
+Physics.Count.Errors: "%{count} Fehler"
+Physics.Count.Warnings: "%{count} Warnungen"
+Physics.Issues.Title: Probleme
+Physics.Issues.FixAll: Alle beheben
+Physics.Issues.FixAllTip: Alle vorgeschlagenen Reparaturen anwenden
+Physics.Common.Delete: Löschen
+Physics.Common.Duplicate: Duplizieren
+Physics.Common.Add: Hinzufügen
+Physics.Common.Name: Name
+Physics.Common.Unnamed: (unbenannt)
+Physics.Document.NewLayers: Neue Kollisionsebenen
+Physics.Document.NewMaterial: Neues Physikmaterial
+Physics.Document.NewRig: Neues Skelettphysik-Asset
+Physics.Edit.ChangeFriction: Reibung ändern
+Physics.Edit.ChangeRestitution: Restitution ändern
+Physics.Edit.ChangeDensity: Dichte ändern
+Physics.Edit.ChangeFrictionCombine: Reibungskombination ändern
+Physics.Edit.ChangeRestitutionCombine: Restitutionskombination ändern
+Physics.Edit.ChangeSurface: Oberflächentyp ändern
+Physics.Edit.EditDescription: Beschreibung bearbeiten
+Physics.Edit.FixMaterial: Material reparieren
+Physics.Edit.ApplyPreset: Voreinstellung anwenden
+Physics.Edit.ApplyLayerPreset: Ebenen-Voreinstellung anwenden
+Physics.Edit.RenameLayer: Ebene umbenennen
+Physics.Edit.ChangeLayerColor: Ebenenfarbe ändern
+Physics.Edit.ResetLayerColor: Ebenenfarbe zurücksetzen
+Physics.Edit.EditLayerNotes: Ebenennotizen bearbeiten
+Physics.Edit.ChangeCollisions: Kollisionen ändern
+Physics.Edit.ToggleCollision: Kollision umschalten
+Physics.Edit.FixLayers: Ebenen reparieren
+Physics.Edit.FixAllLayerIssues: Alle Ebenenprobleme beheben
+Physics.Edit.CollideAll: Alle kollidieren
+Physics.Edit.CollideNone: Keine Kollisionen
+Physics.Edit.ResolveOneSided: Einseitige Paare auflösen
+Physics.Edit.AddLayer: Ebene hinzufügen
+Physics.Edit.DeleteLayer: Ebene löschen
+Physics.Edit.DuplicateLayer: Ebene duplizieren
+Physics.Edit.ReorderLayers: Ebenen neu anordnen
+Physics.Edit.ChangeSkeletalMesh: Skelett-Mesh ändern
+Physics.Edit.GenerateBodies: Knochenkörper und Gelenke erzeugen
+Physics.Edit.ChangeShape: Collider-Form ändern
+Physics.Edit.ChangeMotion: Körperbewegung ändern
+Physics.Edit.ResizeCollider: Collider-Größe ändern
+Physics.Edit.ChangeJointType: Gelenktyp ändern
+Physics.Edit.ToggleJointLimits: Gelenkgrenzen umschalten
+Physics.Edit.AdjustJointLimits: Gelenkgrenzen anpassen
+Physics.Graph.Title: Graph
+Physics.Graph.FocusSelected: Auswahl fokussieren
+Physics.Graph.FocusTip: Nur die Kollisionen der ausgewählten Ebene anzeigen
+Physics.Graph.NoLayersHint: Fügen Sie Ebenen hinzu, um ihre Beziehungen zu sehen
+Physics.Graph.Relationships: Beziehungen
+Physics.Graph.PairCount: "%{count} kollidierende Paare"
+Physics.Graph.RingHint: Ein Ring um eine Ebene bedeutet, dass sie mit sich selbst kollidiert.
+Physics.Graph.AmberHint: Gelbe Linien sind einseitig
+Physics.Layers.NoLayers: Keine Ebenen
+Physics.Inspector.Title: Inspektor
+Physics.Inspector.NamePlaceholder: Ebenenname
+Physics.Inspector.DescriptionPlaceholder: Was befindet sich auf dieser Ebene?
+Physics.Inspector.Color: Farbe
+Physics.Inspector.Auto: Auto
+Physics.Inspector.AutoColorTip: Farbe aus der Position der Ebene wählen
+Physics.Inspector.Notes: Notizen
+Physics.Inspector.EngineView: Was die Engine sieht
+Physics.Inspector.EngineViewHint: Kollisionsgruppen sind 32-Bit-Masken. Die Position dieser Ebene ist ihr Bit.
+Physics.Inspector.LayerBit: Ebenen-Bit
+Physics.Inspector.Group: Gruppe
+Physics.Inspector.Collides: Kollidiert
+Physics.Inspector.Itself: "%{name} (selbst)"
+Physics.Inspector.OneSided: einseitig
+Physics.Inspector.CollidesWith: Kollidiert mit
+Physics.Inspector.CollidesCount: "%{count} von %{total} Ebenen"
+Physics.Inspector.All: Alle
+Physics.Inspector.AllTip: Mit jeder Ebene kollidieren
+Physics.Inspector.None: Keine
+Physics.Inspector.NoneTip: Mit keiner Ebene kollidieren
+Physics.Inspector.Invert: Invertieren
+Physics.Inspector.InvertTip: Alle Paarungen umkehren
+Physics.Inspector.Up: Nach oben
+Physics.Inspector.Down: Nach unten
+Physics.Inspector.NoSelection: Keine Ebene ausgewählt
+Physics.Inspector.NoSelectionHint: Wählen Sie eine Ebene in der Liste, der Matrix oder dem Graphen
+Physics.Inspector.Bit: Bit %{bit}
+Physics.Rename.Empty: Eine Ebene braucht einen Namen
+Physics.Rename.Duplicate: Eine andere Ebene hat bereits diesen Namen
+Physics.Fix.BothCollide: Beide kollidieren lassen
+Physics.Fix.NeitherCollide: Keine kollidieren lassen
+Physics.Fix.RemoveReference: Verweis entfernen
+Physics.Fix.Rename: Umbenennen
+Physics.Fix.RemoveRepeats: Wiederholungen entfernen
+Physics.Fix.AddDefault: Default hinzufügen
+Physics.Fix.TrimLayers: Die ersten %{count} behalten
+Physics.Fix.ClampFriction: Reibung begrenzen
+Physics.Fix.ClampRestitution: Restitution begrenzen
+Physics.Fix.ResetDensity: Dichte zurücksetzen
+Physics.Issues.AllClear: "Keine Probleme: Jede Paarung ist gegenseitig und jeder Name eindeutig"
+Physics.Issues.LayerCount: "%{count} / %{max} Ebenen"
+Physics.Masks.Title: Masken
+Physics.Masks.CopyRust: Als Rust kopieren
+Physics.Masks.CopyRustTip: Für jede Ebene eine LAYER_/MASK_-Konstante kopieren
+Physics.Masks.CopyTable: Tabelle kopieren
+Physics.Masks.NoLayersHint: Fügen Sie Ebenen hinzu, um ihre Masken zu sehen
+Physics.Masks.Bit: BIT
+Physics.Masks.Layer: EBENE
+Physics.Masks.Group: GRUPPE
+Physics.Masks.CollidesWith: KOLLIDIERT MIT
+Physics.Masks.Partners: PARTNER
+Physics.List.Title: Ebenen
+Physics.List.Filter: Ebenen filtern …
+Physics.List.MoveUpTip: Nach oben (Alt+Pfeil hoch)
+Physics.List.MoveDownTip: Nach unten (Alt+Pfeil runter)
+Physics.List.DuplicateTip: Duplizieren (Strg+D)
+Physics.List.DeleteTip: Löschen (Entf)
+Physics.List.CollidesWithCount: Kollidiert mit %{count} Ebene(n)
+Physics.List.NoLayersHint: Fügen Sie eine Ebene hinzu, um die Kollisionsmatrix aufzubauen
+Physics.List.NoMatches: Keine Treffer
+Physics.List.NoMatchesHint: Kein Ebenenname enthält diesen Text
+Physics.List.Limit: Die Kollisionsgruppen der Engine fassen 32 Ebenen
+Physics.List.AddLayer: Eine Ebene hinzufügen
+Physics.Matrix.Title: Matrix
+Physics.Matrix.CollideAll: Alle kollidieren
+Physics.Matrix.CollideAllTip: Jede Ebene kollidiert mit jeder Ebene
+Physics.Matrix.CollideNone: Keine kollidieren
+Physics.Matrix.CollideNoneTip: Keine Ebene kollidiert mit irgendeiner Ebene
+Physics.Matrix.OneSidedPairs: "Einseitige Paare:"
+Physics.Matrix.MakeCollide: Kollidieren lassen
+Physics.Matrix.Clear: Entfernen
+Physics.Matrix.LegendCollide: kollidiert
+Physics.Matrix.LegendIgnore: ignoriert
+Physics.Matrix.LegendOneSided: einseitig
+Physics.Matrix.NoLayersHint: Fügen Sie Ebenen hinzu, um die Kollisionsmatrix zu füllen
+Physics.Matrix.TipCollide: "%{a} und %{b} kollidieren. Klicken zum Umschalten."
+Physics.Matrix.TipIgnore: "%{a} und %{b} ignorieren einander. Klicken zum Umschalten."
+Physics.Matrix.TipOneSided: "%{a} und %{b} sind nur auf einer Seite eingetragen (keine Kollision). Klicken zum Umschalten."
+Physics.Matrix.PanelTitle: Kollisionsmatrix
+Physics.Presets.Title: Voreinstellungen
+Physics.Presets.LayerCount: "%{count} Ebenen"
+Physics.Presets.Replaces: Ersetzt alle Ebenen. Rückgängig (Strg+Z) stellt Ihre wieder her.
+Physics.LayerPreset.SingleName: Eine Ebene
+Physics.LayerPreset.SingleDescription: Alles auf Default kollidiert mit allem auf Default.
+Physics.LayerPreset.ShooterName: Shooter
+Physics.LayerPreset.ShooterDescription: Spieler- und Gegnerprojektile, die die eigene Seite ignorieren, sowie Items und Trigger, die nur der Spieler berühren kann.
+Physics.LayerPreset.PlatformerName: Plattformer
+Physics.LayerPreset.PlatformerDescription: Figuren stehen auf Plattformen, Gefahren und Sammelobjekte sind Sensoren.
+Physics.LayerPreset.VehiclesName: Fahrzeuge
+Physics.LayerPreset.VehiclesDescription: Räder berühren nur das Gelände, sodass Karosserie und Räder nie gegeneinander arbeiten.
+Physics.LayerPreset.RpgName: Top-down-RPG
+Physics.LayerPreset.RpgDescription: Wände blockieren alle, NPCs können sich überlappen, Interaktionsbereiche reagieren nur auf den Spieler.
+Physics.Interactions.Title: Wechselwirkungen
+Physics.Interactions.Subtitle: dieses Material gegen jede Voreinstellung
+Physics.Interactions.Surface: Oberfläche
+Physics.Interactions.Friction: Reibung
+Physics.Interactions.Restitution: Restitution
+Physics.Mass.Title: Masse
+Physics.Mass.ThisMaterial: Dieses Material
+Physics.Mass.Box: Quader (Meter)
+Physics.Mass.SphereRadius: Kugelradius
+Physics.Mass.Compare: Gleicher Quader, andere Materialien
+Physics.Mass.Floats: Schwimmt
+Physics.Mass.Sinks: Sinkt
+Physics.Mass.WaterWeight: Das gleiche Wasservolumen wiegt %{kg} kg
+Physics.MaterialPresets.Search: Voreinstellungen suchen …
+Physics.MaterialPresets.NoMatch: Keine passenden Voreinstellungen
+Physics.MaterialPresets.NoMatchHint: Versuchen Sie einen Oberflächennamen wie wood oder metal
+Physics.PresetCategory.Engine: Engine
+Physics.PresetCategory.Natural: Natur
+Physics.PresetCategory.ManMade: Künstlich
+Physics.PresetCategory.Special: Spezial
+Physics.Preview.Title: Vorschau
+Physics.Preview.Itself: Sich selbst
+Physics.Preview.Bounce: Abprallen
+Physics.Preview.BounceSubtitle: Ein Ball, der auf die Oberfläche fällt
+Physics.Preview.Against: Gegen
+Physics.Preview.DropHeight: Fallhöhe
+Physics.Preview.NoBounce: prallt nicht ab
+Physics.Preview.ManyBounces: 48+ Abpraller
+Physics.Preview.OneBounce: "%{count} Abpraller"
+Physics.Preview.Bounces: "%{count} Abpraller"
+Physics.Preview.FirstRebound: erster Rücksprung %{metres} m
+Physics.Preview.NeverSettles: kommt nie zur Ruhe
+Physics.Preview.RestsAfter: ruht nach %{seconds} s
+Physics.Preview.Slope: Schräge
+Physics.Preview.SlopeSubtitle: Ein Block auf einer schiefen Ebene
+Physics.Preview.Angle: Winkel
+Physics.Preview.Slides: Rutscht
+Physics.Preview.Holds: Hält
+Physics.Preview.HoldsUpTo: hält bis %{degrees}°
+Physics.Preview.Acceleration: a = %{a} m/s², %{metres} m in 2 s
+Physics.Preview.Gravity: Schwerkraft
+Physics.Preview.Normal: Normalkraft
+Physics.Preview.Friction: Reibung
+Physics.Preview.NetForce: Resultierende Kraft
+Physics.Preview.FrictionLimit: Reibungsgrenze
+Physics.Properties.Title: Eigenschaften
+Physics.Properties.DescriptionPlaceholder: Wofür ist dieses Material?
+Physics.Properties.SurfaceNamed: "Oberfläche: %{surface}"
+Physics.Properties.MatchesPreset: Entspricht der Voreinstellung %{name}
+Physics.Properties.SurfaceType: Oberflächentyp
+Physics.Properties.Notes: Notizen
+Physics.Properties.WeighsPerCubicMetre: 1 m³ wiegt %{kg} kg
+Physics.Properties.TimesWater: "%{factor}× Wasser"
+Physics.Properties.NothingWrong: Mit diesem Material ist alles in Ordnung
+Physics.Properties.Material: Material
+Physics.Properties.Friction: Reibung
+Physics.Properties.FrictionHint: Wie stark Oberflächen aneinander haften. 0 ist Eis, etwa 1 ist Gummi auf Asphalt.
+Physics.Properties.Restitution: Restitution
+Physics.Properties.RestitutionHint: "Sprungkraft: der Anteil der Geschwindigkeit, der nach einem Aufprall erhalten bleibt. 0 ist ein dumpfer Aufschlag, 1 verliert nie Energie."
+Physics.Properties.Density: Dichte
+Physics.Properties.DensityHint: kg pro Kubikmeter. Ein Körper mit Masse 0 berechnet seine Masse aus dem Collider-Volumen mal diesem Wert.
+Physics.Properties.Validation: Prüfung
+Physics.Surface.Default: Standard
+Physics.Surface.Concrete: Beton
+Physics.Surface.Stone: Stein
+Physics.Surface.Dirt: Erde
+Physics.Surface.Sand: Sand
+Physics.Surface.Grass: Gras
+Physics.Surface.Wood: Holz
+Physics.Surface.Metal: Metall
+Physics.Surface.Glass: Glas
+Physics.Surface.Plastic: Kunststoff
+Physics.Surface.Rubber: Gummi
+Physics.Surface.Ice: Eis
+Physics.Surface.Cloth: Stoff
+Physics.Surface.Flesh: Fleisch
+Physics.Combine.Average: Mittelwert
+Physics.Combine.Min: Minimum
+Physics.Combine.Multiply: Multiplizieren
+Physics.Combine.Max: Maximum
+Physics.Combine.AverageHint: "Die halbe Summe beider Werte: die neutrale Wahl"
+Physics.Combine.MinHint: "Der kleinere Wert: die glattere / stumpfere Oberfläche gewinnt"
+Physics.Combine.MultiplyHint: "Beide multipliziert: Ist einer null, ist der Kontakt null"
+Physics.Combine.MaxHint: "Der größere Wert: die griffigere / sprungfreudigere Oberfläche gewinnt"
+Physics.Rig.MeshPlaceholder: Asset-ID des Skelett-Meshs
+Physics.Rig.SaveFirst: Speichern Sie das Physik-Asset zuerst im Projekt
+Physics.Rig.LoadingSkeleton: Skelett wird geladen …
+Physics.Rig.BodyCount: "%{count} Körper"
+Physics.Rig.JointCount: "%{count} Gelenke"
+Physics.Rig.ShrinkTip: Collider verkleinern
+Physics.Rig.GrowTip: Collider vergrößern
+Physics.Rig.Limits: Grenzen %{min}°..%{max}°
+Physics.Rig.LimitsOff: Grenzen aus
+Physics.Rig.LowerMinTip: Untere Grenze senken
+Physics.Rig.RaiseMaxTip: Obere Grenze anheben
+Physics.Rig.BoneBodies: KNOCHENKÖRPER
+Physics.Rig.Joints: GELENKE UND GRENZEN
+Physics.Rig.Overlay: Collider-Überlagerung in Bind-Pose
+Physics.Rig.Generate: Aus Skelett erzeugen
+Physics.Rig.Reload: Neu laden
+Physics.Rig.MeshId: Mesh-ID
+Physics.Rig.Schematic: Schematische Bind-Pose-Ansicht
+Physics.Rig.DuplicateAssets: "Mehrere .physasset-Dateien verweisen auf dieses Mesh; die Laufzeit überspringt dieses Rig: %{paths}"
+Physics.Rig.DuplicateCheckFailed: "Doppelte .physasset-Dateien konnten nicht geprüft werden: %{error}"

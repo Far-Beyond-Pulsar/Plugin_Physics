@@ -60,7 +60,7 @@ const MERGE_WINDOW: Duration = Duration::from_millis(900);
 
 impl<A: Send + 'static> UndoEntry for AssetEdit<A> {
     fn label(&self) -> String {
-        self.label.to_string()
+        rust_i18n::t!(self.label).to_string()
     }
 
     /// Edits with the same key in quick succession fold into the earliest,
@@ -235,7 +235,7 @@ impl<A: Asset> Document<A> {
 
     pub fn file_name(&self) -> String {
         self.path.as_ref().and_then(|p| p.file_stem()).map_or_else(
-            || format!("New {}", A::KIND),
+            || super::super::labels::new_document(A::KIND),
             |n| n.to_string_lossy().into_owned(),
         )
     }
@@ -357,7 +357,7 @@ impl<A: Asset> Document<A> {
         lock(&self.history).push(AssetEdit {
             change: Change::default(),
             kind: Default::default(),
-            label: "Start over",
+            label: "Physics.Edit.StartOver",
             key: None,
             window: self.merge_window,
             at: Instant::now(),

@@ -1,0 +1,272 @@
+Physics.Toolbar.Undo: Undo (Ctrl+Z)
+Physics.Toolbar.UndoNamed: Undo %{name} (Ctrl+Z)
+Physics.Toolbar.Redo: Redo (Ctrl+Shift+Z)
+Physics.Toolbar.RedoNamed: Redo %{name} (Ctrl+Shift+Z)
+Physics.Toolbar.Save: Save
+Physics.Toolbar.SaveTip: Save (Ctrl+S)
+Physics.Toolbar.RevertTip: Discard unsaved changes and reload the file
+Physics.Status.Unreadable: Unreadable
+Physics.Status.SaveFailed: Save failed
+Physics.Status.Unsaved: Unsaved changes
+Physics.Status.NotOnDisk: Not on disk
+Physics.Status.Reloaded: Reloaded
+Physics.Status.Saved: Saved
+Physics.Banner.Unreadable: This file couldn't be read (%{error}). It won't be overwritten unless you start over.
+Physics.Banner.StartOver: Start over
+Physics.Banner.SaveFailed: "Couldn't save: %{error}"
+Physics.Banner.Repaired: "Repaired while loading: %{notes}"
+Physics.Banner.Dismiss: Dismiss
+Physics.Edit.StartOver: Start over
+Physics.Count.Issues: "%{count} issues"
+Physics.Count.Notes: "%{count} notes"
+Physics.Count.Errors: "%{count} errors"
+Physics.Count.Warnings: "%{count} warnings"
+Physics.Issues.Title: Issues
+Physics.Issues.FixAll: Fix all
+Physics.Issues.FixAllTip: Apply every suggested repair
+Physics.Common.Delete: Delete
+Physics.Common.Duplicate: Duplicate
+Physics.Common.Add: Add
+Physics.Common.Name: Name
+Physics.Common.Unnamed: (unnamed)
+Physics.Document.NewLayers: New collision layers
+Physics.Document.NewMaterial: New physics material
+Physics.Document.NewRig: New skeletal physics asset
+Physics.Edit.ChangeFriction: Change friction
+Physics.Edit.ChangeRestitution: Change restitution
+Physics.Edit.ChangeDensity: Change density
+Physics.Edit.ChangeFrictionCombine: Change friction combine mode
+Physics.Edit.ChangeRestitutionCombine: Change restitution combine mode
+Physics.Edit.ChangeSurface: Change surface type
+Physics.Edit.EditDescription: Edit description
+Physics.Edit.FixMaterial: Fix material
+Physics.Edit.ApplyPreset: Apply preset
+Physics.Edit.ApplyLayerPreset: Apply layer preset
+Physics.Edit.RenameLayer: Rename layer
+Physics.Edit.ChangeLayerColor: Change layer color
+Physics.Edit.ResetLayerColor: Reset layer color
+Physics.Edit.EditLayerNotes: Edit layer notes
+Physics.Edit.ChangeCollisions: Change collisions
+Physics.Edit.ToggleCollision: Toggle collision
+Physics.Edit.FixLayers: Fix layers
+Physics.Edit.FixAllLayerIssues: Fix all layer issues
+Physics.Edit.CollideAll: Collide all
+Physics.Edit.CollideNone: Collide none
+Physics.Edit.ResolveOneSided: Resolve one-sided pairs
+Physics.Edit.AddLayer: Add layer
+Physics.Edit.DeleteLayer: Delete layer
+Physics.Edit.DuplicateLayer: Duplicate layer
+Physics.Edit.ReorderLayers: Reorder layers
+Physics.Edit.ChangeSkeletalMesh: Change skeletal mesh
+Physics.Edit.GenerateBodies: Generate bone bodies and joints
+Physics.Edit.ChangeShape: Change collider shape
+Physics.Edit.ChangeMotion: Change body motion
+Physics.Edit.ResizeCollider: Resize collider
+Physics.Edit.ChangeJointType: Change joint type
+Physics.Edit.ToggleJointLimits: Toggle joint limits
+Physics.Edit.AdjustJointLimits: Adjust joint limits
+Physics.Graph.Title: Graph
+Physics.Graph.FocusSelected: Focus selected
+Physics.Graph.FocusTip: Show only the selected layer's collisions
+Physics.Graph.NoLayersHint: Add layers to see how they relate
+Physics.Graph.Relationships: Relationships
+Physics.Graph.PairCount: "%{count} colliding pairs"
+Physics.Graph.RingHint: A ring around a layer means it collides with itself.
+Physics.Graph.AmberHint: amber lines are one-sided
+Physics.Layers.NoLayers: No layers
+Physics.Inspector.Title: Inspector
+Physics.Inspector.NamePlaceholder: Layer name
+Physics.Inspector.DescriptionPlaceholder: What lives on this layer?
+Physics.Inspector.Color: Color
+Physics.Inspector.Auto: Auto
+Physics.Inspector.AutoColorTip: Pick a color from the layer's position
+Physics.Inspector.Notes: Notes
+Physics.Inspector.EngineView: What the engine sees
+Physics.Inspector.EngineViewHint: Collision groups are 32-bit masks. This layer's position is its bit.
+Physics.Inspector.LayerBit: Layer bit
+Physics.Inspector.Group: Group
+Physics.Inspector.Collides: Collides
+Physics.Inspector.Itself: "%{name} (itself)"
+Physics.Inspector.OneSided: one-sided
+Physics.Inspector.CollidesWith: Collides with
+Physics.Inspector.CollidesCount: "%{count} of %{total} layers"
+Physics.Inspector.All: All
+Physics.Inspector.AllTip: Collide with every layer
+Physics.Inspector.None: None
+Physics.Inspector.NoneTip: Collide with no layer
+Physics.Inspector.Invert: Invert
+Physics.Inspector.InvertTip: Flip every pairing
+Physics.Inspector.Up: Up
+Physics.Inspector.Down: Down
+Physics.Inspector.NoSelection: No layer selected
+Physics.Inspector.NoSelectionHint: Pick a layer in the list, the matrix or the graph
+Physics.Inspector.Bit: bit %{bit}
+Physics.Rename.Empty: A layer needs a name
+Physics.Rename.Duplicate: Another layer already has that name
+Physics.Fix.BothCollide: Make both collide
+Physics.Fix.NeitherCollide: Make neither collide
+Physics.Fix.RemoveReference: Remove reference
+Physics.Fix.Rename: Rename
+Physics.Fix.RemoveRepeats: Remove repeats
+Physics.Fix.AddDefault: Add Default
+Physics.Fix.TrimLayers: Keep the first %{count}
+Physics.Fix.ClampFriction: Clamp friction
+Physics.Fix.ClampRestitution: Clamp restitution
+Physics.Fix.ResetDensity: Reset density
+Physics.Issues.AllClear: "No problems: every pairing is mutual and every name is unique"
+Physics.Issues.LayerCount: "%{count} / %{max} layers"
+Physics.Masks.Title: Masks
+Physics.Masks.CopyRust: Copy as Rust
+Physics.Masks.CopyRustTip: Copy a LAYER_/MASK_ constant for every layer
+Physics.Masks.CopyTable: Copy table
+Physics.Masks.NoLayersHint: Add layers to see their masks
+Physics.Masks.Bit: BIT
+Physics.Masks.Layer: LAYER
+Physics.Masks.Group: GROUP
+Physics.Masks.CollidesWith: COLLIDES WITH
+Physics.Masks.Partners: PARTNERS
+Physics.List.Title: Layers
+Physics.List.Filter: Filter layers…
+Physics.List.MoveUpTip: Move up (Alt+Up)
+Physics.List.MoveDownTip: Move down (Alt+Down)
+Physics.List.DuplicateTip: Duplicate (Ctrl+D)
+Physics.List.DeleteTip: Delete (Del)
+Physics.List.CollidesWithCount: Collides with %{count} layer(s)
+Physics.List.NoLayersHint: Add a layer to start building the collision matrix
+Physics.List.NoMatches: No matches
+Physics.List.NoMatchesHint: No layer name contains that text
+Physics.List.Limit: The engine's collision groups hold 32 layers
+Physics.List.AddLayer: Add a layer
+Physics.Matrix.Title: Matrix
+Physics.Matrix.CollideAll: Collide all
+Physics.Matrix.CollideAllTip: Every layer collides with every layer
+Physics.Matrix.CollideNone: Collide none
+Physics.Matrix.CollideNoneTip: No layer collides with any layer
+Physics.Matrix.OneSidedPairs: "One-sided pairs:"
+Physics.Matrix.MakeCollide: Make them collide
+Physics.Matrix.Clear: Clear them
+Physics.Matrix.LegendCollide: collide
+Physics.Matrix.LegendIgnore: ignore
+Physics.Matrix.LegendOneSided: one-sided
+Physics.Matrix.NoLayersHint: Add layers to fill in the collision matrix
+Physics.Matrix.TipCollide: "%{a} and %{b} collide. Click to toggle."
+Physics.Matrix.TipIgnore: "%{a} and %{b} ignore each other. Click to toggle."
+Physics.Matrix.TipOneSided: "%{a} and %{b} are listed by one side only (no collision). Click to toggle."
+Physics.Matrix.PanelTitle: Collision matrix
+Physics.Presets.Title: Presets
+Physics.Presets.LayerCount: "%{count} layers"
+Physics.Presets.Replaces: Replaces all layers. Undo (Ctrl+Z) brings yours back.
+Physics.LayerPreset.SingleName: Single layer
+Physics.LayerPreset.SingleDescription: Everything on Default collides with everything on Default.
+Physics.LayerPreset.ShooterName: Shooter
+Physics.LayerPreset.ShooterDescription: Player and enemy projectiles that ignore their own side, pickups and triggers that only the player can touch.
+Physics.LayerPreset.PlatformerName: Platformer
+Physics.LayerPreset.PlatformerDescription: Characters stand on platforms, hazards and collectibles are sensors.
+Physics.LayerPreset.VehiclesName: Vehicles
+Physics.LayerPreset.VehiclesDescription: Wheels touch only the terrain, so a car's body and wheels never fight each other.
+Physics.LayerPreset.RpgName: Top-down RPG
+Physics.LayerPreset.RpgDescription: Walls block everyone, NPCs can overlap each other, interaction volumes only react to the player.
+Physics.Interactions.Title: Interactions
+Physics.Interactions.Subtitle: this material against each preset
+Physics.Interactions.Surface: Surface
+Physics.Interactions.Friction: Friction
+Physics.Interactions.Restitution: Restitution
+Physics.Mass.Title: Mass
+Physics.Mass.ThisMaterial: This material
+Physics.Mass.Box: Box (metres)
+Physics.Mass.SphereRadius: Sphere radius
+Physics.Mass.Compare: Same box, other materials
+Physics.Mass.Floats: Floats
+Physics.Mass.Sinks: Sinks
+Physics.Mass.WaterWeight: the same volume of water weighs %{kg} kg
+Physics.MaterialPresets.Search: Search presets…
+Physics.MaterialPresets.NoMatch: No presets match
+Physics.MaterialPresets.NoMatchHint: Try a surface name such as wood or metal
+Physics.PresetCategory.Engine: Engine
+Physics.PresetCategory.Natural: Natural
+Physics.PresetCategory.ManMade: Man-made
+Physics.PresetCategory.Special: Special
+Physics.Preview.Title: Preview
+Physics.Preview.Itself: Itself
+Physics.Preview.Bounce: Bounce
+Physics.Preview.BounceSubtitle: A ball dropped onto the surface
+Physics.Preview.Against: Against
+Physics.Preview.DropHeight: Drop height
+Physics.Preview.NoBounce: does not bounce
+Physics.Preview.ManyBounces: 48+ bounces
+Physics.Preview.OneBounce: "%{count} bounce"
+Physics.Preview.Bounces: "%{count} bounces"
+Physics.Preview.FirstRebound: first rebound %{metres} m
+Physics.Preview.NeverSettles: never settles
+Physics.Preview.RestsAfter: rests after %{seconds} s
+Physics.Preview.Slope: Slope
+Physics.Preview.SlopeSubtitle: A block resting on an incline
+Physics.Preview.Angle: Angle
+Physics.Preview.Slides: Slides
+Physics.Preview.Holds: Holds
+Physics.Preview.HoldsUpTo: holds up to %{degrees}°
+Physics.Preview.Acceleration: a = %{a} m/s², %{metres} m in 2 s
+Physics.Preview.Gravity: Gravity
+Physics.Preview.Normal: Normal
+Physics.Preview.Friction: Friction
+Physics.Preview.NetForce: Net force
+Physics.Preview.FrictionLimit: Friction limit
+Physics.Properties.Title: Properties
+Physics.Properties.DescriptionPlaceholder: What is this material for?
+Physics.Properties.SurfaceNamed: "%{surface} surface"
+Physics.Properties.MatchesPreset: Matches the %{name} preset
+Physics.Properties.SurfaceType: Surface type
+Physics.Properties.Notes: Notes
+Physics.Properties.WeighsPerCubicMetre: 1 m³ weighs %{kg} kg
+Physics.Properties.TimesWater: "%{factor}× water"
+Physics.Properties.NothingWrong: Nothing wrong with this material
+Physics.Properties.Material: Material
+Physics.Properties.Friction: Friction
+Physics.Properties.FrictionHint: How strongly surfaces grip each other. 0 is ice, around 1 is rubber on asphalt.
+Physics.Properties.Restitution: Restitution
+Physics.Properties.RestitutionHint: "Bounciness: the share of speed kept after an impact. 0 is a dead thud, 1 never loses energy."
+Physics.Properties.Density: Density
+Physics.Properties.DensityHint: kg per cubic metre. A body with mass 0 derives its mass from its colliders' volume times this.
+Physics.Properties.Validation: Validation
+Physics.Surface.Default: Default
+Physics.Surface.Concrete: Concrete
+Physics.Surface.Stone: Stone
+Physics.Surface.Dirt: Dirt
+Physics.Surface.Sand: Sand
+Physics.Surface.Grass: Grass
+Physics.Surface.Wood: Wood
+Physics.Surface.Metal: Metal
+Physics.Surface.Glass: Glass
+Physics.Surface.Plastic: Plastic
+Physics.Surface.Rubber: Rubber
+Physics.Surface.Ice: Ice
+Physics.Surface.Cloth: Cloth
+Physics.Surface.Flesh: Flesh
+Physics.Combine.Average: Average
+Physics.Combine.Min: Minimum
+Physics.Combine.Multiply: Multiply
+Physics.Combine.Max: Maximum
+Physics.Combine.AverageHint: "Half of the two values added: the neutral choice"
+Physics.Combine.MinHint: "The lower of the two: the slipperier / deader surface wins"
+Physics.Combine.MultiplyHint: "The two multiplied: either one at zero zeroes the contact"
+Physics.Combine.MaxHint: "The higher of the two: the grippier / bouncier surface wins"
+Physics.Rig.MeshPlaceholder: Skeletal mesh asset ID
+Physics.Rig.SaveFirst: Save the physics asset inside the project first
+Physics.Rig.LoadingSkeleton: Loading skeleton…
+Physics.Rig.BodyCount: "%{count} bodies"
+Physics.Rig.JointCount: "%{count} joints"
+Physics.Rig.ShrinkTip: Shrink collider
+Physics.Rig.GrowTip: Grow collider
+Physics.Rig.Limits: Limits %{min}°..%{max}°
+Physics.Rig.LimitsOff: Limits off
+Physics.Rig.LowerMinTip: Lower minimum limit
+Physics.Rig.RaiseMaxTip: Raise maximum limit
+Physics.Rig.BoneBodies: BONE BODIES
+Physics.Rig.Joints: JOINTS AND LIMITS
+Physics.Rig.Overlay: Bind pose collider overlay
+Physics.Rig.Generate: Generate from skeleton
+Physics.Rig.Reload: Reload
+Physics.Rig.MeshId: Mesh ID
+Physics.Rig.Schematic: Schematic bind pose view
+Physics.Rig.DuplicateAssets: "Multiple .physasset files reference this mesh; runtime skips this rig: %{paths}"
+Physics.Rig.DuplicateCheckFailed: "Could not check for duplicate .physasset files: %{error}"
