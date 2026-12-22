@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use gpui::*;
 use plugin_editor_api::{Redo, Undo, UndoService};
+use ui::confirm::ConfirmHost;
 use ui::dock::{PanelEvent, PanelView};
 use ui::tag::Tag;
 use ui::workspace::Workspace;
@@ -52,6 +53,7 @@ pub struct LayersEditor {
     pub(crate) doc: Entity<Document<CollisionLayers>>,
     workspace: Entity<Workspace>,
     focus_handle: FocusHandle,
+    pub(crate) confirm: ConfirmHost,
     _follow: Subscription,
 }
 
@@ -125,6 +127,7 @@ impl LayersEditor {
             doc,
             workspace,
             focus_handle: cx.focus_handle(),
+            confirm: ConfirmHost::new(cx),
             _follow: follow,
         }
     }
@@ -147,7 +150,7 @@ impl LayersEditor {
             .bg(theme.secondary)
             .border_b_1()
             .border_color(theme.border)
-            .child(document_controls("layers", &self.doc, cx))
+            .child(document_controls("layers", &self.doc, &self.confirm, cx))
             .child(toolbar_divider(cx))
             .child(
                 Icon::new(IconName::List)
@@ -210,8 +213,10 @@ impl LayersEditor {
 impl EventEmitter<PanelEvent> for LayersEditor {}
 
 impl Focusable for LayersEditor {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.confirm
+            .focus_handle(cx)
+            .unwrap_or_else(|| self.focus_handle.clone())
     }
 }
 
@@ -247,7 +252,7 @@ impl Render for LayersEditor {
         let toolbar = self.render_toolbar(cx);
         let banners = file_banners("layers", &self.doc, cx);
 
-        div()
+        let content = div()
             .id("collision-layers-editor")
             .key_context("CollisionLayersEditor")
             .track_focus(&self.focus_handle)
@@ -266,6 +271,7 @@ impl Render for LayersEditor {
             }))
             .child(toolbar)
             .children(banners)
-            .child(div().flex_1().min_h_0().child(self.workspace.clone()))
+            .child(div().flex_1().min_h_0().child(self.workspace.clone()));
+        self.confirm.wrap(content)
     }
 }

@@ -337,3 +337,41 @@ fn a_layers_file_with_problems_opens_and_reports_them(cx: &mut TestAppContext) {
         .iter()
         .any(|i| i.fix.is_some())));
 }
+
+#[gpui::test]
+fn reverting_unsaved_edits_asks_first(cx: &mut TestAppContext) {
+    cx.update(ui::init);
+    let path = temp_file("ask.physmat", r#"{ "friction": 0.9 }"#);
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| MaterialEditor::new(path.clone(), None, window, cx));
+    draw(cx);
+    let (doc, confirm) = editor.update(cx, |e, _| (e.doc.clone(), e.confirm.clone()));
+    let revert = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| doc.update(cx, |d, cx| d.request_revert(&confirm, window, cx)));
+        draw(cx);
+    };
+
+    // Nothing to lose: no question.
+    revert(cx);
+    assert!(!cx.update(|_, cx| confirm.is_open(cx)));
+
+    doc.update(cx, |d, cx| {
+        d.edit("Change friction", None, cx, |m| m.friction = 0.2)
+    });
+    revert(cx);
+    assert!(cx.update(|_, cx| confirm.is_open(cx)));
+    assert_eq!(doc.read_with(cx, |d, _| d.asset().friction), 0.2);
+
+    cx.simulate_keystrokes("escape");
+    draw(cx);
+    assert!(
+        doc.read_with(cx, |d, _| d.is_dirty()),
+        "cancel keeps the edit"
+    );
+
+    revert(cx);
+    cx.simulate_keystrokes("enter");
+    draw(cx);
+    assert!(!doc.read_with(cx, |d, _| d.is_dirty()));
+    assert_eq!(doc.read_with(cx, |d, _| d.asset().friction), 0.9);
+}
