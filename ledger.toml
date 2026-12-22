@@ -171,7 +171,7 @@ status = "verified"
 [[buffer]]
 key = "collision_sources"
 producers = ["ColliderSourceRow"]
-consumers = []
+consumers = ["helio-frame-api"]
 owner = "physics_plugin::components::collision_source"
 disposition = "keep: the frame's collision source contract (helio_frame_api::collision), the colliders as every effect reads them; each consumer places the rows flagged for its effect in its own join"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
@@ -183,9 +183,33 @@ status = "verified"
 [[site]]
 pattern = "change-cursor"
 file = "plugins/vendor/physics_plugin/src/runtime.rs"
-count = 5
+count = 4
 owner = "physics_plugin::runtime (tick: read_moves, read_parts)"
 disposition = "keep: one cursor per registered physics behavior's component plus ComponentOwner and Transform; each frame sends the simulation only what those journals report (a Transform the simulation did not write is a move by someone else), and an idle scene sends only the elapsed time; an overflowed cursor resends the behavior's rows"
 target_contract = "Phase 5; 04-state-notifications.md"
 test = "plugins/vendor/physics_plugin/src/runtime.rs (an_idle_scene_sends_nothing_to_the_simulation, editing_a_component_updates_its_physics_partner, removing_the_body_component_ends_its_simulation)"
 status = "verified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/physics_plugin/src/runtime/shared_micro.rs"
+count = 7
+owner = "physics_plugin::runtime (test module)"
+disposition = "out of the engine: an ignored benchmark compiled only for tests; the scan reads the file because only its `mod` line is cfg(test)"
+target_contract = ".agents/PHYSICS_SHARED_ACCESS_PLAN.md"
+test = "none: no test names this row"
+status = "unverified"
+
+[[schema]]
+type = "ColliderComponent"
+path = "physics_plugin::components::collider::ColliderComponent"
+buffers = []
+clears_on_remove = true
+releases_var_len = false
+registered = false
+writer = "its GPU registration writes ColliderSourceRow and its clear zeroes it; the authored type has no columns"
+owner = "physics_plugin::components::collision_source"
+disposition = "keep: manual GPU mirror and clear registrations dispatch to ColliderSourceRow, which owns the GPU columns"
+target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
+test = "plugins/vendor/physics_plugin/src/components/collision_source.rs"
+status = "unverified"
