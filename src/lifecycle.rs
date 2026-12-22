@@ -27,8 +27,8 @@ macro_rules! physics_lifecycle {
                 crate::runtime::begin(cx, instance);
             }
 
-            fn end_play(_world: &mut World, cx: &mut ActorCx<'_>) {
-                crate::runtime::end(cx);
+            fn end_play(world: &mut World, cx: &mut ActorCx<'_>) {
+                crate::runtime::end(world, cx);
             }
         }
     )*};

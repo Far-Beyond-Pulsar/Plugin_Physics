@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 
 use engine_class_derive::{engine_class, world_component};
+use physics_api::world::LayerMask;
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use rapier3d::prelude::RigidBodyHandle;
@@ -57,7 +58,8 @@ pub struct ForceFieldComponent {
     pub radius: f32,
     #[property(category = "Range")]
     pub falloff: FalloffMode,
-    /// Only bodies on this layer (from `.physlayers`) feel it. Empty: all.
+    /// Only bodies with a collider on this layer feel it (several: separated
+    /// by commas). Empty: all.
     #[property(category = "Range")]
     pub affected_layer: String,
 }
@@ -154,6 +156,8 @@ struct State {
     fields: HashMap<Entity, Row<ForceFieldComponent>>,
     /// `(field object, body object)` pairs currently in range.
     inside: HashSet<(Entity, Entity)>,
+    /// The bodies the last step pushed.
+    pushed: Vec<RigidBodyHandle>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
@@ -185,12 +189,28 @@ fn apply(sim: &mut Sim, part: Part) {
 
 /// Push every dynamic body in range, and report who came and went.
 fn before_step(sim: &mut Sim, out: &mut Output) {
-    let mut forces: Vec<(RigidBodyHandle, [f32; 3])> = Vec::new();
-    let mut inside = HashSet::new();
     sim.with_state::<State, _>(|state, sim| {
+        // Forces last one step: clear last step's, then add this one's.
+        for handle in state.pushed.drain(..) {
+            if let Some(body) = sim.bodies.get_mut(handle) {
+                body.reset_forces(false);
+            }
+        }
         if state.fields.is_empty() && state.inside.is_empty() {
             return;
         }
+        let mut forces: Vec<(RigidBodyHandle, [f32; 3])> = Vec::new();
+        let mut inside = HashSet::new();
+        let fields: Vec<_> = state
+            .fields
+            .values()
+            .map(|field| {
+                let layers = sim.layers.mask(&field.cfg.affected_layer, |name| {
+                    sim.problems.layer(name, sim.layers.on());
+                });
+                (field, layers)
+            })
+            .collect();
         let owners: Vec<(Entity, RigidBodyHandle)> =
             sim.owner_body.iter().map(|(o, h)| (*o, *h)).collect();
         for (owner, handle) in owners {
@@ -201,7 +221,16 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
                 continue;
             }
             let (position, velocity) = (array(body.translation()), array(body.linvel()));
-            for field in state.fields.values() {
+            let on = body
+                .colliders()
+                .iter()
+                .filter_map(|&collider| sim.colliders.get(collider))
+                .fold(0, |on, c| on | c.collision_groups().memberships.bits());
+            for (field, layers) in &fields {
+                // A body without a collider is on no layer.
+                if !layers.intersects(LayerMask(on)) && *layers != LayerMask::ALL {
+                    continue;
+                }
                 let center = simulated(field.transform.position);
                 let radius = field.cfg.radius;
                 if radius > 0.0 && distance(center, position) <= radius {
@@ -239,16 +268,13 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
             }
         }
         state.inside = inside;
-    });
-    // Forces last one step: clear last step's, then add this one's.
-    for (_, body) in sim.bodies.iter_mut() {
-        body.reset_forces(false);
-    }
-    for (handle, force) in forces {
-        if let Some(body) = sim.bodies.get_mut(handle) {
-            body.add_force(vector(force), true);
+        for (handle, force) in forces {
+            if let Some(body) = sim.bodies.get_mut(handle) {
+                body.add_force(vector(force), true);
+                state.pushed.push(handle);
+            }
         }
-    }
+    });
 }
 
 inventory::submit! {

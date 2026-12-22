@@ -9,8 +9,11 @@
 use std::collections::HashMap;
 
 use engine_class_derive::{engine_class, world_component};
+use glam::Vec3;
+use physics_api::world::{Push, PushKind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
+use pulsar_world_registry::pulsar_scene_model::ComponentOwner;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -48,7 +51,8 @@ pub struct RigidBodyComponent {
     pub enabled: bool,
     #[property(category = "Body")]
     pub body_type: BodyType,
-    /// Total mass in kilograms. Zero: derived from the colliders' density.
+    /// Total mass in kilograms, the colliders' included. Zero: what the
+    /// colliders weigh by their materials' density.
     #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Body")]
     pub mass: f32,
     #[property(min = -100.0, max = 100.0, step = 0.1, category = "Body")]
@@ -111,6 +115,79 @@ impl Default for RigidBodyComponent {
 #[world_component]
 impl RigidBodyComponent {}
 
+/// Ask the simulation to push the object of the body component `body`.
+fn push(world: &World, body: Entity, kind: PushKind, point: Option<Vec3>) -> Result<(), String> {
+    let object = world
+        .get::<ComponentOwner>(body)
+        .ok_or("the RigidBodyComponent belongs to no object")?
+        .entity();
+    // Nothing simulated: there is nothing to push.
+    if let Some(physics) = physics_api::world::of(world) {
+        let point = point.map(|point| point.as_dvec3());
+        physics.push(Push {
+            object,
+            kind,
+            point,
+        });
+    }
+    Ok(())
+}
+
+#[pulsar_scenedb::component_methods]
+impl RigidBodyComponent {
+    /// Hit the body at its centre of mass: its velocity changes at once by
+    /// `impulse` (newton-seconds) divided by its mass. Dynamic bodies only.
+    #[world_method(category = "Physics")]
+    fn add_impulse(world: &mut World, entity: Entity, impulse: Vec3) -> Result<(), String> {
+        push(world, entity, PushKind::Impulse(impulse), None)
+    }
+
+    /// Hit the body at `point` (world position): off its centre of mass, it
+    /// spins too. `impulse` is in newton-seconds.
+    #[world_method(category = "Physics")]
+    fn add_impulse_at(
+        world: &mut World,
+        entity: Entity,
+        impulse: Vec3,
+        point: Vec3,
+    ) -> Result<(), String> {
+        push(world, entity, PushKind::Impulse(impulse), Some(point))
+    }
+
+    /// Spin the body at once, about the world axis `impulse` points along
+    /// (newton-metre-seconds).
+    #[world_method(category = "Physics")]
+    fn add_torque_impulse(world: &mut World, entity: Entity, impulse: Vec3) -> Result<(), String> {
+        push(world, entity, PushKind::TorqueImpulse(impulse), None)
+    }
+
+    /// Push the body with `force` newtons for this frame. Call it every frame
+    /// to keep pushing; the result does not depend on the frame rate.
+    #[world_method(category = "Physics")]
+    fn add_force(world: &mut World, entity: Entity, force: Vec3) -> Result<(), String> {
+        push(world, entity, PushKind::Force(force), None)
+    }
+
+    /// Push the body at `point` (world position) with `force` newtons for
+    /// this frame.
+    #[world_method(category = "Physics")]
+    fn add_force_at(
+        world: &mut World,
+        entity: Entity,
+        force: Vec3,
+        point: Vec3,
+    ) -> Result<(), String> {
+        push(world, entity, PushKind::Force(force), Some(point))
+    }
+
+    /// Turn the body with `torque` newton-metres about the world axis it
+    /// points along, for this frame.
+    #[world_method(category = "Physics")]
+    fn add_torque(world: &mut World, entity: Entity, torque: Vec3) -> Result<(), String> {
+        push(world, entity, PushKind::Torque(torque), None)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Physics behavior
 // ---------------------------------------------------------------------------
@@ -150,9 +227,6 @@ impl RigidBodyComponent {
             !self.lock_rotation_z,
             false,
         );
-        if self.mass > 0.0 {
-            body.set_additional_mass(self.mass, false);
-        }
         if !self.can_sleep {
             body.activation_mut().normalized_linear_threshold = -1.0;
             body.activation_mut().angular_threshold = -1.0;
@@ -206,11 +280,17 @@ fn apply(sim: &mut Sim, part: Part) {
             let cfg = &row.cfg;
             if let Some(tracked) = state.bodies.get_mut(&row.instance) {
                 let handle = sim.owner_body.get(&tracked.owner).copied();
-                let Some(body) = handle.and_then(|h| sim.bodies.get_mut(h)) else {
+                let Some((handle, body)) =
+                    handle.and_then(|h| sim.bodies.get_mut(h).map(|body| (h, body)))
+                else {
                     state.bodies.remove(&row.instance);
                     continue;
                 };
+                let kind = body.body_type();
                 cfg.configure(body);
+                if body.body_type() != kind {
+                    sim.colliders.reshape(handle);
+                }
                 match cfg.body_type {
                     BodyType::Kinematic => body.set_next_kinematic_position(target),
                     _ if row.moved => {
@@ -229,7 +309,9 @@ fn apply(sim: &mut Sim, part: Part) {
                         }
                     }
                 }
+                sim.colliders.touch_body(body);
                 tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
+                sim.set_total_mass(handle, cfg.mass);
                 continue;
             }
             // One body per object: the first component (or a character
@@ -243,7 +325,8 @@ fn apply(sim: &mut Sim, part: Part) {
                 .angvel(vector(cfg.angular_velocity))
                 .build();
             cfg.configure(&mut body);
-            sim.insert_body(row.owner, body);
+            let body = sim.insert_body(row.owner, body);
+            sim.set_total_mass(body, cfg.mass);
             state.bodies.insert(
                 row.instance,
                 Tracked {

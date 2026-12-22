@@ -55,6 +55,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
+use physics_api::world::PhysicsHere;
 use pulsar_events::EventHub;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
@@ -64,7 +65,11 @@ use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, Trans
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
+use crate::groups::Layers;
+use crate::handle::Handle;
 use crate::physics_events::{self, EventIds};
+use crate::pushes::Pushed;
+use crate::queries::Snapshot;
 use crate::settings::SimConfig;
 use crate::sim::Sim;
 
@@ -84,8 +89,11 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[derive(Default)]
 struct Inbox {
     parts: Vec<(usize, Part)>,
-    /// The project's settings, when they changed.
-    config: Option<SimConfig>,
+    /// Impulses and forces asked for, in order.
+    pushes: Vec<Pushed>,
+    /// The project's settings, when they changed: how it steps and the
+    /// layer table's path.
+    config: Option<(SimConfig, String)>,
     dt: f32,
     shutdown: bool,
 }
@@ -94,6 +102,8 @@ struct Inbox {
 struct Outbox {
     /// Batches in run order, with the run each came from.
     batches: Vec<(u64, &'static str, Part)>,
+    /// The colliders after the last run, when it changed any.
+    snapshot: Option<Arc<Snapshot>>,
     events: Vec<PhysEvent>,
 }
 
@@ -102,6 +112,8 @@ struct Shared {
     inbox: Mutex<Inbox>,
     wake: Condvar,
     outbox: Mutex<Outbox>,
+    /// What others ask and push the scene through.
+    handle: Arc<Handle>,
     /// (bodies, colliders, joints) after the last run.
     counts: Mutex<(usize, usize, usize)>,
     submitted: AtomicU64,
@@ -112,9 +124,11 @@ struct Shared {
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
     fn submit(&self, parts: Vec<(usize, Part)>, dt: f32) -> u64 {
+        let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
+            inbox.pushes.extend(pushes);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
         };
@@ -166,7 +180,7 @@ impl PhysicsSession {
     fn spawn(gravity: [f32; 3]) -> Self {
         let shared = Arc::new(Shared::default());
         let worker = Arc::clone(&shared);
-        let config = SimConfig::from_config(engine_state::settings::global_config());
+        let config = settings();
         let thread = editor_task_queue::spawn_service(
             ServiceDescription::new(
                 "Physics simulation",
@@ -197,6 +211,37 @@ impl PhysicsSession {
     }
 }
 
+/// The project's physics settings now.
+fn settings() -> (SimConfig, String) {
+    let config = engine_state::settings::global_config();
+    (
+        SimConfig::from_config(config),
+        crate::settings::collision_layers(config),
+    )
+}
+
+/// Read the layer table at `path` for the simulation and for queries.
+fn read_layers(sim: &mut Sim, handle: &Handle, path: &str) {
+    sim.layers = Layers::default();
+    if !path.is_empty() {
+        match Layers::load(path) {
+            Ok(layers) => sim.layers = layers,
+            Err(error) => sim.problems.table(path, &error),
+        }
+    }
+    handle.set_layers(sim.layers.clone());
+}
+
+/// A simulation as the project and the level set it up.
+fn new_sim(handle: &Handle, gravity: [f32; 3], config: &(SimConfig, String)) -> Sim {
+    let mut sim = Sim::with_gravity(gravity);
+    sim.configure(config.0);
+    // The last one's problems go with it.
+    sim.problems.clear();
+    read_layers(&mut sim, handle, &config.1);
+    sim
+}
+
 impl Drop for PhysicsSession {
     fn drop(&mut self) {
         lock(&self.shared.inbox).shutdown = true;
@@ -211,11 +256,11 @@ fn simulation_thread(
     shared: Arc<Shared>,
     ctx: &TaskContext,
     gravity: [f32; 3],
-    mut config: SimConfig,
+    mut config: (SimConfig, String),
 ) {
     profiling::set_thread_name("Pulsar-Physics");
-    let mut sim = Sim::with_gravity(gravity);
-    sim.configure(config);
+    let mut files = crate::project_files::changes();
+    let mut sim = new_sim(&shared.handle, gravity, &config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
@@ -223,9 +268,13 @@ fn simulation_thread(
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, changed, dt, handled) = {
+        let (parts, pushes, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
-            while inbox.parts.is_empty() && inbox.dt == 0.0 && !inbox.shutdown {
+            while inbox.parts.is_empty()
+                && inbox.pushes.is_empty()
+                && inbox.dt == 0.0
+                && !inbox.shutdown
+            {
                 inbox = shared
                     .wake
                     .wait(inbox)
@@ -239,6 +288,7 @@ fn simulation_thread(
             let handled = shared.submitted.load(Ordering::Acquire);
             (
                 std::mem::take(&mut inbox.parts),
+                std::mem::take(&mut inbox.pushes),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
@@ -246,27 +296,37 @@ fn simulation_thread(
         };
 
         ctx.set_idle(false);
+        let files_now = crate::project_files::changes();
+        let table_changed = changed.as_ref().is_some_and(|c| c.1 != config.1);
         if let Some(changed) = changed {
             config = changed;
-            sim.configure(config);
+            sim.configure(config.0);
         }
+        if files_now != files || table_changed {
+            files = files_now;
+            sim.problems.clear();
+            sim.surfaces.forget();
+            read_layers(&mut sim, &shared.handle, &config.1);
+            sim.refresh = true;
+        }
+        sim.pushes = pushes;
         let started = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
-            sim.run(parts, dt)
+            (sim.run(parts, dt), sim.snapshot())
         }));
         match result {
-            Ok(output) => {
+            Ok((output, snapshot)) => {
                 profiling::profile_scope!("Physics::Publish");
-                publish(&shared, output, handled);
+                publish(&shared, output, snapshot, handled);
+                sim.problems.publish();
                 *lock(&shared.counts) = sim.counts();
             }
             Err(_) => {
                 tracing::error!(
                     "the physics simulation panicked; it restarts from the scene on the next change"
                 );
-                sim = Sim::with_gravity(gravity);
-                sim.configure(config);
+                sim = new_sim(&shared.handle, gravity, &config);
             }
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
@@ -284,8 +344,11 @@ fn simulation_thread(
     }
 }
 
-fn publish(shared: &Shared, output: Output, seq: u64) {
+fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq: u64) {
     let mut outbox = lock(&shared.outbox);
+    if snapshot.is_some() {
+        outbox.snapshot = snapshot;
+    }
     outbox.batches.extend(
         output
             .batches
@@ -365,7 +428,14 @@ struct CarriedMembers(HashSet<Entity>);
 /// level's gravity and read of its objects, ends (its thread is joined). The
 /// next level's starts afresh, so it waits for its own mesh collider geometry
 /// again; components that persist join it.
-pub(crate) fn level_ended(_world: &mut World, scope: &mut SessionScope) {
+pub(crate) fn level_ended(world: &mut World, scope: &mut SessionScope) {
+    let shown = world
+        .query::<&PhysicsHere>()
+        .next()
+        .map(|(entity, _)| entity);
+    if let Some(entity) = shown {
+        world.remove::<PhysicsHere>(entity);
+    }
     let Some(mut session) = scope.remove_resource::<PhysicsSession>() else {
         return;
     };
@@ -378,11 +448,14 @@ pub(crate) fn level_ended(_world: &mut World, scope: &mut SessionScope) {
 
 /// A physics component ended play: forget it. The last one stops the
 /// simulation thread (joined here); the next `begin` starts a new one.
-pub(crate) fn end(cx: &mut ActorCx<'_>) {
+pub(crate) fn end(world: &mut World, cx: &mut ActorCx<'_>) {
     profiling::profile_scope!("Physics::End");
     let Some(instance) = cx.instance else {
         return;
     };
+    if world.is_alive(instance) {
+        world.remove::<PhysicsHere>(instance);
+    }
     let scope = cx.session();
     if let Some(carried) = scope.resource_mut::<CarriedMembers>() {
         carried.0.remove(&instance);
@@ -418,7 +491,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
         return;
     };
+    show(world, session);
     if holds_for_geometry(world, session, delta_seconds) {
+        // Nothing moves yet, and what pushes meanwhile must not add up.
+        session.shared.handle.take_pushes(0.0);
         return;
     }
     if !session
@@ -443,7 +519,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     };
     {
         profiling::profile_scope!("Physics::Apply");
-        let finished = std::mem::take(&mut *lock(&shared.outbox));
+        let mut finished = std::mem::take(&mut *lock(&shared.outbox));
+        if let Some(snapshot) = finished.snapshot.take() {
+            shared.handle.show(snapshot);
+        }
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
         }
@@ -453,12 +532,31 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         read_parts(world, streams, &moved, rescan_all)
     };
     if settings.take() {
-        let config = SimConfig::from_config(engine_state::settings::global_config());
-        lock(&shared.inbox).config = Some(config);
+        lock(&shared.inbox).config = Some(self::settings());
     }
     let seq = shared.submit(parts, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
+    }
+}
+
+/// Keep the simulation on one of its components, where others find it
+/// ([`physics_api::world::of`]). Nothing to do on most frames.
+fn show(world: &mut World, session: &PhysicsSession) {
+    let handle: Arc<dyn physics_api::world::Physics> = session.shared.handle.clone();
+    let shown = world
+        .query::<&PhysicsHere>()
+        .next()
+        .map(|(entity, here)| (entity, Arc::ptr_eq(&here.0, &handle)));
+    match shown {
+        Some((_, true)) => return,
+        // The last level's, on a component that outlived it.
+        Some((entity, false)) => drop(world.remove::<PhysicsHere>(entity)),
+        None => {}
+    }
+    let member = session.members.iter().copied().find(|&m| world.is_alive(m));
+    if let Some(member) = member {
+        world.insert(member, PhysicsHere(handle));
     }
 }
 
@@ -721,6 +819,9 @@ pub fn wait_idle(state: &ComponentRuntimeState) {
         }
     }
 }
+
+#[cfg(test)]
+mod gameplay_tests;
 
 #[cfg(test)]
 mod writeback_bench;
