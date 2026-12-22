@@ -98,7 +98,9 @@ level runs.
 Its **Effects** category says which effects may use it as a collision
 source (`helio_frame_api::collision`). `affects_fluids` (levels saved before
 it carry `fog_obstacle`, read as this): fluids and participating media flow
-around it and are pushed by it; a trigger or a disabled collider is no source.
+around it and are pushed by it. `affects_particles` (on by default): particles
+whose emitter collides bounce off it. A trigger or a disabled collider is no
+source.
 Primitive shapes only: a mesh or convex hull collider publishes no source. Its
 row carries the body's velocity at the shape's centre and its angular velocity
 while the body is awake; static colliders and sleeping bodies write nothing per

@@ -73,11 +73,9 @@ impl ColliderComponent {
         if !self.enabled || self.is_trigger {
             return 0;
         }
-        if self.affects_fluids {
-            effects::FLUIDS
-        } else {
-            0
-        }
+        let of = |affects: bool, bit: u32| if affects { bit } else { 0 };
+        of(self.affects_fluids, effects::FLUIDS)
+            | of(self.affects_particles, effects::POINT_SIMULATIONS)
     }
 
     /// The collider's source row with zero velocity, or an inert zeroed row
@@ -182,6 +180,7 @@ mod tests {
     fn fluid_collider() -> ColliderComponent {
         ColliderComponent {
             affects_fluids: true,
+            affects_particles: false,
             ..ColliderComponent::default()
         }
     }
@@ -189,8 +188,18 @@ mod tests {
     #[test]
     fn only_enabled_flagged_non_trigger_colliders_are_sources() {
         let mut collider = ColliderComponent::default();
-        assert_eq!(collider.collision_source(), CollisionSourceRow::default());
+        // Particles choose to collide themselves, so every collider is there
+        // for them; fluids are the collider's choice.
+        assert_eq!(
+            collider.collision_source().effects,
+            effects::POINT_SIMULATIONS
+        );
         collider.affects_fluids = true;
+        assert_eq!(
+            collider.collision_source().effects,
+            effects::FLUIDS | effects::POINT_SIMULATIONS
+        );
+        collider.affects_particles = false;
         assert_eq!(collider.collision_source().effects, effects::FLUIDS);
         collider.is_trigger = true;
         assert_eq!(collider.collision_source(), CollisionSourceRow::default());
@@ -278,7 +287,7 @@ mod tests {
         let saved = serde_json::json!({ "fog_obstacle": true, "shape": "Sphere", "radius": 2.0 });
         let collider: ColliderComponent = serde_json::from_value(saved).unwrap();
         assert!(collider.affects_fluids);
-        assert_eq!(collider.collision_source().effects, effects::FLUIDS);
+        assert_ne!(collider.collision_source().effects & effects::FLUIDS, 0);
         let unflagged: ColliderComponent =
             serde_json::from_value(serde_json::json!({ "fog_obstacle": false })).unwrap();
         assert!(!unflagged.affects_fluids);
