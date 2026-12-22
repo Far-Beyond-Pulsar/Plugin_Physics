@@ -27,6 +27,7 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
+use crate::ground::Ground;
 use crate::groups::Layers;
 use crate::math::vector;
 use crate::problems::Problems;
@@ -97,6 +98,10 @@ pub struct Sim {
     /// Impulses and forces for this run.
     pub pushes: Vec<Pushed>,
     publisher: Publisher,
+    /// The velocity of each character's body, which moves by position.
+    pub walking: HashMap<RigidBodyHandle, Vector>,
+    /// What other plugins say is solid, near the bodies.
+    pub ground: Ground,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
@@ -138,6 +143,8 @@ impl Default for Sim {
             problems: Problems::default(),
             pushes: Vec::new(),
             publisher: Publisher::default(),
+            walking: HashMap::new(),
+            ground: Ground::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
@@ -226,6 +233,7 @@ impl Sim {
             if let Some(body) = self.bodies.get(handle) {
                 self.colliders.touch_body(body);
             }
+            self.walking.remove(&handle);
             self.bodies.remove(
                 handle,
                 &mut self.islands,
@@ -283,6 +291,21 @@ impl Sim {
         }
     }
 
+    /// Remove a collider that has no body; what touches it wakes.
+    pub fn remove_collider(&mut self, handle: ColliderHandle) {
+        self.colliders
+            .remove(handle, &mut self.islands, &mut self.bodies, true);
+    }
+
+    /// Wake `bodies`.
+    pub fn wake(&mut self, bodies: impl Iterator<Item = RigidBodyHandle>) {
+        for handle in bodies {
+            if let Some(body) = self.bodies.get_mut(handle) {
+                body.wake_up(true);
+            }
+        }
+    }
+
     /// The colliders for scene queries, when something changed since the last
     /// call.
     pub fn snapshot(&mut self) -> Option<Arc<Snapshot>> {
@@ -323,9 +346,16 @@ impl Sim {
             pushes::apply(self, pushes, longest);
         }
 
+        let dt = dt.clamp(0.0, 0.25);
+        let mut ground = std::mem::take(&mut self.ground);
+        let ready = ground.ready(self, self.accumulator + dt);
+        self.ground = ground;
+        if !ready {
+            return out;
+        }
+        self.accumulator += dt;
         // Before and after the steps: one that comes to rest in them moved too.
         self.touch_awake();
-        self.accumulator += dt.clamp(0.0, 0.25);
         let mut steps = 0;
         let step_seconds = self.config.step_seconds();
         while self.accumulator >= step_seconds && steps < self.config.max_substeps {

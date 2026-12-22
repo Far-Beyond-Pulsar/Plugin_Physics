@@ -298,6 +298,8 @@ fn apply(sim: &mut Sim, part: Part) {
                 ))
                 .build();
             let body = sim.insert_body(row.owner, body);
+            sim.walking
+                .insert(body, vector([0.0, row.cfg.vertical_velocity, 0.0]));
             let capsule = row.cfg.capsule();
             let feet = capsule.height * 0.5;
             let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet))).build();
@@ -541,6 +543,9 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     Some(carry(sim, platform, start, feet, seconds))
                 })
                 .unwrap_or(Vector::ZERO);
+            let [x, y, z] = cfg.desired_velocity;
+            sim.walking
+                .insert(handle, vector([x, y + t.vertical, z]) + carried / seconds);
             let walk = vector([
                 cfg.desired_velocity[0] * seconds,
                 (cfg.desired_velocity[1] + t.vertical) * seconds,

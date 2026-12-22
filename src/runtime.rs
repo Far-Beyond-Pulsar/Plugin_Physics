@@ -65,6 +65,7 @@ use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, Trans
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
+use crate::ground::Sources;
 use crate::groups::Layers;
 use crate::handle::Handle;
 use crate::physics_events::{self, EventIds};
@@ -95,6 +96,8 @@ struct Inbox {
     /// The project's settings, when they changed: how it steps and the
     /// layer table's path.
     config: Option<(SimConfig, String)>,
+    /// What is solid in the scene, as of the last submission.
+    solids: Option<Sources>,
     dt: f32,
     shutdown: bool,
 }
@@ -126,12 +129,13 @@ struct Shared {
 
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
-    fn submit(&self, parts: Vec<(usize, Part)>, dt: f32) -> u64 {
+    fn submit(&self, parts: Vec<(usize, Part)>, solids: Sources, dt: f32) -> u64 {
         let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.pushes.extend(pushes);
+            inbox.solids = Some(solids);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
         };
@@ -271,7 +275,7 @@ fn simulation_thread(
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, changed, dt, handled) = {
+        let (parts, pushes, solids, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -292,6 +296,7 @@ fn simulation_thread(
             (
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.pushes),
+                inbox.solids.take(),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
@@ -317,6 +322,9 @@ fn simulation_thread(
         let told = !parts.is_empty();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
+            if let Some(solids) = solids {
+                sim.ground.show(solids);
+            }
             (sim.run(parts, dt), sim.snapshot())
         }));
         match result {
@@ -544,7 +552,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(parts, delta_seconds);
+    let seq = shared.submit(parts, pulsar_solids::sources(world), delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
