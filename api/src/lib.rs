@@ -1,8 +1,15 @@
-//! The physics plugin's skeletal physics schema (`.physasset`): a rig's
-//! bodies, shapes and joints for one skeletal mesh, and their
-//! skeleton-driven defaults. The physics plugin simulates it and edits it;
-//! the animation plugin's editor draws it and checks bone edits against it.
-//! Data only, so a plugin reads it without depending on the simulation.
+//! The physics plugin's contracts, so a plugin uses them without depending on
+//! the simulation.
+//!
+//! [`world`]: asking the simulated scene what is there (rays, sweeps,
+//! overlaps) and pushing its bodies.
+//!
+//! The rest is the skeletal physics schema (`.physasset`): a rig's bodies,
+//! shapes and joints for one skeletal mesh, and their skeleton-driven
+//! defaults. The physics plugin simulates it and edits it; the animation
+//! plugin's editor draws it and checks bone edits against it.
+
+pub mod world;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

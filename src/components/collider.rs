@@ -14,6 +14,7 @@ use pulsar_scenedb::{component_id, Entity, World};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
@@ -21,6 +22,7 @@ use crate::components::collider_geometry::{self, Geometry};
 use crate::declare_events;
 use crate::math::{array, pose, quat_from_euler_degrees, simulated, vector};
 use crate::sim::{ColliderInfo, Sim};
+use crate::surfaces::Surface;
 
 pulsar_world_registry::asset_path_type! {
     /// The mesh a convex hull or triangle mesh collider is made from.
@@ -141,10 +143,12 @@ pub struct ColliderComponent {
     /// points. Primitive shapes only, as above.
     #[property(category = "Effects")]
     pub affects_particles: bool,
-    /// Project-relative path of a `.physmat` asset. Empty: engine defaults.
+    /// The `.physmat` it is made of: its friction, bounce and density, and
+    /// the surface a ray reports. Empty: engine defaults.
     #[property(category = "Filtering")]
     pub physics_material: PhysicsMaterialPath,
-    /// Name of a layer in the project's `.physlayers` asset.
+    /// A layer of the project's collision layers (Project Settings, Physics),
+    /// which decides what it collides with.
     #[property(category = "Filtering")]
     pub layer: String,
 }
@@ -224,6 +228,7 @@ declare_events! {
 
 impl ColliderComponent {
     /// Hash of everything that decides the Rapier shape; a change rebuilds it.
+    /// Its layer and material are set on the collider it has.
     fn signature(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match self.shape() {
@@ -383,6 +388,9 @@ struct Tracked {
     local: Pose,
     /// The owner's pose when the collider is not attached to a body.
     owner_pose: Pose,
+    /// The layer and the material it names.
+    layer: String,
+    material: String,
     /// Whether an effect may use it: its velocity is published while its
     /// body moves (`super::collision_source`).
     publishes: bool,
@@ -481,6 +489,25 @@ fn place(sim: &mut Sim, t: &Tracked) {
     }
 }
 
+/// Put the collider on its layer and make it of its material.
+fn dress(sim: &mut Sim, t: &Tracked) {
+    let surface = sim.surfaces.get(&t.material).unwrap_or_else(|error| {
+        sim.problems.material(&t.material, &error);
+        Surface::default()
+    });
+    if !sim.layers.knows(&t.layer) {
+        sim.problems.layer(&t.layer, sim.layers.on());
+    }
+    let groups = sim.layers.groups(&t.layer);
+    if let Some(collider) = sim.colliders.get_mut(t.handle) {
+        collider.set_collision_groups(groups);
+        surface.apply(collider);
+    }
+    if let Some(info) = sim.collider_info.get_mut(&t.handle) {
+        info.surface = surface.kind;
+    }
+}
+
 fn apply(sim: &mut Sim, part: Part) {
     let Ok(rows) = part.downcast::<Rows<Input>>() else {
         return;
@@ -519,6 +546,11 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
                 t.owner_pose = owner_pose;
                 place(sim, t);
             }
+            if t.layer != cfg.layer || t.material != cfg.physics_material.0 {
+                t.layer.clone_from(&cfg.layer);
+                t.material.clone_from(&cfg.physics_material.0);
+                dress(sim, t);
+            }
             return;
         }
         forget(state, sim, row.instance);
@@ -542,25 +574,33 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
             instance: row.instance,
             owner: row.owner,
             sensor: cfg.is_trigger,
+            surface: SurfaceType::Default,
         },
     );
-    state.colliders.insert(
-        row.instance,
-        Tracked {
-            handle,
-            owner: row.owner,
-            signature,
-            parent,
-            local,
-            owner_pose,
-            publishes: cfg.effect_mask() != 0,
-        },
-    );
+    let tracked = Tracked {
+        handle,
+        owner: row.owner,
+        signature,
+        parent,
+        local,
+        owner_pose,
+        layer: cfg.layer.clone(),
+        material: cfg.physics_material.0.clone(),
+        publishes: cfg.effect_mask() != 0,
+    };
+    dress(sim, &tracked);
+    state.colliders.insert(row.instance, tracked);
 }
 
 /// Colliders follow their object's body: when it appears or goes away,
-/// attach to it or stand free where it left them.
+/// attach to it or stand free where it left them. When the project's layers
+/// or materials were read again, they all take them again.
 fn settle(sim: &mut Sim) {
+    if sim.refresh {
+        sim.with_state::<State, _>(|state, sim| {
+            state.colliders.values().for_each(|t| dress(sim, t));
+        });
+    }
     if sim.dirty.is_empty() {
         return;
     }
@@ -744,6 +784,7 @@ mod tests {
                 instance,
                 owner,
                 sensor: false,
+                surface: SurfaceType::Default,
             },
         );
         sim.with_state::<State, _>(|state, _| {
@@ -756,6 +797,8 @@ mod tests {
                     parent: Some(body),
                     local,
                     owner_pose: pose([0.0; 3], [0.0; 3]),
+                    layer: String::new(),
+                    material: String::new(),
                     publishes,
                 },
             );
@@ -798,6 +841,36 @@ mod tests {
         );
         let out = sim.run(Vec::new(), 1.0 / 30.0);
         assert!(moved(&out).is_none(), "nothing more while it sleeps");
+    }
+
+    /// Names that mean nothing are reported, once, and the collider is as if
+    /// they were not there.
+    #[test]
+    fn a_missing_layer_and_material_are_problems() {
+        let mut sim = Sim::default();
+        let mut world = World::new();
+        let (ball, _) = moving_ball(&mut sim, &mut world, [0.0; 3], [0.0; 3], false);
+        let named = |sim: &mut Sim, layer: &str, material: &str| {
+            sim.with_state::<State, _>(|state, sim| {
+                let t = state.colliders.get_mut(&ball).unwrap();
+                (t.layer, t.material) = (layer.into(), material.into());
+                dress(sim, t);
+                let collider = sim.colliders.get(t.handle).unwrap();
+                (collider.collision_groups(), collider.friction())
+            })
+        };
+        let plain = named(&mut sim, "", "");
+        assert!(sim.problems.keys().is_empty());
+        // No table: nothing is filtered, and naming a layer has no effect.
+        assert_eq!(named(&mut sim, "Player", "no.physmat"), plain);
+        assert_eq!(sim.problems.keys(), ["layer/Player", "material/no.physmat"]);
+
+        sim.problems.clear();
+        sim.layers = (&crate::groups::tests::table()).into();
+        let default = named(&mut sim, "Default", "");
+        assert_eq!(named(&mut sim, "Plyaer", ""), default);
+        assert_ne!(named(&mut sim, "Player", ""), default);
+        assert_eq!(sim.problems.keys(), ["layer/Plyaer"]);
     }
 
     #[test]

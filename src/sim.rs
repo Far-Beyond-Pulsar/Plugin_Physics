@@ -18,24 +18,34 @@
 use std::any::{Any, TypeId};
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 
 use pulsar_scenedb::Entity;
 use rapier3d::pipeline::ChannelEventCollector;
 use rapier3d::prelude::*;
 
+use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
+use crate::colliders::Colliders;
+use crate::groups::Layers;
 use crate::math::vector;
+use crate::problems::Problems;
+use crate::pushes::{self, Pushed};
+use crate::queries::{Publisher, Snapshot};
 use crate::settings::SimConfig;
+use crate::surfaces::Surfaces;
 
 /// The gravity of a level that sets none (World Settings' default).
 pub const GRAVITY: [f32; 3] = [0.0, -9.81, 0.0];
 
-/// What a collider handle means to event translation.
+/// What a collider handle means to event translation and scene queries.
 #[derive(Clone, Copy)]
 pub struct ColliderInfo {
     pub instance: Entity,
     pub owner: Entity,
     pub sensor: bool,
+    /// The surface its material names.
+    pub surface: SurfaceType,
 }
 
 /// The project's sleeping policy on `body`: how long it rests before it
@@ -66,12 +76,27 @@ pub struct Sim {
     /// How it steps (`configure`).
     config: SimConfig,
     pub bodies: RigidBodySet,
-    pub colliders: ColliderSet,
+    pub colliders: Colliders,
     /// The simulated body of each object (rigid body or character).
     pub owner_body: HashMap<Entity, RigidBodyHandle>,
     pub collider_info: HashMap<ColliderHandle, ColliderInfo>,
     /// A fixed body joints attach to when they connect to "the world".
     pub anchor: RigidBodyHandle,
+    /// The mass each rigid body component asks for, colliders included; 0:
+    /// what its colliders weigh.
+    total_mass: HashMap<RigidBodyHandle, f32>,
+    /// The project's collision layers.
+    pub layers: Layers,
+    /// The project's physics materials.
+    pub surfaces: Surfaces,
+    /// The layers or materials were read again: whatever uses them takes
+    /// them again in `settle`. Cleared after it.
+    pub refresh: bool,
+    /// What is wrong with the use of either.
+    pub problems: Problems,
+    /// Impulses and forces for this run.
+    pub pushes: Vec<Pushed>,
+    publisher: Publisher,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
@@ -102,10 +127,17 @@ impl Default for Sim {
             params,
             config: SimConfig::default(),
             bodies,
-            colliders: ColliderSet::new(),
+            colliders: Colliders::default(),
             owner_body: HashMap::new(),
             collider_info: HashMap::new(),
             anchor,
+            total_mass: HashMap::new(),
+            layers: Layers::default(),
+            surfaces: Surfaces::default(),
+            refresh: false,
+            problems: Problems::default(),
+            pushes: Vec::new(),
+            publisher: Publisher::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
@@ -184,16 +216,76 @@ impl Sim {
     /// detached; their behavior re-attaches or removes them in `settle`.
     pub fn remove_body(&mut self, owner: Entity) {
         if let Some(handle) = self.owner_body.remove(&owner) {
+            self.total_mass.remove(&handle);
+            if let Some(body) = self.bodies.get(handle) {
+                self.colliders.touch_body(body);
+            }
             self.bodies.remove(
                 handle,
                 &mut self.islands,
-                &mut self.colliders,
+                self.colliders.raw(),
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 false,
             );
             self.mark_dirty(owner);
         }
+    }
+
+    /// `body` weighs `mass` in all, or what its colliders weigh when 0.
+    pub fn set_total_mass(&mut self, body: RigidBodyHandle, mass: f32) {
+        let mass = if mass.is_finite() { mass.max(0.0) } else { 0.0 };
+        if self.total_mass.insert(body, mass) != Some(mass) {
+            self.colliders.reshape(body);
+        }
+    }
+
+    /// Give the bodies whose colliders or wanted mass changed their mass, at
+    /// once: Rapier would do it in the next step, too late for an impulse on
+    /// a body that was just made.
+    fn settle_masses(&mut self) {
+        for handle in self.colliders.take_reshaped() {
+            let Some(body) = self.bodies.get_mut(handle).filter(|b| b.is_dynamic()) else {
+                continue;
+            };
+            if let Some(&wanted) = self.total_mass.get(&handle) {
+                // Rapier adds this to what the colliders weigh.
+                let colliders: f32 = body
+                    .colliders()
+                    .iter()
+                    .filter_map(|&collider| self.colliders.get(collider))
+                    .filter(|collider| collider.is_enabled())
+                    .map(|collider| collider.mass())
+                    .sum();
+                let more = if wanted > 0.0 {
+                    wanted - colliders
+                } else {
+                    0.0
+                };
+                body.set_additional_mass(more, false);
+            }
+            body.recompute_mass_properties_from_colliders(&self.colliders);
+        }
+    }
+
+    /// The colliders of the bodies that are awake move in a step.
+    fn touch_awake(&mut self) {
+        for handle in self.islands.active_bodies() {
+            if let Some(body) = self.bodies.get(handle) {
+                self.colliders.touch_body(body);
+            }
+        }
+    }
+
+    /// The colliders for scene queries, when something changed since the last
+    /// call.
+    pub fn snapshot(&mut self) -> Option<Arc<Snapshot>> {
+        profiling::profile_scope!("Physics::Snapshot");
+        let touched = self.colliders.take_touched();
+        let mut publisher = std::mem::take(&mut self.publisher);
+        let snapshot = publisher.publish(self, &touched);
+        self.publisher = publisher;
+        snapshot
     }
 
     /// Drain the collision events the last steps produced.
@@ -218,8 +310,15 @@ impl Sim {
                 }
             }
             self.dirty.clear();
+            self.refresh = false;
+            self.settle_masses();
+            let longest = self.config.step_seconds() * self.config.max_substeps as f32;
+            let pushes = std::mem::take(&mut self.pushes);
+            pushes::apply(self, pushes, longest);
         }
 
+        // Before and after the steps: one that comes to rest in them moved too.
+        self.touch_awake();
         self.accumulator += dt.clamp(0.0, 0.25);
         let mut steps = 0;
         let step_seconds = self.config.step_seconds();
@@ -239,7 +338,7 @@ impl Sim {
                 &mut self.broad_phase,
                 &mut self.narrow_phase,
                 &mut self.bodies,
-                &mut self.colliders,
+                self.colliders.raw(),
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
@@ -251,6 +350,7 @@ impl Sim {
             self.accumulator = 0.0;
         }
         if steps > 0 {
+            self.touch_awake();
             profiling::profile_scope!("Physics::Collect");
             let seconds = steps as f32 * step_seconds;
             for behavior in behaviors {

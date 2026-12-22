@@ -16,7 +16,9 @@ use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::TransformValue;
 use rapier3d::prelude::*;
 
+use crate::assets::material::SurfaceType;
 use crate::behavior::{read_rows_with, Output, Part, PhysicsBehavior, Touched, WriteCtx};
+use crate::groups::DEFAULT_LAYER;
 use crate::math::{pose, simulated, vector};
 use crate::sim::Sim;
 
@@ -225,6 +227,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     for handle in rig.bodies.values() {
                         if let Some(body) = sim.bodies.get_mut(*handle) {
                             body.set_position(delta * *body.position(), true);
+                            sim.colliders.touch_body(body);
                         }
                     }
                     rig.root_pose = root;
@@ -260,6 +263,21 @@ fn apply(sim: &mut Sim, part: Part) {
     });
 }
 
+/// The bodies of a rig are on the default layer.
+fn settle(sim: &mut Sim) {
+    if !sim.refresh {
+        return;
+    }
+    let groups = sim.layers.groups(DEFAULT_LAYER);
+    sim.with_state::<State, _>(|state, sim| {
+        for &collider in state.rigs.values().flat_map(|rig| &rig.colliders) {
+            if let Some(collider) = sim.colliders.get_mut(collider) {
+                collider.set_collision_groups(groups);
+            }
+        }
+    });
+}
+
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity, release_pose: bool) {
     let Some(mut rig) = state.rigs.remove(&instance) else {
         return;
@@ -276,7 +294,7 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity, release_pose: bool
         sim.bodies.remove(
             *handle,
             &mut sim.islands,
-            &mut sim.colliders,
+            sim.colliders.raw(),
             &mut sim.impulse_joints,
             &mut sim.multibody_joints,
             true,
@@ -355,6 +373,7 @@ fn create_rig(
         let collider = ColliderBuilder::new(shape)
             .position(pose(center, [0.0; 3]))
             .active_events(ActiveEvents::COLLISION_EVENTS)
+            .collision_groups(sim.layers.groups(DEFAULT_LAYER))
             .build();
         let collider = sim
             .colliders
@@ -366,6 +385,7 @@ fn create_rig(
                 instance: rig.owner,
                 owner: rig.owner,
                 sensor: false,
+                surface: SurfaceType::Default,
             },
         );
     }
@@ -578,7 +598,7 @@ inventory::submit! {
         component: animator_component,
         read,
         apply,
-        settle: None,
+        settle: Some(settle),
         before_step: None,
         after_steps: Some(after_steps),
         write_back: Some(write_back),

@@ -1,0 +1,829 @@
+//! Layers, materials, queries and pushes as a level sees them: components in
+//! a SceneDB world, the simulation on its thread, answers from
+//! `physics_api::world` and from the script functions.
+
+use super::*;
+use crate::assets::material::{PhysicsMaterial, SurfaceType};
+use crate::assets::Asset;
+use crate::components::{
+    BodyType, CharacterControllerComponent, ColliderComponent, ColliderShape, ForceFieldComponent,
+    ForceFieldKind, RigidBodyComponent,
+};
+use crate::groups::tests::table;
+use glam::{DVec3, Vec3};
+use physics_api::world::{
+    self, Blast, Filter, LayerMask, Physics, Placed, Push, PushKind, Ray, Shape,
+};
+use pulsar_scenedb::Component;
+use pulsar_script_vm::{Host, NativeRegistry, Obj, ScriptValue, Value};
+use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
+use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
+use std::path::PathBuf;
+use std::sync::OnceLock;
+
+const FRAME: f32 = 1.0 / 60.0;
+
+/// A level in play.
+struct Level {
+    world: World,
+    state: ComponentRuntimeState,
+    hub: EventHub,
+}
+
+impl Level {
+    fn new() -> Self {
+        Self {
+            world: World::new(),
+            state: ComponentRuntimeState::default(),
+            hub: EventHub::new(),
+        }
+    }
+
+    /// One whose project has the layers of [`table`].
+    fn layered() -> Self {
+        layers_on();
+        Self::new()
+    }
+
+    fn object(&mut self, position: [f64; 3]) -> Entity {
+        let object = self.world.spawn();
+        let value = TransformValue {
+            position,
+            ..TransformValue::default()
+        };
+        self.world.insert(object, Transform::new(value));
+        object
+    }
+
+    fn attach<T: Component>(&mut self, object: Entity, value: T) -> Entity {
+        let instance =
+            attachments::spawn_instance(&mut self.world, object, NewInstance::new("test")).unwrap();
+        self.world.insert(instance, value);
+        instance
+    }
+
+    /// An object with a collider, on `layer`, that never moves.
+    fn fixed(&mut self, position: [f64; 3], half: [f32; 3], layer: &str) -> Entity {
+        let object = self.object(position);
+        self.attach(object, cuboid(half, layer));
+        object
+    }
+
+    /// A wide floor whose top is at height 0, on the layer `World`.
+    fn floor(&mut self) -> Entity {
+        self.fixed([0.0, -0.5, 0.0], [50.0, 0.5, 50.0], "World")
+    }
+
+    /// A one-metre crate that moves; its object and its body component.
+    fn crate_(&mut self, position: [f64; 3], layer: &str) -> (Entity, Entity) {
+        let object = self.object(position);
+        self.attach(object, cuboid([0.5; 3], layer));
+        let body = self.attach(object, RigidBodyComponent::default());
+        (object, body)
+    }
+
+    /// One that nothing pulls down.
+    fn floating(&mut self, position: [f64; 3], mass: f32) -> (Entity, Entity) {
+        let (object, body) = self.crate_(position, "Default");
+        let mut component = self.world.get_mut::<RigidBodyComponent>(body).unwrap();
+        component.gravity_scale = 0.0;
+        component.linear_damping = 0.0;
+        component.angular_damping = 0.0;
+        component.mass = mass;
+        drop(component);
+        (object, body)
+    }
+
+    fn frame(&mut self, seconds: f32) {
+        tick_live_components(&mut self.world, &self.hub, seconds, 1, &mut self.state);
+        wait_idle(&self.state);
+        self.hub.flush(pulsar_events::FlushPoint::AfterSystems);
+    }
+
+    fn run(&mut self, seconds: f32) {
+        for _ in 0..(seconds / FRAME).round() as usize {
+            self.frame(FRAME);
+        }
+    }
+
+    fn at(&self, object: Entity) -> DVec3 {
+        let transform = self.world.get::<Transform>(object).unwrap();
+        DVec3::from(transform.load().position)
+    }
+
+    fn velocity(&self, body: Entity) -> Vec3 {
+        let body = self.world.get::<RigidBodyComponent>(body).unwrap();
+        Vec3::from(body.linear_velocity)
+    }
+
+    fn physics(&self) -> &dyn Physics {
+        world::of(&self.world).expect("something is simulated")
+    }
+
+    fn ray(&self, from: [f64; 3], to: [f64; 3], filter: &Filter) -> Option<world::Hit> {
+        self.physics().raycast(&between(from, to), filter)
+    }
+}
+
+fn between(from: [f64; 3], to: [f64; 3]) -> Ray {
+    let from = DVec3::from(from);
+    let line = (DVec3::from(to) - from).as_vec3();
+    Ray::new(from, line, line.length())
+}
+
+fn cuboid(half: [f32; 3], layer: &str) -> ColliderComponent {
+    let mut collider = ColliderComponent::default();
+    collider.half_extents = half;
+    collider.layer = layer.to_owned();
+    collider
+}
+
+/// A folder for this process's test files.
+fn files() -> &'static PathBuf {
+    static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+    FOLDER.get_or_init(|| {
+        let folder =
+            std::env::temp_dir().join(format!("pulsar-physics-tests-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    })
+}
+
+fn write(name: &str, asset: &impl Asset) -> String {
+    let path = files().join(name);
+    std::fs::write(&path, asset.to_text()).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+/// Give the project [`table`]. Every test of this process then has it; one
+/// that names no layer is on `Default`, which collides with itself.
+fn layers_on() {
+    static ON: OnceLock<()> = OnceLock::new();
+    ON.get_or_init(|| {
+        let path = write("test.physlayers", &table());
+        let config = engine_state::settings::global_config();
+        crate::settings::register(config);
+        crate::settings::choose_collision_layers(config, &path);
+    });
+}
+
+fn material(name: &str, change: impl FnOnce(&mut PhysicsMaterial)) -> String {
+    let mut material = PhysicsMaterial::default();
+    change(&mut material);
+    write(name, &material)
+}
+
+fn close(a: f32, b: f32, by: f32) -> bool {
+    (a - b).abs() <= by
+}
+
+// ── Layers ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn layers_that_do_not_collide_pass_through_each_other() {
+    let mut level = Level::layered();
+    level.fixed([0.0, -0.5, 0.0], [50.0, 0.5, 50.0], "Enemy");
+    let (enemy, _) = level.crate_([0.0, 1.0, 0.0], "World");
+    let (player, _) = level.crate_([5.0, 1.0, 0.0], "Player");
+    level.run(1.0);
+    assert!(
+        (level.at(enemy).y - 0.5).abs() < 0.05,
+        "rests: {}",
+        level.at(enemy)
+    );
+    assert!(
+        level.at(player).y < -1.0,
+        "falls through: {}",
+        level.at(player)
+    );
+}
+
+#[test]
+fn a_layer_changed_in_play_takes_effect() {
+    let mut level = Level::layered();
+    level.floor();
+    let object = level.object([0.0, 0.5, 0.0]);
+    let collider = level.attach(object, cuboid([0.5; 3], "Player"));
+    level.attach(object, RigidBodyComponent::default());
+    level.fixed([80.0, -0.5, 0.0], [1.0, 0.5, 1.0], "Enemy");
+    // Long enough to fall asleep.
+    level.run(4.0);
+    assert!((level.at(object).y - 0.5).abs() < 0.05);
+
+    // The project's layers have no pair of Player and Enemy.
+    let mut moved = level.world.get_mut::<Transform>(object).unwrap();
+    moved.get_mut().position = [80.0, 0.5, 0.0];
+    drop(moved);
+    level.run(0.5);
+    assert!(level.at(object).y < -0.1, "{}", level.at(object));
+
+    // And back: on a layer that meets the ledge it stays.
+    let mut component = level.world.get_mut::<ColliderComponent>(collider).unwrap();
+    component.layer = "World".into();
+    drop(component);
+    let mut moved = level.world.get_mut::<Transform>(object).unwrap();
+    moved.get_mut().position = [80.0, 0.6, 0.0];
+    drop(moved);
+    level.run(1.0);
+    assert!(level.at(object).y > 0.4, "{}", level.at(object));
+}
+
+#[test]
+fn a_sleeping_body_falls_when_its_floor_leaves_its_layer() {
+    let mut level = Level::layered();
+    let floor = level.floor();
+    let (player, _) = level.crate_([0.0, 0.5, 0.0], "Player");
+    level.run(4.0);
+    assert!((level.at(player).y - 0.5).abs() < 0.05);
+    let collider = attachments::instances(&level.world, floor)[0];
+    let mut component = level.world.get_mut::<ColliderComponent>(collider).unwrap();
+    component.layer = "Enemy".into();
+    drop(component);
+    level.run(1.0);
+    assert!(level.at(player).y < -1.0, "{}", level.at(player));
+}
+
+#[test]
+fn a_character_walks_through_what_its_layer_ignores_and_stands_on_the_rest() {
+    let mut level = Level::layered();
+    level.floor();
+    level.fixed([2.0, 1.0, 0.0], [0.2, 2.0, 5.0], "Enemy");
+    let wall = 6.0;
+    level.fixed([wall, 1.0, 0.0], [0.2, 2.0, 5.0], "World");
+    let hero = level.object([0.0, 1.0, 0.0]);
+    let mut walker = CharacterControllerComponent::default();
+    walker.layer = "Player".into();
+    walker.desired_velocity = [4.0, 0.0, 0.0];
+    level.attach(hero, walker);
+    level.run(3.0);
+    let at = level.at(hero);
+    assert!(
+        at.x > 4.0 && at.x < wall,
+        "through one wall, not the other: {at}"
+    );
+    assert!(at.y > 0.5, "stands on the floor: {at}");
+}
+
+#[test]
+fn a_removed_character_leaves_nothing_behind() {
+    let mut level = Level::new();
+    level.floor();
+    let hero = level.object([0.0, 3.0, 0.0]);
+    let mut walker = CharacterControllerComponent::default();
+    walker.gravity_scale = 0.0;
+    let controller = level.attach(hero, walker);
+    level.run(0.2);
+    let across = |level: &Level| level.ray([-5.0, 3.0, 0.0], [5.0, 3.0, 0.0], &Filter::default());
+    assert_eq!(across(&level).unwrap().object, Some(hero));
+    level
+        .world
+        .remove::<CharacterControllerComponent>(controller);
+    level.run(0.2);
+    assert_eq!(across(&level), None);
+    assert_eq!(simulated_counts(&level.state), (0, 1));
+}
+
+#[test]
+fn a_force_field_moves_only_its_layers() {
+    let mut level = Level::layered();
+    let mut field = ForceFieldComponent::default();
+    field.kind = ForceFieldKind::Directional;
+    field.affected_layer = "Enemy".into();
+    field.radius = 50.0;
+    let center = level.object([0.0; 3]);
+    level.attach(center, field);
+    let mut speeds = Vec::new();
+    let bodies = [("Enemy", 0.0), ("Player", 5.0)].map(|(layer, x)| {
+        let (_, body) = level.crate_([x, 0.0, 0.0], layer);
+        let mut component = level.world.get_mut::<RigidBodyComponent>(body).unwrap();
+        component.gravity_scale = 0.0;
+        body
+    });
+    level.run(0.5);
+    for body in bodies {
+        speeds.push(level.velocity(body).length());
+    }
+    assert!(speeds[0] > 0.0 && speeds[1] == 0.0, "{speeds:?}");
+}
+
+// ── Materials ───────────────────────────────────────────────────────────────
+
+fn made_of(
+    level: &mut Level,
+    position: [f64; 3],
+    shape: ColliderShape,
+    material: &str,
+) -> (Entity, Entity) {
+    let object = level.object(position);
+    let mut collider = ColliderComponent::default();
+    collider.shape = shape;
+    collider.radius = 0.5;
+    collider.physics_material = material.to_owned().into();
+    level.attach(object, collider);
+    let body = level.attach(object, RigidBodyComponent::default());
+    (object, body)
+}
+
+#[test]
+fn a_materials_friction_and_bounce_are_felt() {
+    use crate::assets::material::CombineRule;
+    let ice = material("ice.physmat", |m| {
+        m.friction = 0.0;
+        m.friction_combine = CombineRule::Min;
+    });
+    let rubber = material("rubber.physmat", |m| {
+        m.restitution = 0.9;
+        m.restitution_combine = CombineRule::Max;
+    });
+    let mut level = Level::new();
+    level.fixed([0.0, -0.5, 0.0], [500.0, 0.5, 50.0], "");
+
+    let slide = |level: &mut Level, z: f64, material: &str| {
+        let (object, body) = made_of(level, [0.0, 0.5, z], ColliderShape::Box, material);
+        let mut body = level.world.get_mut::<RigidBodyComponent>(body).unwrap();
+        body.linear_velocity = [5.0, 0.0, 0.0];
+        body.linear_damping = 0.0;
+        drop(body);
+        object
+    };
+    let plain = slide(&mut level, 0.0, "");
+    let icy = slide(&mut level, 5.0, &ice);
+    let (ball, _) = made_of(&mut level, [0.0, 3.5, 10.0], ColliderShape::Sphere, &rubber);
+    let (dull, _) = made_of(&mut level, [0.0, 3.5, 15.0], ColliderShape::Sphere, "");
+    let (mut highest, mut dull_highest, mut landed) = (0.0_f64, 0.0_f64, false);
+    for _ in 0..120 {
+        level.frame(FRAME);
+        landed |= level.at(ball).y < 0.7;
+        if landed {
+            highest = highest.max(level.at(ball).y);
+            dull_highest = dull_highest.max(level.at(dull).y);
+        }
+    }
+    assert!(level.at(plain).x < 4.0, "stops: {}", level.at(plain));
+    assert!(level.at(icy).x > 9.0, "slides on: {}", level.at(icy));
+    // 0.9 of the speed is 0.81 of the 3 m it fell, above 0.5.
+    assert!((2.4..3.2).contains(&highest), "bounces to {highest}");
+    assert!(dull_highest < 1.0, "does not bounce: {dull_highest}");
+}
+
+#[test]
+fn a_materials_density_makes_the_mass_unless_the_body_sets_it() {
+    // A one-metre cube of 7800 kg/m³, pushed by the same impulse.
+    let steel = material("steel.physmat", |m| m.density = 7800.0);
+    let speed = |material: &str, mass: f32| {
+        let mut level = Level::new();
+        let (object, body) = made_of(&mut level, [0.0; 3], ColliderShape::Box, material);
+        let mut component = level.world.get_mut::<RigidBodyComponent>(body).unwrap();
+        component.gravity_scale = 0.0;
+        component.linear_damping = 0.0;
+        component.mass = mass;
+        drop(component);
+        level.run(0.1);
+        let push = PushKind::Impulse(Vec3::X * 7800.0);
+        level.physics().push(Push::on(object, push));
+        level.run(0.1);
+        level.velocity(body).x
+    };
+    assert!(
+        close(speed(&steel, 0.0), 1.0, 0.01),
+        "{}",
+        speed(&steel, 0.0)
+    );
+    // The body's own mass is all of it, whatever its colliders are made of.
+    assert!(
+        close(speed(&steel, 100.0), 78.0, 0.1),
+        "{}",
+        speed(&steel, 100.0)
+    );
+    assert!(close(speed("", 100.0), 78.0, 0.1), "{}", speed("", 100.0));
+}
+
+#[test]
+fn an_edited_material_changes_a_running_level() {
+    let path = material("edited.physmat", |m| m.surface = SurfaceType::Metal);
+    let mut level = Level::new();
+    let object = level.object([0.0; 3]);
+    let mut collider = cuboid([1.0; 3], "");
+    collider.physics_material = path.clone().into();
+    level.attach(object, collider);
+    level.run(0.1);
+    let surface = |level: &Level| {
+        let hit = level.ray([0.0, 5.0, 0.0], [0.0; 3], &Filter::default());
+        hit.unwrap().surface
+    };
+    assert_eq!(surface(&level), SurfaceType::Metal.id());
+
+    material("edited.physmat", |m| m.surface = SurfaceType::Wood);
+    crate::project_files::asset_changed(&mut level.world, path.as_ref());
+    level.run(0.1);
+    assert_eq!(surface(&level), SurfaceType::Wood.id());
+}
+
+// ── Queries ─────────────────────────────────────────────────────────────────
+
+#[test]
+fn a_ray_finds_the_first_solid_collider() {
+    let mut level = Level::layered();
+    let near = level.fixed([0.0, 0.0, 0.0], [0.5; 3], "Enemy");
+    let far = level.fixed([4.0, 0.0, 0.0], [0.5; 3], "World");
+    let mut trigger = cuboid([0.5; 3], "World");
+    trigger.is_trigger = true;
+    let zone = level.object([-3.0, 0.0, 0.0]);
+    level.attach(zone, trigger);
+    level.run(0.1);
+
+    let (from, to) = ([-10.0, 0.0, 0.0], [10.0, 0.0, 0.0]);
+    let hit = level.ray(from, to, &Filter::default()).unwrap();
+    assert_eq!(hit.object, Some(near));
+    assert_eq!(
+        hit.component,
+        attachments::instances(&level.world, near).first().copied()
+    );
+    assert!(close(hit.distance, 9.5, 1e-4), "{hit:?}");
+    assert!((hit.point - DVec3::new(-0.5, 0.0, 0.0)).length() < 1e-4);
+    assert!((hit.normal - Vec3::NEG_X).length() < 1e-4);
+
+    let found = |filter: &Filter| level.ray(from, to, filter).and_then(|hit| hit.object);
+    let physics = level.physics();
+    assert_eq!(found(&Filter::on(physics.layers("World"))), Some(far));
+    assert_eq!(found(&Filter::on(physics.layers("Player"))), None);
+    assert_eq!(found(&Filter::on(physics.layers("Plyaer"))), None);
+    assert_eq!(
+        found(&Filter {
+            ignore: &[near],
+            ..Filter::default()
+        }),
+        Some(far)
+    );
+    assert_eq!(
+        found(&Filter {
+            triggers: true,
+            ..Filter::default()
+        }),
+        Some(zone)
+    );
+    assert_eq!(
+        found(&Filter {
+            only_dynamic: true,
+            ..Filter::default()
+        }),
+        None
+    );
+
+    let all = physics.raycast_all(&between(from, to), &Filter::default());
+    let objects: Vec<_> = all.iter().filter_map(|hit| hit.object).collect();
+    assert_eq!(objects, [near, far]);
+
+    // Too short, going nowhere, and not a number.
+    assert!(level
+        .ray(from, [-1.0, 0.0, 0.0], &Filter::default())
+        .is_none());
+    assert!(level.ray(from, from, &Filter::default()).is_none());
+    assert!(level.ray([f64::NAN; 3], to, &Filter::default()).is_none());
+}
+
+#[test]
+fn a_query_that_starts_inside_answers_at_once_and_against_its_direction() {
+    let mut level = Level::new();
+    level.fixed([0.0; 3], [1.0; 3], "");
+    level.run(0.1);
+    let hit = level
+        .ray([0.0; 3], [5.0, 0.0, 0.0], &Filter::default())
+        .unwrap();
+    assert_eq!((hit.distance, hit.normal), (0.0, Vec3::NEG_X));
+    let ball = Placed::at(Shape::Sphere { radius: 0.2 }, DVec3::ZERO);
+    let hit = level
+        .physics()
+        .sweep(&ball, Vec3::X, 5.0, &Filter::default())
+        .unwrap();
+    assert_eq!((hit.distance, hit.normal), (0.0, Vec3::NEG_X));
+}
+
+#[test]
+fn a_sweep_stops_where_the_shape_touches() {
+    let mut level = Level::new();
+    let wall = level.fixed([5.0, 0.0, 0.0], [0.5, 1.0, 1.0], "");
+    level.run(0.1);
+    // Passes the wall's top edge by less than its radius: a ray would miss.
+    let start = DVec3::new(0.0, 1.2, 0.0);
+    let ball = Placed::at(Shape::Sphere { radius: 0.5 }, start);
+    let ray = Ray::new(start, Vec3::X, 10.0);
+    assert!(level.physics().raycast(&ray, &Filter::default()).is_none());
+    let hit = level
+        .physics()
+        .sweep(&ball, Vec3::X, 10.0, &Filter::default())
+        .unwrap();
+    assert_eq!(hit.object, Some(wall));
+    // The edge is 0.2 below the centre: 4.5 - sqrt(0.5² - 0.2²).
+    assert!(close(hit.distance, 4.5 - 0.21_f32.sqrt(), 0.01), "{hit:?}");
+    assert!(
+        (hit.point - DVec3::new(4.5, 1.0, 0.0)).length() < 0.02,
+        "{hit:?}"
+    );
+    assert!(level
+        .physics()
+        .sweep(&ball, Vec3::X, 3.0, &Filter::default())
+        .is_none());
+    assert!(level
+        .physics()
+        .sweep(&ball, Vec3::NEG_X, 10.0, &Filter::default())
+        .is_none());
+}
+
+#[test]
+fn an_overlap_finds_what_the_shape_touches() {
+    let mut level = Level::layered();
+    let one = level.fixed([0.0; 3], [0.5; 3], "World");
+    let two = level.fixed([3.0, 0.0, 0.0], [0.5; 3], "Enemy");
+    level.fixed([9.0, 0.0, 0.0], [0.5; 3], "World");
+    level.run(0.1);
+    let physics = level.physics();
+    let find = |shape: Shape, x: f64, filter: &Filter| {
+        let mut found: Vec<_> = physics
+            .overlaps(&Placed::at(shape, DVec3::X * x), filter)
+            .into_iter()
+            .filter_map(|found| found.object)
+            .collect();
+        found.sort_by_key(|&object| [one, two].iter().position(|&o| o == object));
+        found
+    };
+    let sphere = Shape::Sphere { radius: 1.1 };
+    let all = Filter::default();
+    assert_eq!(find(sphere, 1.5, &all), [one, two]);
+    assert_eq!(
+        find(sphere, 1.5, &Filter::on(physics.layers("Enemy"))),
+        [two]
+    );
+    assert_eq!(find(sphere, 6.0, &all), []);
+    // Inside its bounds, outside its corner: a sphere is not its box.
+    let corner = Placed::at(Shape::Sphere { radius: 0.5 }, DVec3::new(0.9, 0.9, 0.0));
+    assert!(physics.overlaps(&corner, &all).is_empty());
+    let half_extents = Vec3::splat(0.5);
+    let boxed = Placed::at(Shape::Box { half_extents }, DVec3::new(0.9, 0.9, 0.0));
+    assert_eq!(physics.overlaps(&boxed, &all).len(), 1);
+    let standing = Shape::Capsule {
+        radius: 0.2,
+        height: 4.0,
+    };
+    assert_eq!(find(standing, 3.0, &all), [two]);
+}
+
+#[test]
+fn queries_follow_what_moves_and_forget_what_goes() {
+    let mut level = Level::new();
+    let (falling, body) = level.crate_([0.0, 50.0, 0.0], "");
+    level.run(1.0);
+    let down = |level: &Level| level.ray([0.0, 100.0, 0.0], [0.0, -100.0, 0.0], &Filter::default());
+    // Exactly where the object is shown, though the body is further already.
+    let top = level.at(falling).y + 0.5;
+    let hit = down(&level).unwrap();
+    assert!(
+        top < 49.0 && (hit.point.y - top).abs() < 1e-4,
+        "{hit:?} {top}"
+    );
+
+    // Teleported, then removed.
+    let mut moved = level.world.get_mut::<Transform>(falling).unwrap();
+    moved.get_mut().position = [30.0, 0.0, 0.0];
+    drop(moved);
+    level
+        .world
+        .get_mut::<RigidBodyComponent>(body)
+        .unwrap()
+        .body_type = BodyType::Kinematic;
+    level.run(0.1);
+    assert!(down(&level).is_none());
+    let there = |level: &Level| level.ray([30.0, 9.0, 0.0], [30.0, -9.0, 0.0], &Filter::default());
+    assert_eq!(there(&level).unwrap().object, Some(falling));
+    // Something keeps the simulation going.
+    level.fixed([0.0, 0.0, 90.0], [0.5; 3], "");
+    for instance in attachments::instances(&level.world, falling) {
+        level.world.despawn(instance);
+    }
+    level.world.despawn(falling);
+    level.run(0.1);
+    assert!(there(&level).is_none());
+}
+
+#[test]
+fn nothing_is_there_to_ask_without_a_simulation() {
+    let mut level = Level::new();
+    assert!(world::of(&level.world).is_none());
+    let object = level.object([0.0; 3]);
+    let collider = level.attach(object, cuboid([1.0; 3], ""));
+    level.run(0.1);
+    assert!(world::of(&level.world).is_some());
+    // Its last component went: so did the scene.
+    level.world.despawn(collider);
+    level.run(0.1);
+    assert!(world::of(&level.world).is_none());
+}
+
+// ── Pushes ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn an_impulse_changes_the_speed_by_its_share_of_the_mass() {
+    let mut level = Level::new();
+    let (object, body) = level.floating([0.0; 3], 2.0);
+    level.run(0.1);
+    level.physics().push(Push::on(
+        object,
+        PushKind::Impulse(Vec3::new(6.0, 0.0, 0.0)),
+    ));
+    level.run(0.1);
+    assert!((level.velocity(body) - Vec3::X * 3.0).length() < 1e-3);
+    let spin = |level: &Level| {
+        let body = level.world.get::<RigidBodyComponent>(body).unwrap();
+        Vec3::from(body.angular_velocity).length()
+    };
+    assert!(spin(&level) < 1e-4);
+
+    // Off its centre it turns too.
+    let top = level.at(object) + DVec3::Y * 0.5;
+    level
+        .physics()
+        .push(Push::on(object, PushKind::Impulse(Vec3::X)).at(top));
+    level.run(0.1);
+    assert!(spin(&level) > 0.1);
+    // Nothing that is not a number gets in.
+    level
+        .physics()
+        .push(Push::on(object, PushKind::Impulse(Vec3::NAN)));
+    level.run(0.1);
+    assert!(level.velocity(body).is_finite());
+}
+
+#[test]
+fn an_impulse_in_the_frame_a_body_is_made_is_felt() {
+    let mut level = Level::new();
+    level.fixed([0.0, -50.0, 0.0], [0.5; 3], "");
+    level.run(0.1);
+    let (object, body) = level.floating([0.0; 3], 1.0);
+    level
+        .physics()
+        .push(Push::on(object, PushKind::Impulse(Vec3::X * 4.0)));
+    level.run(0.1);
+    assert!(
+        close(level.velocity(body).x, 4.0, 1e-3),
+        "{}",
+        level.velocity(body)
+    );
+}
+
+#[test]
+fn a_force_does_the_same_at_any_frame_rate() {
+    let speed = |frames_a_second: u32| {
+        let mut level = Level::new();
+        let (object, body) = level.floating([0.0; 3], 2.0);
+        level.run(0.1);
+        for _ in 0..frames_a_second {
+            level
+                .physics()
+                .push(Push::on(object, PushKind::Force(Vec3::X * 10.0)));
+            level.frame(1.0 / frames_a_second as f32);
+        }
+        level.run(0.1);
+        level.velocity(body).x
+    };
+    // 10 N on 2 kg for one second.
+    for rate in [30, 60, 144] {
+        assert!(close(speed(rate), 5.0, 0.02), "{rate}: {}", speed(rate));
+    }
+}
+
+#[test]
+fn a_push_wakes_a_sleeping_body_and_leaves_a_static_one() {
+    let mut level = Level::new();
+    let floor = level.floor();
+    let (object, _) = level.crate_([0.0, 0.5, 0.0], "");
+    level.run(4.0);
+    let rest = level.at(object);
+    level
+        .physics()
+        .push(Push::on(floor, PushKind::Impulse(Vec3::Y * 1.0e6)));
+    level
+        .physics()
+        .push(Push::on(object, PushKind::Impulse(Vec3::Y * 1.0e4)));
+    level.run(0.2);
+    assert!(level.at(object).y > rest.y + 0.2, "{}", level.at(object));
+    assert_eq!(level.at(floor).y, -0.5);
+}
+
+#[test]
+fn a_blast_pushes_what_is_near_away_and_less_with_distance() {
+    let mut level = Level::new();
+    let near = level.floating([2.0, 0.0, 0.0], 1.0);
+    let mid = level.floating([-5.0, 0.0, 0.0], 1.0);
+    let out = level.floating([0.0, 0.0, 12.0], 1.0);
+    let shooter = level.floating([0.0, 2.0, 0.0], 1.0);
+    level.run(0.1);
+    level.physics().blast(Blast {
+        center: DVec3::ZERO,
+        radius: 10.0,
+        impulse: 10.0,
+        layers: LayerMask::ALL,
+        ignore: Some(shooter.0),
+    });
+    level.run(0.1);
+    let x = |body: (Entity, Entity)| level.velocity(body.1);
+    assert!((x(near) - Vec3::X * 8.0).length() < 1e-2, "{}", x(near));
+    assert!((x(mid) - Vec3::NEG_X * 5.0).length() < 1e-2, "{}", x(mid));
+    assert_eq!((x(out), x(shooter)), (Vec3::ZERO, Vec3::ZERO));
+}
+
+// ── Scripts ─────────────────────────────────────────────────────────────────
+
+/// Call the native `name` as a script does.
+fn call<T: ScriptValue>(level: &mut Level, name: &str, mut args: Vec<Value>) -> T {
+    let value = value(level, name, &mut args);
+    T::from_value(&value).unwrap_or_else(|| panic!("{name} returned {value:?}"))
+}
+
+fn value(level: &mut Level, name: &str, args: &mut [Value]) -> Value {
+    static NATIVES: OnceLock<NativeRegistry> = OnceLock::new();
+    let natives = NATIVES.get_or_init(NativeRegistry::with_engine_natives);
+    let native = natives.get(name).unwrap_or_else(|| panic!("no {name}"));
+    assert_eq!(native.sig.params.len(), args.len(), "{name}{}", native.sig);
+    let mut host = Host::new(&mut level.world, Entity::DANGLING);
+    native.call(&mut host, args).unwrap()
+}
+
+fn vec3(x: f32, y: f32, z: f32) -> Value {
+    Obj(Vec3::new(x, y, z)).into_value()
+}
+
+#[test]
+fn scripts_ask_and_push() {
+    let mut level = Level::layered();
+    let (object, body) = level.floating([0.0; 3], 2.0);
+    level.fixed([0.0, 0.0, 5.0], [0.5; 3], "World");
+    level.run(0.1);
+    let nobody = || Entity::DANGLING.into_value();
+    let any = || String::new().into_value();
+
+    type Hit = (bool, Entity, Obj<Vec3>, Obj<Vec3>, f64, String);
+    let line = || vec![vec3(-5.0, 0.0, 0.0), vec3(5.0, 0.0, 0.0), any(), nobody()];
+    let hit: Hit = call(&mut level, "physics::raycast", line());
+    assert!(hit.0 && hit.1 == object && (hit.4 - 4.5).abs() < 1e-3);
+    assert_eq!((hit.3 .0, hit.5.as_str()), (Vec3::NEG_X, "default"));
+    let mut args = line();
+    args[3] = object.into_value();
+    let miss: Hit = call(&mut level, "physics::raycast", args);
+    assert!(!miss.0 && miss.1 == Entity::DANGLING && miss.2 .0 == Vec3::X * 5.0);
+    assert!((miss.4 - 10.0).abs() < 1e-4);
+
+    type Hits = (Vec<Entity>, Vec<Obj<Vec3>>, Vec<Obj<Vec3>>, Vec<f64>);
+    let hits: Hits = call(&mut level, "physics::raycast_all", line());
+    assert_eq!(
+        (hits.0, hits.1.len(), hits.2.len(), hits.3.len()),
+        (vec![object], 1, 1, 1)
+    );
+
+    let mut args = line();
+    args.insert(2, 1.0_f64.into_value());
+    let swept: Hit = call(&mut level, "physics::sweep_sphere", args);
+    assert!(swept.0 && (swept.4 - 3.5).abs() < 1e-2, "{}", swept.4);
+
+    let around = |layers: &str| {
+        let layers = layers.to_owned().into_value();
+        vec![vec3(0.0, 0.0, 0.0), 6.0_f64.into_value(), layers, nobody()]
+    };
+    let found: Vec<Entity> = call(&mut level, "physics::overlap_sphere", around("Default"));
+    assert_eq!(found, [object]);
+    let found: Vec<Entity> = call(&mut level, "physics::overlap_sphere", around(""));
+    assert_eq!(found.len(), 2);
+    let args = vec![vec3(0.0, 0.0, 0.0), vec3(2.0, 2.0, 2.0), any(), nobody()];
+    let found: Vec<Entity> = call(&mut level, "physics::overlap_box", args);
+    assert_eq!(found, [object]);
+
+    let of = "RigidBodyComponent::of";
+    let reference = value(&mut level, of, &mut [object.into_value()]);
+    for (method, amount) in [("add_impulse", 4.0), ("add_force", 120.0)] {
+        let args = vec![reference.clone(), vec3(amount, 0.0, 0.0)];
+        call::<()>(&mut level, &format!("RigidBodyComponent::{method}"), args);
+        level.frame(FRAME);
+    }
+    level.run(0.1);
+    // 4 N·s, and 120 N for a sixtieth of a second, on 2 kg.
+    assert!(
+        close(level.velocity(body).x, 3.0, 0.01),
+        "{}",
+        level.velocity(body)
+    );
+
+    let args = vec![
+        vec3(level.at(object).x as f32, -1.0, 0.0),
+        2.0_f64.into_value(),
+        8.0_f64.into_value(),
+        any(),
+        nobody(),
+    ];
+    call::<()>(&mut level, "physics::radial_impulse", args);
+    level.run(0.1);
+    // Half the impulse at half the radius.
+    assert!(
+        close(level.velocity(body).y, 2.0, 0.1),
+        "{}",
+        level.velocity(body)
+    );
+}

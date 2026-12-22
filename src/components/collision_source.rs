@@ -99,8 +99,8 @@ impl ColliderComponent {
         };
         CollisionSourceRow {
             effects,
-            // The simulation resolves no `.physlayers` table yet (colliders
-            // take Rapier's default groups), so no layer is claimed.
+            // No effect filters by layer, and the project's table is the
+            // simulation's (`crate::groups`): no layer is claimed.
             layers: 0,
             kind,
             axis: match self.axis {

@@ -11,10 +11,12 @@ use rapier3d::parry::query::DefaultQueryDispatcher;
 use rapier3d::pipeline::QueryFilter;
 use rapier3d::prelude::*;
 
+use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
+use crate::groups::DEFAULT_LAYER;
 use crate::math::{array, euler_degrees_from_quat, pose, simulated, vector};
 use crate::sim::{ColliderInfo, Sim};
 
@@ -48,6 +50,10 @@ pub struct CharacterControllerComponent {
     pub snap_to_ground: f32,
     #[property(min = 0.0, max = 10.0, step = 0.01, category = "Movement")]
     pub gravity_scale: f32,
+    /// A layer of the project's collision layers (Project Settings, Physics),
+    /// which decides what it walks into and what hits it.
+    #[property(category = "Capsule")]
+    pub layer: String,
     /// Pushes dynamic bodies it walks into.
     #[property(category = "Movement")]
     pub push_dynamic_bodies: bool,
@@ -89,6 +95,7 @@ impl Default for CharacterControllerComponent {
             slope_limit_degrees: 45.0,
             snap_to_ground: 0.2,
             gravity_scale: 1.0,
+            layer: DEFAULT_LAYER.into(),
             push_dynamic_bodies: true,
             mass: 80.0,
             push_force: 600.0,
@@ -168,6 +175,7 @@ impl CharacterControllerComponent {
 /// SceneDB replaces it.
 struct Tracked {
     owner: Entity,
+    collider: ColliderHandle,
     cfg: CharacterControllerComponent,
     /// The capsule it has now: what `cfg` asks for, or the last one while
     /// that does not fit.
@@ -200,9 +208,30 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
     if let Some(t) = state.controllers.remove(&instance) {
-        sim.collider_info
-            .retain(|_, info| info.instance != instance);
+        sim.collider_info.remove(&t.collider);
+        sim.colliders
+            .remove(t.collider, &mut sim.islands, &mut sim.bodies, true);
         sim.remove_body(t.owner);
+    }
+}
+
+/// Put the capsule on its layer.
+fn dress(sim: &mut Sim, t: &Tracked) {
+    let layer = &t.cfg.layer;
+    if !sim.layers.knows(layer) {
+        sim.problems.layer(layer, sim.layers.on());
+    }
+    let groups = sim.layers.groups(layer);
+    if let Some(collider) = sim.colliders.get_mut(t.collider) {
+        collider.set_collision_groups(groups);
+    }
+}
+
+fn settle(sim: &mut Sim) {
+    if sim.refresh {
+        sim.with_state::<State, _>(|state, sim| {
+            state.controllers.values().for_each(|t| dress(sim, t));
+        });
     }
 }
 
@@ -238,6 +267,7 @@ fn apply(sim: &mut Sim, part: Part) {
                             pose(simulated(row.transform.position), row.transform.rotation),
                             true,
                         );
+                        sim.colliders.touch_body(body);
                     }
                 }
                 let held = row.cfg.vertical_velocity;
@@ -247,7 +277,10 @@ fn apply(sim: &mut Sim, part: Part) {
                 }
                 t.vertical_seen = held;
                 // A new size is taken by the next run, where it fits.
-                t.cfg = row.cfg;
+                let layer = std::mem::replace(&mut t.cfg, row.cfg).layer;
+                if layer != t.cfg.layer {
+                    dress(sim, t);
+                }
                 continue;
             }
             // One body per object.
@@ -273,23 +306,37 @@ fn apply(sim: &mut Sim, part: Part) {
                     instance: row.instance,
                     owner: row.owner,
                     sensor: false,
+                    surface: SurfaceType::Default,
                 },
             );
-            state.controllers.insert(
-                row.instance,
-                Tracked {
-                    owner: row.owner,
-                    capsule,
-                    feet,
-                    vertical: row.cfg.vertical_velocity,
-                    vertical_token: row.cfg.vertical_velocity,
-                    vertical_seen: row.cfg.vertical_velocity,
-                    grounded: row.cfg.grounded,
-                    cfg: row.cfg,
-                },
-            );
+            let tracked = Tracked {
+                owner: row.owner,
+                collider: handle,
+                capsule,
+                feet,
+                vertical: row.cfg.vertical_velocity,
+                vertical_token: row.cfg.vertical_velocity,
+                vertical_seen: row.cfg.vertical_velocity,
+                grounded: row.cfg.grounded,
+                cfg: row.cfg,
+            };
+            dress(sim, &tracked);
+            state.controllers.insert(row.instance, tracked);
         }
     });
+}
+
+/// What stops a controller: the solid colliders its layer collides with.
+/// Triggers are walked through, not into.
+fn walls(sim: &Sim, t: &Tracked, body: RigidBodyHandle) -> QueryFilter<'static> {
+    let groups = sim
+        .colliders
+        .get(t.collider)
+        .map_or_else(InteractionGroups::all, Collider::collision_groups);
+    QueryFilter::default()
+        .exclude_rigid_body(body)
+        .exclude_sensors()
+        .groups(groups)
 }
 
 /// Give a controller the capsule it asks for, if that fits where it stands.
@@ -303,9 +350,6 @@ fn resize(sim: &mut Sim, t: &mut Tracked, handle: RigidBodyHandle) {
     let Some(body) = sim.bodies.get(handle) else {
         return;
     };
-    let Some(&collider) = body.colliders().first() else {
-        return;
-    };
     if wanted.radius > t.capsule.radius || wanted.height > t.capsule.height {
         // What it stands on and leans against is not in the way: the sides
         // and the feet are tested in by the gap the controller keeps.
@@ -314,14 +358,14 @@ fn resize(sim: &mut Sim, t: &mut Tracked, handle: RigidBodyHandle) {
         room.radius -= gap;
         room.segment.b.y += gap;
         let dispatcher = DefaultQueryDispatcher;
-        let filter = QueryFilter::default().exclude_rigid_body(handle).exclude_sensors();
+        let filter = walls(sim, t, handle);
         let queries =
             sim.broad_phase.as_query_pipeline(&dispatcher, &sim.bodies, &sim.colliders, filter);
         if queries.intersect_shape(*body.position(), &room).next().is_some() {
             return;
         }
     }
-    if let Some(collider) = sim.colliders.get_mut(collider) {
+    if let Some(collider) = sim.colliders.get_mut(t.collider) {
         collider.set_shape(SharedShape::new(wanted.standing(t.feet)));
         t.capsule = wanted;
     }
@@ -430,10 +474,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 &dispatcher,
                 &sim.bodies,
                 &sim.colliders,
-                // Triggers are walked through, not into.
-                QueryFilter::default()
-                    .exclude_rigid_body(handle)
-                    .exclude_sensors(),
+                walls(sim, t, handle),
             );
             let controller = cfg.controller();
             let mut hits = Vec::new();
@@ -522,7 +563,7 @@ inventory::submit! {
         component: component_id::<CharacterControllerComponent>,
         read,
         apply,
-        settle: None,
+        settle: Some(settle),
         before_step: None,
         after_steps: Some(after_steps),
         write_back: Some(write_back),
