@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 
+use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use plugin_editor_api::{Redo, Undo, UndoService};
@@ -12,6 +13,7 @@ use ui::input::{InputEvent, InputState, TextInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::in_task::InTask as _;
 
 use crate::assets::rig::{load_skeleton_for_mesh, physics_assets_for_mesh, validate};
 use crate::assets::Severity;
@@ -28,6 +30,8 @@ pub struct RigEditor {
     mesh_id: Entity<InputState>,
     skeleton: Option<Skeleton>,
     load_error: Option<String>,
+    /// The pending read of the mesh and skeleton; replaced by the next one.
+    skeleton_load: Option<Task<()>>,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -97,6 +101,7 @@ impl RigEditor {
             mesh_id,
             skeleton: None,
             load_error: None,
+            skeleton_load: None,
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![id_subscription, follow],
         };
@@ -104,24 +109,40 @@ impl RigEditor {
         this
     }
 
-    fn reload_skeleton(&mut self, cx: &App) {
+    /// Read the mesh's skeleton in an editor task (the mesh can be large and
+    /// the duplicate check reads every `.physasset`).
+    fn reload_skeleton(&mut self, cx: &mut Context<Self>) {
+        self.skeleton = None;
+        self.skeleton_load = None;
         let path = self.doc.read(cx).path().map(PathBuf::from);
         let Some(path) = path else {
             self.load_error = Some("Save the physics asset inside the project first".into());
-            self.skeleton = None;
             return;
         };
         let mesh_id = self.doc.read(cx).asset().skeletal_mesh.clone();
-        match load_skeleton_for_mesh(&path, &mesh_id) {
-            Ok((_, skeleton)) => {
-                self.skeleton = Some(skeleton.skeleton());
-                self.load_error = duplicate_asset_diagnostic(&path, &mesh_id);
-            }
-            Err(error) => {
-                self.skeleton = None;
-                self.load_error = Some(error);
-            }
-        }
+        self.load_error = Some("Loading skeleton…".into());
+        self.skeleton_load = Some(cx.in_task(
+            TaskDescription::new("Load rig skeleton", "assets", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Reading the mesh and skeleton");
+                let skeleton = load_skeleton_for_mesh(&path, &mesh_id)
+                    .map(|(_, skeleton)| skeleton.skeleton());
+                skeleton.map(|skeleton| {
+                    ctx.set_phase("Looking for duplicate physics assets");
+                    (skeleton, duplicate_asset_diagnostic(&path, &mesh_id))
+                })
+            },
+            |this, loaded, cx| {
+                match loaded {
+                    Ok((skeleton, warning)) => {
+                        this.skeleton = Some(skeleton);
+                        this.load_error = warning;
+                    }
+                    Err(error) => this.load_error = Some(error),
+                }
+                cx.notify();
+            },
+        ));
     }
 
     fn generate(&mut self, cx: &mut Context<Self>) {
