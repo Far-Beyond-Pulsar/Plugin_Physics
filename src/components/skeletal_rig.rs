@@ -1,16 +1,21 @@
 //! Articulated Rapier instances driven by a mesh's matching `.physasset`.
 //!
-//! The skeletal mesh component supplies the evaluated model-local pose. The
+//! The pose comes from whoever holds it (`helio_component::skinning`): the
+//! animator, or the skinned mesh itself where no animator drives it. The
 //! physics behavior creates one Rapier body/collider per authored bone, joins
-//! them with the authored constraints, and writes dynamic body poses back to
-//! the component so its skin palette follows the simulation.
+//! them with the authored constraints, and writes dynamic body poses back so
+//! the mesh's skin palette follows the simulation. An animator added or
+//! removed during play changes which of the two has a pose, and so which rig
+//! exists.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use helio_component::skinning::{skeletal_pose_access, SkeletalPose};
+use helio_component::skinning::{
+    mesh_pose_access, skeletal_pose_access, SkeletalPose, SkeletalPoseAccess,
+};
 use physics_api::{SkeletalJointKind, SkeletalMotion, SkeletalPhysicsAsset, SkeletalShape};
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::TransformValue;
@@ -23,6 +28,8 @@ use crate::math::{pose, simulated, vector};
 use crate::sim::Sim;
 
 const NAME: &str = "skeletal_rig";
+/// The same rigs over skinned meshes that hold their own pose.
+const MESH_NAME: &str = "skeletal_rig.mesh";
 const ORDER: i32 = 15;
 
 #[derive(Clone)]
@@ -38,6 +45,8 @@ struct RigRow {
 }
 
 struct RigRows {
+    /// The rows are skinned meshes, not animators: `replace` covers only those.
+    of_mesh: bool,
     replace: bool,
     upsert: Vec<RigRow>,
     remove: Vec<Entity>,
@@ -45,7 +54,14 @@ struct RigRows {
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     // Animated skeletons are the animation plugin's: read through the contract.
-    let access = skeletal_pose_access()?;
+    read_from(skeletal_pose_access()?, world, touched)
+}
+
+fn read_meshes(world: &mut World, touched: &Touched) -> Option<Part> {
+    read_from(mesh_pose_access()?, world, touched)
+}
+
+fn read_from(access: &SkeletalPoseAccess, world: &mut World, touched: &Touched) -> Option<Part> {
     let rows = read_rows_with(world, touched, (access.component)(), access.pose)?;
     let upsert = rows
         .upsert
@@ -74,6 +90,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         })
         .collect();
     Some(Box::new(RigRows {
+        of_mesh: access.of_mesh,
         replace: rows.replace,
         upsert,
         remove: rows.remove,
@@ -144,6 +161,8 @@ fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
 }
 
 struct TrackedRig {
+    /// Its pose is the skinned mesh's own, not an animator's.
+    of_mesh: bool,
     owner: Entity,
     root_pose: Pose,
     root_scale: [f32; 3],
@@ -158,7 +177,8 @@ struct TrackedRig {
 #[derive(Default)]
 struct State {
     rigs: HashMap<Entity, TrackedRig>,
-    released: Vec<Entity>,
+    /// Instances whose rig went, and whether each was a mesh's own.
+    released: Vec<(Entity, bool)>,
 }
 
 fn apply(sim: &mut Sim, part: Part) {
@@ -170,9 +190,9 @@ fn apply(sim: &mut Sim, part: Part) {
             let live: HashSet<_> = rows.upsert.iter().map(|row| row.instance).collect();
             let stale: Vec<_> = state
                 .rigs
-                .keys()
-                .filter(|instance| !live.contains(instance))
-                .copied()
+                .iter()
+                .filter(|(instance, rig)| rig.of_mesh == rows.of_mesh && !live.contains(instance))
+                .map(|(instance, _)| *instance)
                 .collect();
             for instance in stale {
                 forget(state, sim, instance, true);
@@ -200,6 +220,7 @@ fn apply(sim: &mut Sim, part: Part) {
             if rebuild {
                 forget(state, sim, row.instance, false);
                 let mut rig = TrackedRig {
+                    of_mesh: rows.of_mesh,
                     owner: row.owner,
                     root_pose: root,
                     root_scale: row.root_scale,
@@ -301,7 +322,7 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity, release_pose: bool
         );
     }
     if release_pose {
-        state.released.push(instance);
+        state.released.push((instance, rig.of_mesh));
     }
 }
 
@@ -500,15 +521,16 @@ fn unscale_vector(value: [f32; 3], scale: [f32; 3]) -> [f32; 3] {
 }
 
 /// The bones the rig's dynamic bodies own this step, as skeleton bone indices with
-/// mesh-space matrices. Animation owns every other bone.
+/// mesh-space matrices. The pose source owns every other bone.
 struct RigPoseOut {
+    of_mesh: bool,
     instance: Entity,
     bones: Vec<(usize, [[f32; 4]; 4])>,
 }
 
 struct RigOutput {
     poses: Vec<RigPoseOut>,
-    released: Vec<Entity>,
+    released: Vec<(Entity, bool)>,
 }
 
 fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
@@ -557,6 +579,7 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 ));
             }
             batch.poses.push(RigPoseOut {
+                of_mesh: rig.of_mesh,
                 instance,
                 bones: owned,
             });
@@ -572,15 +595,18 @@ fn write_back(world: &mut World, part: Part, _ctx: &mut WriteCtx) {
     let Ok(batch) = part.downcast::<RigOutput>() else {
         return;
     };
-    let Some(access) = skeletal_pose_access() else {
-        return;
-    };
+    let (animators, meshes) = (skeletal_pose_access(), mesh_pose_access());
+    let access = |of_mesh: bool| if of_mesh { meshes } else { animators };
     for output in batch.poses {
-        // the rig owns its dynamic bones only; the animation keeps running for the rest
-        (access.drive_bones)(world, output.instance, output.bones);
+        // the rig owns its dynamic bones only; the pose source keeps the rest
+        if let Some(access) = access(output.of_mesh) {
+            (access.drive_bones)(world, output.instance, output.bones);
+        }
     }
-    for instance in batch.released {
-        (access.release_bones)(world, instance);
+    for (instance, of_mesh) in batch.released {
+        if let Some(access) = access(of_mesh) {
+            (access.release_bones)(world, instance);
+        }
     }
 }
 
@@ -589,6 +615,28 @@ fn write_back(world: &mut World, part: Part, _ctx: &mut WriteCtx) {
 fn animator_component() -> pulsar_scenedb::ComponentId {
     struct NoAnimators;
     skeletal_pose_access().map_or_else(component_id::<NoAnimators>, |access| (access.component)())
+}
+
+/// The skinned mesh component's id, or (without the meshes plugin) one no
+/// instance has.
+fn mesh_component() -> pulsar_scenedb::ComponentId {
+    struct NoMeshes;
+    mesh_pose_access().map_or_else(component_id::<NoMeshes>, |access| (access.component)())
+}
+
+// The rows of bare meshes. The rigs and their steps are shared with the above.
+inventory::submit! {
+    PhysicsBehavior {
+        name: MESH_NAME,
+        order: ORDER,
+        component: mesh_component,
+        read: read_meshes,
+        apply,
+        settle: None,
+        before_step: None,
+        after_steps: None,
+        write_back: None,
+    }
 }
 
 inventory::submit! {
