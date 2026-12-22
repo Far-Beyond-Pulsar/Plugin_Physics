@@ -1,8 +1,7 @@
 //! Physics asset file types: their ids, extensions and new-file contents,
 //! and (with the `editor` feature) the editor's file type definitions.
 //!
-//! A new material holds the physics defaults (`assets::material`), so it
-//! behaves like an unauthored component.
+//! A new material holds the material defaults (`assets::material`).
 
 #[cfg(feature = "editor")]
 use plugin_editor_api::{FileStructure, FileTypeDefinition, FileTypeId};
