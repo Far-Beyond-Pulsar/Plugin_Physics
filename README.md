@@ -43,10 +43,13 @@ draws rigs and checks bone edits against it).
 Pulsar-Native#1605). Levels still carry them and a `PhysicsComponent` on the
 `WaterSim` channel pushes simulated water (its `WaterHitboxSourceRow`, under
 the water plugin's api), but the simulation reads the five components above;
-they go once `level_migrate` moves levels to them. A `ColliderComponent`
-flagged `fog_obstacle` likewise derives an obstacle row for the neural fog
-plugin's simulation (under its api): the collider acts as a hard wall the
-simulated fog is displaced around. A game links
+they go once `level_migrate` moves levels to them. Every `ColliderComponent`
+also derives a collision source row, the frame's contract for colliders as
+effects see them (`helio_frame_api::collision`: shape, centre, which effects
+may use it, and the body's velocity while it moves). Its **Effects** flags say
+which effects may use it: with **Affects Fluids** (saved before as
+`fog_obstacle`), fluids and participating media flow around it. Physics names no consumer; each places the rows
+meant for it in its own join. A game links
 it without `editor`, so it builds the components, the simulation and the
 asset models but no editor; the editor links it with `editor` and `builtin`.
 A DLL build (`editor` without `builtin`) is loaded by the editor's plugin
@@ -82,6 +85,15 @@ fixture when there is none. `is_trigger` makes it a sensor that reports
 overlaps instead of blocking. Colliders and bodies find each other in either
 order, and when a body is added or removed the collider re-attaches or stays
 where it was.
+
+Its **Effects** category says which effects may use it as a collision
+source (`helio_frame_api::collision`). `affects_fluids` (levels saved before
+it carry `fog_obstacle`, read as this): fluids and participating media flow
+around it and are pushed by it; a trigger or a disabled collider is no source.
+Primitive shapes only: a mesh or convex hull collider publishes no source. Its
+row carries the body's velocity at the shape's centre and its angular velocity
+while the body is awake; static colliders and sleeping bodies write nothing per
+frame.
 
 ### JointComponent
 

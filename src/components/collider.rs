@@ -14,10 +14,12 @@ use pulsar_scenedb::{component_id, Entity, World};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::behavior::{read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
+use crate::behavior::{
+    read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
+};
 use crate::components::collider_geometry::{self, Geometry};
 use crate::declare_events;
-use crate::math::{pose, quat_from_euler_degrees, simulated, vector};
+use crate::math::{array, pose, quat_from_euler_degrees, simulated, vector};
 use crate::sim::{ColliderInfo, Sim};
 
 pulsar_world_registry::asset_path_type! {
@@ -97,6 +99,7 @@ pub enum ColliderShapeData {
 #[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
 #[category("Shape", category_color = "#FF6B6B")]
 #[category("Filtering", category_color = "#4ECDC4")]
+#[category("Effects", category_color = "#A78BFA")]
 #[serde(default)]
 pub struct ColliderComponent {
     #[property(category = "Shape")]
@@ -125,11 +128,14 @@ pub struct ColliderComponent {
     /// Reports overlaps instead of blocking.
     #[property(category = "Filtering")]
     pub is_trigger: bool,
-    /// Displaces simulated fog (neural fog): the collider acts as a hard
-    /// wall the medium flows around. Primitive shapes only; mesh and convex
-    /// hull colliders derive no row.
-    #[property(category = "Filtering")]
-    pub fog_obstacle: bool,
+    /// Fluids and participating media (smoke, mist, gases, liquids) flow
+    /// around this collider and are pushed by it: it is published as a
+    /// collision source for that effect (`helio_frame_api::collision`).
+    /// Primitive shapes only; mesh and convex hull colliders publish none.
+    /// Levels saved before it carry it as `fog_obstacle`.
+    #[property(category = "Effects")]
+    #[serde(alias = "fog_obstacle")]
+    pub affects_fluids: bool,
     /// Project-relative path of a `.physmat` asset. Empty: engine defaults.
     #[property(category = "Filtering")]
     pub physics_material: PhysicsMaterialPath,
@@ -150,7 +156,7 @@ impl Default for ColliderComponent {
             axis: ColliderAxis::Y,
             mesh: CollisionMeshPath::default(),
             is_trigger: false,
-            fog_obstacle: false,
+            affects_fluids: false,
             physics_material: PhysicsMaterialPath::default(),
             layer: "Default".into(),
         }
@@ -371,11 +377,17 @@ struct Tracked {
     local: Pose,
     /// The owner's pose when the collider is not attached to a body.
     owner_pose: Pose,
+    /// Whether an effect may use it: its velocity is published while its
+    /// body moves (`super::collision_source`).
+    publishes: bool,
 }
 
 #[derive(Default)]
 struct State {
     colliders: HashMap<Entity, Tracked>,
+    /// Publishing colliders whose last published velocity was not zero,
+    /// with that velocity (a row is written again only when it changes).
+    moving: HashMap<ColliderHandle, ([f32; 3], [f32; 3])>,
 }
 
 /// Whether any enabled collider is made from its object's own geometry.
@@ -495,6 +507,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     let signature = cfg.signature();
     let owner_pose = pose(simulated(row.transform.position), row.transform.rotation);
     if let Some(t) = state.colliders.get_mut(&row.instance) {
+        t.publishes = cfg.effect_mask() != 0;
         if t.signature == signature {
             if row.moved {
                 t.owner_pose = owner_pose;
@@ -534,6 +547,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
             parent,
             local,
             owner_pose,
+            publishes: cfg.effect_mask() != 0,
         },
     );
 }
@@ -606,11 +620,78 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             }
         }
     }
+    if let Some(moved) = collect_velocities(sim) {
+        out.batches.push((NAME, Box::new(moved)));
+    }
 }
+
+/// One publishing collider's velocities: its instance, the velocity of its
+/// shape's centre and its body's angular velocity (world axes).
+type Moved = Vec<(Entity, [f32; 3], [f32; 3])>;
+
+/// The velocities of the publishing colliders on awake bodies that changed
+/// since the last run, and a zero for each that moved last run and no longer
+/// does; `None` when nothing changed. Walks only the awake bodies: static
+/// colliders and sleeping bodies cost nothing.
+fn collect_velocities(sim: &mut Sim) -> Option<Moved> {
+    sim.with_state::<State, _>(|state, sim| {
+        let mut moved = Moved::new();
+        let mut moving = HashMap::new();
+        for handle in sim.islands.active_bodies() {
+            let Some(body) = sim.bodies.get(handle) else {
+                continue;
+            };
+            let angular = array(body.angvel());
+            for &collider in body.colliders() {
+                let Some(info) = sim.collider_info.get(&collider) else {
+                    continue;
+                };
+                if !state
+                    .colliders
+                    .get(&info.instance)
+                    .is_some_and(|t| t.publishes && t.handle == collider)
+                {
+                    continue;
+                }
+                let Some(placed) = sim.colliders.get(collider) else {
+                    continue;
+                };
+                let linear = array(body.velocity_at_point(placed.position().translation));
+                if linear == [0.0; 3] && angular == [0.0; 3] {
+                    continue;
+                }
+                moving.insert(collider, (linear, angular));
+                if state.moving.get(&collider) != Some(&(linear, angular)) {
+                    moved.push((info.instance, linear, angular));
+                }
+            }
+        }
+        // Rows that stopped (their body slept or came to rest) are written
+        // once more, still.
+        for stopped in state.moving.keys().filter(|c| !moving.contains_key(*c)) {
+            if let Some(info) = sim.collider_info.get(stopped) {
+                moved.push((info.instance, [0.0; 3], [0.0; 3]));
+            }
+        }
+        state.moving = moving;
+        (!moved.is_empty()).then_some(moved)
+    })
+}
+
+/// Game thread: write the moved colliders' source rows with their
+/// velocities.
+fn write_back(world: &mut World, batch: Part, _ctx: &mut WriteCtx) {
+    let Ok(moved) = batch.downcast::<Moved>() else {
+        return;
+    };
+    super::collision_source::write_velocities(world, &moved);
+}
+
+const NAME: &str = "collider";
 
 inventory::submit! {
     PhysicsBehavior {
-        name: "collider",
+        name: NAME,
         order: 10,
         component: component_id::<ColliderComponent>,
         read,
@@ -618,13 +699,100 @@ inventory::submit! {
         settle: Some(settle),
         before_step: None,
         after_steps: Some(after_steps),
-        write_back: None,
+        write_back: Some(write_back),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A ball collider on a fresh body moving at `linvel` without gravity,
+    /// tracked as the behavior tracks it; its instance entity.
+    fn moving_ball(
+        sim: &mut Sim,
+        world: &mut World,
+        at: [f32; 3],
+        linvel: [f32; 3],
+        publishes: bool,
+    ) -> (Entity, RigidBodyHandle) {
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let body = sim.insert_body(
+            owner,
+            RigidBodyBuilder::dynamic()
+                .translation(vector(at))
+                .gravity_scale(0.0)
+                .linvel(vector(linvel))
+                .angvel(vector([0.0, 1.0, 0.0]))
+                .build(),
+        );
+        let local = pose([0.0, 1.0, 0.0], [0.0; 3]);
+        let handle = sim.colliders.insert_with_parent(
+            ColliderBuilder::ball(0.5).position(local).build(),
+            body,
+            &mut sim.bodies,
+        );
+        sim.collider_info.insert(
+            handle,
+            ColliderInfo {
+                instance,
+                owner,
+                sensor: false,
+            },
+        );
+        sim.with_state::<State, _>(|state, _| {
+            state.colliders.insert(
+                instance,
+                Tracked {
+                    handle,
+                    owner,
+                    signature: 0,
+                    parent: Some(body),
+                    local,
+                    owner_pose: pose([0.0; 3], [0.0; 3]),
+                    publishes,
+                },
+            );
+        });
+        (instance, body)
+    }
+
+    fn moved(out: &Output) -> Option<&Moved> {
+        out.batches
+            .iter()
+            .find(|(name, _)| *name == NAME)
+            .and_then(|(_, part)| part.downcast_ref::<Moved>())
+    }
+
+    /// While a body is awake its publishing colliders report their centres'
+    /// velocity; once it sleeps they report zero once, then nothing. A
+    /// collider no effect uses reports nothing.
+    #[test]
+    fn a_moving_bodys_collider_publishes_its_velocity_until_it_sleeps() {
+        let mut sim = Sim::default();
+        let mut world = World::new();
+        let (ball, body) = moving_ball(&mut sim, &mut world, [0.0; 3], [2.0, 0.0, 0.0], true);
+        let (quiet, _) = moving_ball(&mut sim, &mut world, [20.0, 0.0, 0.0], [0.0, 3.0, 0.0], false);
+
+        let out = sim.run(Vec::new(), 1.0 / 30.0);
+        let rows = moved(&out).expect("the awake body's collider moved");
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let (instance, linear, angular) = rows[0];
+        assert_eq!(instance, ball);
+        assert!((linear[0] - 2.0).abs() < 1e-3 && linear[1].abs() < 1e-3, "{linear:?}");
+        assert!((angular[1] - 1.0).abs() < 1e-3, "{angular:?}");
+        assert!(rows.iter().all(|(i, ..)| *i != quiet));
+
+        sim.bodies.get_mut(body).unwrap().sleep();
+        let out = sim.run(Vec::new(), 1.0 / 30.0);
+        assert_eq!(
+            moved(&out).map(|rows| rows.as_slice()),
+            Some(&[(ball, [0.0; 3], [0.0; 3])][..]),
+            "the sleeping body's collider is written still, once"
+        );
+        let out = sim.run(Vec::new(), 1.0 / 30.0);
+        assert!(moved(&out).is_none(), "nothing more while it sleeps");
+    }
 
     #[test]
     fn shape_uses_only_the_fields_of_its_kind() {
