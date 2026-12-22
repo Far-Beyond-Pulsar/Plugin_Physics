@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use gpui::*;
 use plugin_editor_api::{Redo, Undo, UndoService};
+use ui::confirm::ConfirmHost;
 use ui::dock::{PanelEvent, PanelView};
 use ui::tag::Tag;
 use ui::workspace::Workspace;
@@ -46,6 +47,7 @@ pub struct MaterialEditor {
     pub(crate) doc: Entity<Document<PhysicsMaterial>>,
     workspace: Entity<Workspace>,
     focus_handle: FocusHandle,
+    pub(crate) confirm: ConfirmHost,
 }
 
 impl MaterialEditor {
@@ -92,6 +94,7 @@ impl MaterialEditor {
             doc,
             workspace,
             focus_handle: cx.focus_handle(),
+            confirm: ConfirmHost::new(cx),
         }
     }
 
@@ -120,7 +123,7 @@ impl MaterialEditor {
             .bg(theme.secondary)
             .border_b_1()
             .border_color(theme.border)
-            .child(document_controls("material", &self.doc, cx))
+            .child(document_controls("material", &self.doc, &self.confirm, cx))
             .child(toolbar_divider(cx))
             .child(
                 Icon::new(IconName::Droplet)
@@ -166,8 +169,10 @@ impl MaterialEditor {
 impl EventEmitter<PanelEvent> for MaterialEditor {}
 
 impl Focusable for MaterialEditor {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus_handle.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.confirm
+            .focus_handle(cx)
+            .unwrap_or_else(|| self.focus_handle.clone())
     }
 }
 
@@ -203,7 +208,7 @@ impl Render for MaterialEditor {
         let toolbar = self.render_toolbar(cx);
         let banners = file_banners("material", &self.doc, cx);
 
-        div()
+        let content = div()
             .id("physics-material-editor")
             .key_context("PhysicsMaterialEditor")
             .track_focus(&self.focus_handle)
@@ -222,6 +227,7 @@ impl Render for MaterialEditor {
             }))
             .child(toolbar)
             .children(banners)
-            .child(div().flex_1().min_h_0().child(self.workspace.clone()))
+            .child(div().flex_1().min_h_0().child(self.workspace.clone()));
+        self.confirm.wrap(content)
     }
 }

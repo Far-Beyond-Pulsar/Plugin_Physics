@@ -172,6 +172,12 @@ impl Sim {
         }
     }
 
+    /// The length of one solver substep: what the impulses left on a joint or
+    /// contact cover.
+    pub fn substep_seconds(&self) -> f32 {
+        self.params.dt / self.params.num_solver_iterations.max(1) as f32
+    }
+
     /// `(bodies, colliders, joints)` currently simulated.
     pub fn counts(&self) -> (usize, usize, usize) {
         (

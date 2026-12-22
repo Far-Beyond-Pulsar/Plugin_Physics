@@ -55,7 +55,8 @@ pub struct JointComponent {
     pub axis: [f32; 3],
     #[property(category = "Joint")]
     pub collide_connected: bool,
-    /// Force at which the joint breaks. Zero: unbreakable.
+    /// Force in newtons at which the joint breaks, until it is edited. A body
+    /// of 1 kg at rest weighs 9.81. Zero: unbreakable.
     #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Joint")]
     pub break_force: f32,
     #[property(category = "Limits")]
@@ -101,6 +102,24 @@ impl JointComponent {
                 self.limit_min.max(self.limit_max),
             )
         })
+    }
+
+    /// Whether every setting is the same: a broken joint stays broken until
+    /// one changes.
+    fn same_settings(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && self.connected_object == other.connected_object
+            && self.anchor == other.anchor
+            && self.connected_anchor == other.connected_anchor
+            && self.axis == other.axis
+            && self.collide_connected == other.collide_connected
+            && self.break_force == other.break_force
+            && self.limits_enabled == other.limits_enabled
+            && self.limit_min == other.limit_min
+            && self.limit_max == other.limit_max
+            && self.stiffness == other.stiffness
+            && self.damping == other.damping
+            && self.rest_length == other.rest_length
     }
 
     /// The axis as a unit vector; X when it is zero or not finite.
@@ -194,11 +213,20 @@ impl JointComponent {
     }
 }
 
-/// A joint row plus the object its `connected_object` name resolved to when
-/// it was read.
+/// The changed joint rows plus the object each `connected_object` name
+/// resolved to when it was read.
 struct JointPart {
-    rows: Rows<JointComponent>,
+    rows: Option<Rows<JointComponent>>,
     connected: HashMap<Entity, Entity>,
+    /// Joints that were waiting for a name which an object now has.
+    retargets: Vec<(Entity, Entity)>,
+}
+
+/// Kept on a joint instance that names an object, so a name nobody had yet is
+/// found when an object with it appears.
+struct Named {
+    name: String,
+    found: Option<Entity>,
 }
 
 /// A joint the simulation wants. It is kept without a Rapier joint while
@@ -208,6 +236,9 @@ struct Wanted {
     connected: Option<Entity>,
     joint: Option<(ImpulseJointHandle, u64)>,
     broken: bool,
+    /// How the two bodies were turned relative to each other when they were
+    /// first joined: what the joint holds (and measures a hinge's angle from).
+    rest: Option<Rotation>,
 }
 
 #[derive(Default)]
@@ -216,25 +247,79 @@ struct State {
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
-    let rows = read_rows::<JointComponent>(world, touched, |_| true)?;
-    // Names are only looked up for joints that name something.
+    let rows = read_rows::<JointComponent>(world, touched, |_| true);
     let mut connected = HashMap::new();
-    if rows
-        .upsert
-        .iter()
-        .any(|r| !r.cfg.connected_object.is_empty())
-    {
-        let names: HashMap<String, Entity> = world
-            .query::<&Name>()
-            .map(|(entity, name)| (name.0.clone(), entity))
-            .collect();
-        for row in &rows.upsert {
-            if let Some(&other) = names.get(&row.cfg.connected_object) {
-                connected.insert(row.instance, other);
+    if let Some(rows) = &rows {
+        for &instance in &rows.remove {
+            if world.is_alive(instance) {
+                world.remove::<Named>(instance);
             }
         }
+        // Names are only looked up for joints that name something.
+        let names: HashMap<String, Entity> = if rows
+            .upsert
+            .iter()
+            .any(|r| !r.cfg.connected_object.is_empty())
+        {
+            world
+                .query::<&Name>()
+                .map(|(entity, name)| (name.0.clone(), entity))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        for row in &rows.upsert {
+            let name = &row.cfg.connected_object;
+            if name.is_empty() {
+                world.remove::<Named>(row.instance);
+                continue;
+            }
+            let found = names.get(name).copied();
+            if let Some(other) = found {
+                connected.insert(row.instance, other);
+            }
+            let name = name.clone();
+            world.insert(row.instance, Named { name, found });
+        }
     }
-    Some(Box::new(JointPart { rows, connected }) as Part)
+    let retargets = retarget(world, touched.moved);
+    if rows.is_none() && retargets.is_empty() {
+        return None;
+    }
+    Some(Box::new(JointPart {
+        rows,
+        connected,
+        retargets,
+    }) as Part)
+}
+
+/// The waiting joints whose object is among those that just appeared (or were
+/// moved): `(joint, object)`.
+fn retarget(world: &mut World, moved: &HashSet<Entity>) -> Vec<(Entity, Entity)> {
+    if moved.is_empty() {
+        return Vec::new();
+    }
+    let waiting: Vec<(Entity, String)> = world
+        .query::<&Named>()
+        .filter(|(_, named)| named.found.is_none_or(|e| !world.is_alive(e)))
+        .map(|(instance, named)| (instance, named.name.clone()))
+        .collect();
+    let mut found = Vec::new();
+    for (instance, name) in waiting {
+        let other = moved
+            .iter()
+            .copied()
+            .find(|&e| world.get::<Name>(e).is_some_and(|n| n.0 == name));
+        if let Some(other) = other {
+            let named = Named {
+                name,
+                found: Some(other),
+            };
+            world.insert(instance, named);
+            found.push((instance, other));
+        }
+    }
+    found
 }
 
 fn disconnect(sim: &mut Sim, wanted: &mut Wanted) {
@@ -253,7 +338,8 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
         None if cfg.connected_object.is_empty() => Some(sim.anchor),
         None => None,
     };
-    let (Some(body1), Some(body2)) = (body1, body2) else {
+    // A joint between a body and itself is nothing.
+    let (Some(body1), Some(body2)) = (body1, body2.filter(|&b| Some(b) != body1)) else {
         disconnect(sim, wanted);
         return;
     };
@@ -261,13 +347,21 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
         return;
     }
     let signature = cfg.signature(body1, body2);
-    let joint = cfg.joint();
+    let mut joint = cfg.joint();
     if let Some((handle, current)) = wanted.joint {
         if current == signature && sim.impulse_joints.get(handle).is_some() {
             return;
         }
         disconnect(sim, wanted);
     }
+    let (Some(a), Some(b)) = (sim.bodies.get(body1), sim.bodies.get(body2)) else {
+        return;
+    };
+    // Join the bodies as they stand, instead of turning one to the other.
+    let rest = *wanted
+        .rest
+        .get_or_insert_with(|| b.rotation().inverse() * *a.rotation());
+    joint.local_frame2.rotation = rest * joint.local_frame1.rotation;
     let handle = sim.impulse_joints.insert(body1, body2, joint, true);
     wanted.joint = Some((handle, signature));
 }
@@ -282,45 +376,74 @@ fn apply(sim: &mut Sim, part: Part) {
     let Ok(part) = part.downcast::<JointPart>() else {
         return;
     };
-    let JointPart { rows, connected } = *part;
+    let JointPart {
+        rows,
+        connected,
+        retargets,
+    } = *part;
     sim.with_state::<State, _>(|state, sim| {
-        if rows.replace {
-            let live: HashSet<Entity> = rows.upsert.iter().map(|r| r.instance).collect();
-            let stale: Vec<Entity> = state
-                .joints
-                .keys()
-                .filter(|i| !live.contains(i))
-                .copied()
-                .collect();
-            for instance in stale {
-                forget(state, sim, instance);
+        if let Some(rows) = rows {
+            apply_rows(state, sim, rows, &connected);
+        }
+        for (instance, other) in retargets {
+            if let Some(wanted) = state.joints.get_mut(&instance) {
+                if wanted.connected != Some(other) {
+                    wanted.connected = Some(other);
+                    wanted.rest = None;
+                }
+                connect(sim, wanted);
             }
         }
-        for instance in rows.remove {
+    });
+}
+
+fn apply_rows(
+    state: &mut State,
+    sim: &mut Sim,
+    rows: Rows<JointComponent>,
+    connected: &HashMap<Entity, Entity>,
+) {
+    if rows.replace {
+        let live: HashSet<Entity> = rows.upsert.iter().map(|r| r.instance).collect();
+        let stale: Vec<Entity> = state
+            .joints
+            .keys()
+            .filter(|i| !live.contains(i))
+            .copied()
+            .collect();
+        for instance in stale {
             forget(state, sim, instance);
         }
-        for row in rows.upsert {
-            let connected = connected.get(&row.instance).copied();
-            let instance = row.instance;
-            // An edit gives a broken joint another chance.
-            let mut wanted = match state.joints.remove(&instance) {
-                Some(mut old) => {
-                    old.row = row;
-                    old.connected = connected;
-                    old.broken = false;
-                    old
+    }
+    for instance in rows.remove {
+        forget(state, sim, instance);
+    }
+    for row in rows.upsert {
+        let connected = connected.get(&row.instance).copied();
+        let instance = row.instance;
+        // An edit of the joint gives a broken one another chance; its
+        // object moving does not.
+        let mut wanted = match state.joints.remove(&instance) {
+            Some(mut old) => {
+                old.broken &= old.row.cfg.same_settings(&row.cfg);
+                if old.connected != connected {
+                    old.rest = None;
                 }
-                None => Wanted {
-                    row,
-                    connected,
-                    joint: None,
-                    broken: false,
-                },
-            };
-            connect(sim, &mut wanted);
-            state.joints.insert(instance, wanted);
-        }
-    });
+                old.row = row;
+                old.connected = connected;
+                old
+            }
+            None => Wanted {
+                row,
+                connected,
+                joint: None,
+                broken: false,
+                rest: None,
+            },
+        };
+        connect(sim, &mut wanted);
+        state.joints.insert(instance, wanted);
+    }
 }
 
 /// A body one end needs appeared or went away: reconnect.
@@ -341,8 +464,224 @@ fn settle(sim: &mut Sim) {
     });
 }
 
-fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
+// ---------------------------------------------------------------------------
+// Breaking
+// ---------------------------------------------------------------------------
+
+/// Rapier solves the joints of one solver colour in its wide form, which
+/// orders a joint's rows differently, when the colour has at least this many
+/// (`dynamics/solver/staged_island_solver` of rapier3d 0.35).
+const WIDE_COLOR: usize = 64;
+
+/// One direction a joint pushes along, as the solver has it: what a unit
+/// impulse does to the two bodies, and the impulse it gave.
+#[derive(Clone, Copy)]
+struct Direction {
+    lin: Vector,
+    ang1: Vector,
+    ang2: Vector,
+    impulse: f32,
+}
+
+/// The joints Rapier solves in the wide form. It does not say, so its colouring
+/// is repeated here: no two joints of a colour share a moving body, a joint
+/// between two takes the lowest free colour and one on a single moving body the
+/// highest (`solver/interaction_groups.rs`). The colours contacts take are not
+/// known, so from [`WIDE_COLOR`] joints on bodies in contact this is an
+/// estimate.
+fn wide_joints(sim: &Sim) -> HashSet<ImpulseJointHandle> {
+    let mut wide = HashSet::new();
+    if sim.impulse_joints.len() < WIDE_COLOR {
+        return wide;
+    }
+    let mut used: HashMap<RigidBodyHandle, u128> = HashMap::new();
+    let mut counts = [0_usize; 128];
+    let mut eligible = Vec::new();
+    for (handle, joint) in sim.impulse_joints.iter() {
+        let moving = [joint.body1(), joint.body2()]
+            .map(|b| sim.bodies.get(b).filter(|body| !body.is_fixed()).map(|_| b));
+        let taken = moving
+            .iter()
+            .flatten()
+            .fold(0_u128, |mask, b| mask | used.get(b).copied().unwrap_or(0));
+        let free = !taken;
+        if free == 0 {
+            continue;
+        }
+        let color = match moving {
+            [Some(_), Some(_)] => free.trailing_zeros() as usize,
+            [None, None] => continue,
+            _ => 127 - free.leading_zeros() as usize,
+        };
+        for body in moving.into_iter().flatten() {
+            *used.entry(body).or_insert(0) |= 1 << color;
+        }
+        counts[color] += 1;
+        let data = &joint.data;
+        if (data.motor_axes & !data.locked_axes).is_empty()
+            && (data.limit_axes & data.coupled_axes).is_empty()
+        {
+            eligible.push((handle, color));
+        }
+    }
+    wide.extend(
+        eligible
+            .into_iter()
+            .filter(|&(_, color)| counts[color] >= WIDE_COLOR)
+            .map(|(handle, _)| handle),
+    );
+    wide
+}
+
+/// The force (newtons), and the torque about the anchor (newton metres),
+/// `joint` carried over the last substep of `substep` seconds.
+///
+/// Rapier keeps one impulse per solver row, and the impulses of the last
+/// substep only. It makes each row after the locked ones independent of them
+/// (Gram-Schmidt over the mass matrix), so the rows are rebuilt the same way
+/// before their impulses are added up.
+fn load(
+    bodies: &RigidBodySet,
+    joint: &ImpulseJoint,
+    substep: f32,
+    wide: bool,
+) -> Option<(f32, f32)> {
+    const LIN: [JointAxesMask; 3] = [
+        JointAxesMask::LIN_X,
+        JointAxesMask::LIN_Y,
+        JointAxesMask::LIN_Z,
+    ];
+    const ANG: [JointAxesMask; 3] = [
+        JointAxesMask::ANG_X,
+        JointAxesMask::ANG_Y,
+        JointAxesMask::ANG_Z,
+    ];
+    if substep <= 0.0 {
+        return None;
+    }
+    let body1 = bodies.get(joint.body1())?;
+    let body2 = bodies.get(joint.body2())?;
+    let data = &joint.data;
+    let locked = data.locked_axes;
+    let limited = data.limit_axes & !locked;
+    let motored = data.motor_axes & !locked;
+    // A spring has one row, along the line between its anchors.
+    if data.coupled_axes.intersects(JointAxesMask::LIN_AXES) {
+        let mut impulse = 0.0;
+        if motored.contains(JointAxesMask::LIN_X) {
+            impulse += data.motors[0].impulse;
+        }
+        if limited.contains(JointAxesMask::LIN_X) {
+            impulse += data.limits[0].impulse;
+        }
+        return Some((impulse.abs() / substep, 0.0));
+    }
+
+    let frame1 = *body1.position() * data.local_frame1;
+    let frame2 = *body2.position() * data.local_frame2;
+    let axes = [Vector::X, Vector::Y, Vector::Z].map(|axis| frame1.rotation * axis);
+    // Where the first body is pushed: the second's anchor along free axes.
+    let apart = frame2.translation - frame1.translation;
+    let mut at = frame2.translation;
+    for (i, mask) in LIN.into_iter().enumerate() {
+        if locked.contains(mask) {
+            at -= axes[i] * apart.dot(axes[i]);
+        }
+    }
+    let r1 = at - body1.center_of_mass();
+    let r2 = frame2.translation - body2.center_of_mass();
+    let linear = |i: usize, impulse: f32| Direction {
+        lin: axes[i],
+        ang1: r1.cross(axes[i]),
+        ang2: r2.cross(axes[i]),
+        impulse,
+    };
+    let angular = |axis: Vector, impulse: f32| Direction {
+        lin: Vector::ZERO,
+        ang1: axis,
+        ang2: axis,
+        impulse,
+    };
+
+    let mut rows = Vec::with_capacity(12);
+    // The wide form locks the positions first, the other the angles.
+    for angles in if wide { [false, true] } else { [true, false] } {
+        for i in 0..3 {
+            // A locked angle's row is half the axis long.
+            if angles && locked.contains(ANG[i]) {
+                rows.push(angular(axes[i] * 0.5, joint.impulses[3 + i]));
+            } else if !angles && locked.contains(LIN[i]) {
+                rows.push(linear(i, joint.impulses[i]));
+            }
+        }
+    }
+    let locks = rows.len();
+    for (i, mask) in ANG.into_iter().enumerate() {
+        if limited.contains(mask) {
+            rows.push(angular(axes[i], data.limits[3 + i].impulse));
+        }
+    }
+    for (i, mask) in LIN.into_iter().enumerate() {
+        if limited.contains(mask) {
+            rows.push(linear(i, data.limits[i].impulse));
+        }
+    }
+
+    let (mass1, mass2) = (body1.mass_properties(), body2.mass_properties());
+    let inv_mass = mass1.effective_inv_mass + mass2.effective_inv_mass;
+    let inertia1 = mass1.effective_world_inv_inertia;
+    let inertia2 = mass2.effective_world_inv_inertia;
+    let dot = |a: Direction, b: Direction| {
+        a.lin.dot(inv_mass * b.lin)
+            + (inertia1 * a.ang1).dot(b.ang1)
+            + (inertia2 * a.ang2).dot(b.ang2)
+    };
+    for j in 0..locks {
+        let base = rows[j];
+        let length = dot(base, base);
+        if length == 0.0 {
+            continue;
+        }
+        for other in &mut rows[j + 1..] {
+            let share = dot(*other, base) / length;
+            other.lin -= base.lin * share;
+            other.ang1 -= base.ang1 * share;
+            other.ang2 -= base.ang2 * share;
+        }
+    }
+    // Motor rows are solved as they are.
+    for (i, mask) in ANG.into_iter().enumerate() {
+        if motored.contains(mask) {
+            rows.push(angular(axes[i], data.motors[3 + i].impulse));
+        }
+    }
+    for (i, mask) in LIN.into_iter().enumerate() {
+        if motored.contains(mask) {
+            rows.push(linear(i, data.motors[i].impulse));
+        }
+    }
+
+    let mut force = Vector::ZERO;
+    let mut turn = Vector::ZERO;
+    for row in rows {
+        force += row.lin * row.impulse;
+        turn += row.ang1 * row.impulse;
+    }
+    // What is left of the turning once the force at the anchor is taken out.
+    let torque = turn - r1.cross(force);
+    Some((force.length() / substep, torque.length() / substep))
+}
+
+/// Remove every joint that carried more than its `break_force` in the last
+/// step.
+fn break_overloaded(sim: &mut Sim, out: &mut Output) {
+    let substep = sim.substep_seconds();
     sim.with_state::<State, _>(|state, sim| {
+        let breakable = |w: &Wanted| w.row.cfg.break_force > 0.0 && w.joint.is_some();
+        if !state.joints.values().any(breakable) {
+            return;
+        }
+        let wide = wide_joints(sim);
         for (&instance, wanted) in &mut state.joints {
             let limit = wanted.row.cfg.break_force;
             let Some((handle, _)) = wanted.joint else {
@@ -351,12 +690,15 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             if limit <= 0.0 {
                 continue;
             }
-            let Some(joint) = sim.impulse_joints.get(handle) else {
+            let Some((force, torque)) = sim
+                .impulse_joints
+                .get(handle)
+                .and_then(|joint| load(&sim.bodies, joint, substep, wide.contains(&handle)))
+            else {
                 continue;
             };
-            let i = joint.impulses;
-            let load = (i[0] * i[0] + i[1] * i[1] + i[2] * i[2]).sqrt() / seconds.max(f32::EPSILON);
-            if load > limit {
+            if force > limit {
+                tracing::debug!(force, torque, limit, "joint broke");
                 disconnect(sim, wanted);
                 wanted.broken = true;
                 out.events.push(PhysEvent {
@@ -370,6 +712,15 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     });
 }
 
+/// The load of every step but a run's last is read before the next one.
+fn before_step(sim: &mut Sim, out: &mut Output) {
+    break_overloaded(sim, out);
+}
+
+fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
+    break_overloaded(sim, out);
+}
+
 inventory::submit! {
     PhysicsBehavior {
         name: "joint",
@@ -378,7 +729,7 @@ inventory::submit! {
         read,
         apply,
         settle: Some(settle),
-        before_step: None,
+        before_step: Some(before_step),
         after_steps: Some(after_steps),
         write_back: None,
     }
@@ -387,6 +738,7 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
 
     #[test]
     fn limits_are_ordered_and_optional() {
@@ -405,5 +757,308 @@ mod tests {
         assert_eq!(j.unit_axis(), [1.0, 0.0, 0.0]);
         j.axis = [0.0, 3.0, 4.0];
         assert_eq!(j.unit_axis(), [0.0, 0.6, 0.8]);
+    }
+
+    /// A free 1 m cube of 1 kg (it weighs 9.81 N) for `owner` at `at`.
+    fn cube(sim: &mut Sim, owner: Entity, at: [f32; 3], turned: [f32; 3]) -> RigidBodyHandle {
+        let body = RigidBodyBuilder::dynamic()
+            .translation(vector(at))
+            .rotation(vector(turned))
+            .build();
+        let body = sim.insert_body(owner, body);
+        let collider = ColliderBuilder::cuboid(0.5, 0.5, 0.5).density(1.0).build();
+        sim.colliders
+            .insert_with_parent(collider, body, &mut sim.bodies);
+        body
+    }
+
+    fn add(sim: &mut Sim, instance: Entity, owner: Entity, cfg: JointComponent, moved: bool) {
+        let rows = Rows {
+            replace: false,
+            upsert: vec![Row {
+                instance,
+                owner,
+                transform: Default::default(),
+                moved,
+                cfg,
+            }],
+            remove: Vec::new(),
+        };
+        apply(
+            sim,
+            Box::new(JointPart {
+                rows: Some(rows),
+                connected: HashMap::new(),
+                retargets: Vec::new(),
+            }),
+        );
+    }
+
+    /// A joint from a cube at `at` to the world point `offset` from it, on the
+    /// cube's own point there.
+    fn to_world(kind: JointKind, at: [f32; 3], offset: [f32; 3]) -> JointComponent {
+        JointComponent {
+            kind,
+            anchor: offset,
+            connected_anchor: [at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]],
+            ..Default::default()
+        }
+    }
+
+    fn run(sim: &mut Sim, frames: usize) -> usize {
+        (0..frames)
+            .map(|_| {
+                sim.run(Vec::new(), 1.0 / 60.0)
+                    .events
+                    .iter()
+                    .filter(|e| e.spec == JOINT_BROKEN)
+                    .count()
+            })
+            .sum()
+    }
+
+    fn jointed(sim: &mut Sim, instance: Entity) -> bool {
+        sim.with_state::<State, _>(|state, _| state.joints[&instance].joint.is_some())
+    }
+
+    /// (force, torque) the joint of `instance` carries.
+    fn held(sim: &mut Sim, instance: Entity) -> (f32, f32) {
+        let substep = sim.substep_seconds();
+        sim.with_state::<State, _>(|state, sim| {
+            let (handle, _) = state.joints[&instance].joint.expect("joined");
+            let wide = wide_joints(sim).contains(&handle);
+            let joint = sim.impulse_joints.get(handle).unwrap();
+            load(&sim.bodies, joint, substep, wide).unwrap()
+        })
+    }
+
+    fn assert_near(got: f32, want: f32, what: &str) {
+        assert!(
+            (got - want).abs() <= (want * 0.15).max(0.5),
+            "{what}: {got}, expected {want}"
+        );
+    }
+
+    /// One cube on one joint, at rest: (force, torque).
+    fn rest_load(cfg: impl FnOnce([f32; 3]) -> JointComponent) -> (f32, f32) {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let at = [0.0, 5.0, 0.0];
+        cube(&mut sim, owner, at, [0.0; 3]);
+        add(&mut sim, instance, owner, cfg(at), false);
+        run(&mut sim, 120);
+        held(&mut sim, instance)
+    }
+
+    /// The anchor 2 m to the side of a 9.81 N cube: 9.81 N and 19.62 Nm.
+    const ASIDE: [f32; 3] = [-2.0, 0.0, 0.0];
+
+    #[test]
+    fn a_weld_carries_the_weight_and_its_moment() {
+        let (force, torque) = rest_load(|at| to_world(JointKind::Fixed, at, ASIDE));
+        assert_near(force, 9.81, "force");
+        assert_near(torque, 19.62, "torque");
+    }
+
+    #[test]
+    fn a_hinge_and_a_slider_carry_the_weight_and_its_moment() {
+        for (kind, axis) in [
+            (JointKind::Hinge, [0.0, 1.0, 0.0]),
+            (JointKind::Slider, [1.0, 0.0, 0.0]),
+        ] {
+            let (force, torque) = rest_load(|at| JointComponent {
+                axis,
+                ..to_world(kind, at, ASIDE)
+            });
+            assert_near(force, 9.81, "force");
+            assert_near(torque, 19.62, "torque");
+        }
+    }
+
+    #[test]
+    fn a_ball_socket_and_a_spring_carry_the_weight_alone() {
+        let (force, torque) = rest_load(|at| to_world(JointKind::BallSocket, at, [0.0, 2.0, 0.0]));
+        assert_near(force, 9.81, "ball force");
+        assert_near(torque, 0.0, "ball torque");
+        // Stretched by mg / k = 0.0981 at rest.
+        let (force, _) = rest_load(|at| JointComponent {
+            kind: JointKind::Spring,
+            connected_anchor: [at[0], at[1] + 1.0981, at[2]],
+            ..Default::default()
+        });
+        assert_near(force, 9.81, "spring force");
+    }
+
+    #[test]
+    fn what_a_limit_holds_counts_too() {
+        // A slider along gravity resting on its stop.
+        let (force, _) = rest_load(|at| JointComponent {
+            axis: [0.0, 1.0, 0.0],
+            limits_enabled: true,
+            limit_min: -0.1,
+            limit_max: 0.1,
+            ..to_world(JointKind::Slider, at, [0.0; 3])
+        });
+        assert_near(force, 9.81, "slider force");
+        // A hinge gravity turns, resting on its stop.
+        let (force, torque) = rest_load(|at| JointComponent {
+            axis: [0.0, 0.0, 1.0],
+            limits_enabled: true,
+            limit_min: -1.0,
+            limit_max: 1.0,
+            ..to_world(JointKind::Hinge, at, ASIDE)
+        });
+        assert_near(force, 9.81, "hinge force");
+        assert_near(torque, 19.62, "hinge torque");
+    }
+
+    #[test]
+    fn many_joints_solved_together_are_read_the_same() {
+        let mut world = World::new();
+        let mut sim = Sim::default();
+        let joints: Vec<Entity> = (0..70)
+            .map(|i| {
+                let (instance, owner) = (world.spawn(), world.spawn());
+                let at = [i as f32 * 5.0, 5.0, 0.0];
+                cube(&mut sim, owner, at, [0.0; 3]);
+                add(
+                    &mut sim,
+                    instance,
+                    owner,
+                    to_world(JointKind::Fixed, at, ASIDE),
+                    false,
+                );
+                instance
+            })
+            .collect();
+        run(&mut sim, 60);
+        assert_eq!(wide_joints(&sim).len(), 70);
+        for instance in joints {
+            let (force, torque) = held(&mut sim, instance);
+            assert_near(force, 9.81, "force");
+            assert_near(torque, 19.62, "torque");
+        }
+    }
+
+    #[test]
+    fn a_joint_breaks_over_its_break_force_in_newtons() {
+        for (kind, limit, breaks) in [
+            (JointKind::Fixed, 8.0, true),
+            (JointKind::Fixed, 12.0, false),
+            (JointKind::Spring, 8.0, true),
+            (JointKind::Spring, 12.0, false),
+        ] {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let at = [0.0, 5.0, 0.0];
+            cube(&mut sim, owner, at, [0.0; 3]);
+            let mut cfg = to_world(kind, at, ASIDE);
+            if kind == JointKind::Spring {
+                cfg.anchor = [0.0; 3];
+                cfg.connected_anchor = [0.0, at[1] + 1.0981, 0.0];
+                // Well damped, so that starting at rest it stays there.
+                cfg.damping = 20.0;
+            }
+            cfg.break_force = limit;
+            add(&mut sim, instance, owner, cfg, false);
+            assert_eq!(run(&mut sim, 60), usize::from(breaks), "{kind:?} {limit}");
+            assert_eq!(jointed(&mut sim, instance), !breaks, "{kind:?} {limit}");
+        }
+    }
+
+    #[test]
+    fn a_broken_joint_stays_broken_until_it_is_edited() {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let at = [0.0, 5.0, 0.0];
+        cube(&mut sim, owner, at, [0.0; 3]);
+        let mut cfg = to_world(JointKind::Fixed, at, [0.0; 3]);
+        cfg.break_force = 5.0;
+        add(&mut sim, instance, owner, cfg.clone(), false);
+        assert_eq!(run(&mut sim, 10), 1);
+        // The object moving sends the same row again.
+        add(&mut sim, instance, owner, cfg.clone(), true);
+        assert!(!jointed(&mut sim, instance));
+        cfg.break_force = 500.0;
+        add(&mut sim, instance, owner, cfg, false);
+        assert!(jointed(&mut sim, instance));
+    }
+
+    #[test]
+    fn a_weld_holds_a_turned_object_as_it_was_placed() {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let at = [0.0, 5.0, 0.0];
+        let body = cube(&mut sim, owner, at, [0.0, 0.0, 1.2]);
+        let placed = *sim.bodies[body].rotation();
+        add(
+            &mut sim,
+            instance,
+            owner,
+            to_world(JointKind::Fixed, at, [0.0; 3]),
+            false,
+        );
+        run(&mut sim, 60);
+        let turned = sim.bodies[body].rotation().angle_between(placed);
+        assert!(turned < 0.02, "turned by {turned}");
+    }
+
+    #[test]
+    fn a_joint_to_its_own_object_is_not_made() {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        cube(&mut sim, owner, [0.0; 3], [0.0; 3]);
+        let mut cfg = JointComponent::default();
+        cfg.connected_object = "me".into();
+        add(&mut sim, instance, owner, cfg, false);
+        apply(
+            &mut sim,
+            Box::new(JointPart {
+                rows: None,
+                connected: HashMap::new(),
+                retargets: vec![(instance, owner)],
+            }),
+        );
+        assert!(!jointed(&mut sim, instance));
+    }
+
+    #[test]
+    fn a_waiting_joint_finds_an_object_spawned_later() {
+        let mut world = World::new();
+        let mut sim = Sim::default();
+        let owner = world.spawn();
+        let instance =
+            attachments::spawn_instance(&mut world, owner, NewInstance::new("test")).unwrap();
+        let mut cfg = JointComponent::default();
+        cfg.connected_object = "post".into();
+        world.insert(instance, cfg);
+        cube(&mut sim, owner, [0.0; 3], [0.0; 3]);
+        let touched = |changed: Vec<Entity>, moved: &HashSet<Entity>, world: &mut World| {
+            read(
+                world,
+                &Touched {
+                    rescan: false,
+                    changed,
+                    removed: Vec::new(),
+                    relinked: &[],
+                    moved,
+                },
+            )
+        };
+        let part = touched(vec![instance], &HashSet::new(), &mut world).unwrap();
+        apply(&mut sim, part);
+        assert!(!jointed(&mut sim, instance), "nothing is called post yet");
+
+        let post = world.spawn();
+        world.insert(post, Name("post".to_string()));
+        cube(&mut sim, post, [3.0, 0.0, 0.0], [0.0; 3]);
+        let part = touched(Vec::new(), &HashSet::from([post]), &mut world).unwrap();
+        apply(&mut sim, part);
+        assert!(jointed(&mut sim, instance));
     }
 }

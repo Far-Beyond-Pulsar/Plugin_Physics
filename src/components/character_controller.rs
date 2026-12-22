@@ -7,7 +7,7 @@ use pulsar_scenedb::{component_id, Entity, World};
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
 };
-use rapier3d::parry::query::DefaultQueryDispatcher;
+use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
 use rapier3d::pipeline::QueryFilter;
 use rapier3d::prelude::*;
 
@@ -194,11 +194,15 @@ struct Tracked {
     /// runs late the component still holds it, which is no script's write.
     vertical_seen: f32,
     grounded: bool,
+    /// The kinematic body it stood on after its last move.
+    platform: Option<RigidBodyHandle>,
 }
 
 #[derive(Default)]
 struct State {
     controllers: HashMap<Entity, Tracked>,
+    /// Where each stood-on platform was before the first step of this run.
+    platform_starts: HashMap<RigidBodyHandle, Pose>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
@@ -318,6 +322,7 @@ fn apply(sim: &mut Sim, part: Part) {
                 vertical_token: row.cfg.vertical_velocity,
                 vertical_seen: row.cfg.vertical_velocity,
                 grounded: row.cfg.grounded,
+                platform: None,
                 cfg: row.cfg,
             };
             dress(sim, &tracked);
@@ -435,6 +440,71 @@ fn push(sim: &mut Sim, cfg: &CharacterControllerComponent, hits: &[CharacterColl
     }
 }
 
+/// Note where the platforms are before they move.
+fn before_step(sim: &mut Sim, _out: &mut Output) {
+    sim.with_state::<State, _>(|state, sim| {
+        for platform in state.controllers.values().filter_map(|t| t.platform) {
+            if let Some(body) = sim.bodies.get(platform) {
+                state
+                    .platform_starts
+                    .entry(platform)
+                    .or_insert(*body.position());
+            }
+        }
+    });
+}
+
+/// How far the platform under the point `feet` took it in this run's steps,
+/// less what the controller's own move adds for it.
+///
+/// Rapier carries a character by the platform's velocity now. A platform
+/// moved by its transform reaches its target in the first step of a run and is
+/// still in the rest, so after two steps or more that velocity is zero.
+fn carry(
+    sim: &Sim,
+    platform: RigidBodyHandle,
+    start: &Pose,
+    feet: Vector,
+    seconds: f32,
+) -> Vector {
+    let Some(body) = sim.bodies.get(platform) else {
+        return Vector::ZERO;
+    };
+    let moved = body
+        .position()
+        .transform_point(start.inverse_transform_point(feet))
+        - feet;
+    moved - body.velocity_at_point(feet) * seconds
+}
+
+/// The kinematic body right under a capsule standing at `position`.
+fn platform_under(
+    sim: &Sim,
+    t: &Tracked,
+    body: RigidBodyHandle,
+    position: &Pose,
+) -> Option<RigidBodyHandle> {
+    let dispatcher = DefaultQueryDispatcher;
+    let queries = sim.broad_phase.as_query_pipeline(
+        &dispatcher,
+        &sim.bodies,
+        &sim.colliders,
+        walls(sim, t, body),
+    );
+    let (under, _) = queries.cast_shape(
+        position,
+        -Vector::Y,
+        &t.capsule.standing(t.feet),
+        ShapeCastOptions {
+            max_time_of_impact: t.cfg.skin_width.max(0.001) + 0.05,
+            ..ShapeCastOptions::default()
+        },
+    )?;
+    let platform = sim.colliders.get(under)?.parent()?;
+    let kind = sim.bodies.get(platform)?.body_type();
+    (kind == RigidBodyType::KinematicPositionBased).then_some(platform)
+}
+
 /// One controller's results.
 struct MoveOut {
     owner: Entity,
@@ -463,11 +533,20 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 t.vertical = 0.0;
             }
             t.vertical += sim.gravity[1] * cfg.gravity_scale * seconds;
-            let desired = vector([
+            let feet = position.translation - Vector::Y * t.feet;
+            let carried = t
+                .platform
+                .and_then(|platform| {
+                    let start = state.platform_starts.get(&platform)?;
+                    Some(carry(sim, platform, start, feet, seconds))
+                })
+                .unwrap_or(Vector::ZERO);
+            let walk = vector([
                 cfg.desired_velocity[0] * seconds,
                 (cfg.desired_velocity[1] + t.vertical) * seconds,
                 cfg.desired_velocity[2] * seconds,
             ]);
+            let desired = walk + carried;
             let shape = t.capsule.standing(t.feet);
             let dispatcher = DefaultQueryDispatcher;
             let queries = sim.broad_phase.as_query_pipeline(
@@ -498,8 +577,14 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             }
             let r = position.rotation;
             let rotation = euler_degrees_from_quat([r.x, r.y, r.z, r.w]);
+            let target = pose(new_position, rotation);
+            t.platform = if movement.grounded {
+                platform_under(sim, t, handle, &target)
+            } else {
+                None
+            };
             if let Some(body) = sim.bodies.get_mut(handle) {
-                body.set_next_kinematic_position(pose(new_position, rotation));
+                body.set_next_kinematic_position(target);
             }
 
             if movement.grounded != t.grounded {
@@ -525,6 +610,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 capsule_height: t.capsule.height,
             });
         }
+        state.platform_starts.clear();
     });
     if !results.is_empty() {
         out.batches.push((NAME, Box::new(results)));
@@ -564,7 +650,7 @@ inventory::submit! {
         read,
         apply,
         settle: Some(settle),
-        before_step: None,
+        before_step: Some(before_step),
         after_steps: Some(after_steps),
         write_back: Some(write_back),
     }
@@ -612,5 +698,46 @@ mod tests {
         // A script jumps.
         apply(&mut sim, row(instance, owner, 5.0));
         assert_eq!(speed(&mut sim), 5.0);
+    }
+
+    /// A character rides a kinematic platform whether a run has one step or
+    /// two.
+    #[test]
+    fn a_character_rides_a_moving_platform_at_any_frame_rate() {
+        for frame in [1.0 / 60.0, 1.0 / 30.0] {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let platform = sim.insert_body(
+                world.spawn(),
+                RigidBodyBuilder::kinematic_position_based().build(),
+            );
+            let slab = ColliderBuilder::cuboid(20.0, 0.5, 5.0).build();
+            sim.colliders
+                .insert_with_parent(slab, platform, &mut sim.bodies);
+            // Standing on the slab's top, at 0.5.
+            let mut start = row(instance, owner, 0.0)
+                .downcast::<Rows<CharacterControllerComponent>>()
+                .unwrap();
+            start.upsert[0].transform.position = [-10.0, 1.42, 0.0];
+            apply(&mut sim, start);
+            let body = sim.owner_body[&owner];
+            for _ in 0..30 {
+                sim.run(Vec::new(), frame);
+            }
+            let from = sim.bodies[body].translation().x;
+            // 3 m/s for two seconds.
+            let frames = (2.0 / frame).round() as usize;
+            for i in 1..=frames {
+                let to = Vector::new(3.0 * frame * i as f32, 0.0, 0.0);
+                sim.bodies[platform].set_next_kinematic_translation(to);
+                sim.run(Vec::new(), frame);
+            }
+            for _ in 0..5 {
+                sim.run(Vec::new(), frame);
+            }
+            let ridden = sim.bodies[body].translation().x - from;
+            assert!((5.4..6.4).contains(&ridden), "{frame}: rode {ridden}");
+        }
     }
 }
