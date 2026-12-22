@@ -29,13 +29,15 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 | Editors | A Physics Material editor and a Collision Layers editor, one per asset type |
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
 | Events | Eleven events in Gamma's `physics` namespace, hookable from scripts |
+| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them |
 | Queries and pushes | Rays, sweeps, overlaps, impulses, forces and blasts, for Rust, scripts and Blueprints |
 | Profiler | `Physics::*` scopes in the editor's flamegraph |
 
 The crate (`physics_plugin`) is the plugin's root crate: `src/registrations.rs`
 is the one place it submits what it contributes (the component classes, the
-water hitbox rows, the simulation's component tick, the events offered to
-scripts and, with the `editor` feature, the editor provider). Beside it,
+water hitbox rows, the simulation's component tick, its still colliders as solid
+ground, the events offered to scripts and, with the `editor` feature, the editor
+provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
 pushing the simulated scene (`physics_api::world`), and the `.physasset`
 skeletal physics schema (the animation plugin's editor draws rigs and checks
@@ -446,6 +448,7 @@ stops with the last component and with the session.
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
+| `src/solids.rs` | The still colliders as solid ground for the rest of the engine (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |
 | `src/queries.rs` | Rays, sweeps and overlaps, and the snapshots they are answered from |
 | `src/pushes.rs` | Impulses, forces and blasts, applied at the start of a run |

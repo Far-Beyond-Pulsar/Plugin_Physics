@@ -46,6 +46,7 @@ pub mod registrations;
 mod runtime;
 mod settings;
 mod sim;
+pub mod solids;
 mod surfaces;
 pub use components::*;
 #[cfg(feature = "editor")]

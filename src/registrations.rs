@@ -93,6 +93,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         level_ended: crate::runtime::level_ended,
     });
 
+    // Fixed colliders are solid ground for whoever simulates on it (fluids).
+    p.add(pulsar_solids::SolidsRegistration {
+        origin: p.origin(),
+        name: "physics.colliders",
+        sources: crate::solids::sources,
+    });
+
     // An edited material or layer table reaches a running simulation.
     p.add(engine_backend::scene::game_hooks::AssetChangedRegistration {
         origin: p.origin(),
