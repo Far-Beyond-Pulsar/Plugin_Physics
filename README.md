@@ -35,8 +35,9 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 
 The crate (`physics_plugin`) is the plugin's root crate: `src/registrations.rs`
 is the one place it submits what it contributes (the component classes, the
-water hitbox rows, the simulation's component tick, its still
-colliders as solid ground, the events offered to scripts and, with the `editor` feature, the editor provider). Beside it,
+water hitbox rows, the simulation's component tick, its still colliders as solid
+ground, the events offered to scripts and, with the `editor` feature, the editor
+provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
 pushing the simulated scene (`physics_api::world`), and the `.physasset`
 skeletal physics schema (the animation plugin's editor draws rigs and checks

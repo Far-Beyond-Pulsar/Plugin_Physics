@@ -418,7 +418,8 @@ mod tests {
         close(&open(&solids, 0.5, 0.5), &[[0.5, SKY]]);
 
         changed.clear();
-        sim.colliders[handle].set_translation(Vector::new(0.0, 3.0, 0.0));
+        let collider = sim.colliders.get_mut(handle).expect("it is in");
+        collider.set_translation(Vector::new(0.0, 3.0, 0.0));
         solids.note(&sim);
         let cursor = solids.changes(cursor, &mut changed);
         assert_eq!(
