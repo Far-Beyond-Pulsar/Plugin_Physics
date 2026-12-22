@@ -68,7 +68,7 @@ pub struct InteractionPanel {
 dock_panel!(
     InteractionPanel,
     "physics-material-interactions",
-    "Interactions"
+    rust_i18n::t!("Physics.Interactions.Title").to_string()
 );
 
 impl InteractionPanel {
@@ -84,7 +84,7 @@ impl InteractionPanel {
     fn sort_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: String,
         by: SortBy,
         cx: &mut Context<Self>,
     ) -> Button {
@@ -147,10 +147,11 @@ fn meter(
                 .text_color(theme.foreground.opacity(0.9))
                 .child(value),
         )
-        .children(
-            rule.filter(|r| *r != CombineRule::Average)
-                .map(|r| Tag::secondary().small().child(r.label())),
-        )
+        .children(rule.filter(|r| *r != CombineRule::Average).map(|r| {
+            Tag::secondary()
+                .small()
+                .child(crate::editors::labels::rule(r))
+        }))
 }
 
 impl Render for InteractionPanel {
@@ -170,19 +171,19 @@ impl Render for InteractionPanel {
             .border_color(theme.border.opacity(0.6))
             .child(div().w(px(150.0)).child(self.sort_button(
                 "sort-name",
-                "Surface",
+                rust_i18n::t!("Physics.Interactions.Surface").to_string(),
                 SortBy::Name,
                 cx,
             )))
             .child(div().flex_1().min_w(px(120.0)).child(self.sort_button(
                 "sort-friction",
-                "Friction",
+                rust_i18n::t!("Physics.Interactions.Friction").to_string(),
                 SortBy::Friction,
                 cx,
             )))
             .child(div().flex_1().min_w(px(120.0)).child(self.sort_button(
                 "sort-restitution",
-                "Restitution",
+                rust_i18n::t!("Physics.Interactions.Restitution").to_string(),
                 SortBy::Restitution,
                 cx,
             )));
@@ -233,8 +234,14 @@ impl Render for InteractionPanel {
             .bg(theme.sidebar)
             .child(panel_header(
                 IconName::Table,
-                "Interactions",
-                Some(caption("this material against each preset", cx).into_any_element()),
+                rust_i18n::t!("Physics.Interactions.Title").to_string(),
+                Some(
+                    caption(
+                        rust_i18n::t!("Physics.Interactions.Subtitle").to_string(),
+                        cx,
+                    )
+                    .into_any_element(),
+                ),
                 cx,
             ))
             .child(header)
@@ -259,7 +266,11 @@ pub struct MassPanel {
     _subscriptions: Vec<Subscription>,
 }
 
-dock_panel!(MassPanel, "physics-material-mass", "Mass");
+dock_panel!(
+    MassPanel,
+    "physics-material-mass",
+    rust_i18n::t!("Physics.Mass.Title").to_string()
+);
 
 impl MassPanel {
     pub fn new(doc: Doc, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -327,7 +338,7 @@ impl Render for MassPanel {
                 .text_color(theme.foreground)
                 .child(text)
         };
-        let dim_input = |input: &Entity<InputState>, label: &'static str| {
+        let dim_input = |input: &Entity<InputState>, label: String| {
             v_flex()
                 .gap_0p5()
                 .w(px(86.0))
@@ -336,19 +347,22 @@ impl Render for MassPanel {
         };
 
         // The same volume in a few reference materials, for scale.
-        let reference: Vec<(String, f32, bool)> =
-            std::iter::once(("This material".to_string(), box_mass, true))
-                .chain(
-                    ["Wood", "Concrete", "Aluminium", "Steel"]
+        let reference: Vec<(String, f32, bool)> = std::iter::once((
+            rust_i18n::t!("Physics.Mass.ThisMaterial").to_string(),
+            box_mass,
+            true,
+        ))
+        .chain(
+            ["Wood", "Concrete", "Aluminium", "Steel"]
+                .iter()
+                .filter_map(|name| {
+                    PRESETS
                         .iter()
-                        .filter_map(|name| {
-                            PRESETS
-                                .iter()
-                                .find(|p| p.name == *name)
-                                .map(|p| (p.name.to_string(), p.density * volume, false))
-                        }),
-                )
-                .collect();
+                        .find(|p| p.name == *name)
+                        .map(|p| (p.name.to_string(), p.density * volume, false))
+                }),
+        )
+        .collect();
         let heaviest = reference
             .iter()
             .map(|(_, m, _)| *m)
@@ -399,59 +413,81 @@ impl Render for MassPanel {
                     )
             }));
 
-        let body =
-            h_flex()
-                .w_full()
-                .p_3()
-                .gap_4()
-                .flex_wrap()
-                .items_start()
-                .child(
-                    v_flex()
-                        .gap_2()
-                        .child(caption("Box (metres)", cx))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(dim_input(&self.size[0], "X"))
-                                .child(dim_input(&self.size[1], "Y"))
-                                .child(dim_input(&self.size[2], "Z")),
-                        )
-                        .child(mono(format!("{volume:.3} m³  →  {box_mass:.2} kg")))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(dim_input(&self.radius, "Sphere radius"))
-                                .child(mono(format!("{sphere_mass:.2} kg"))),
-                        ),
-                )
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w(px(260.0))
-                        .gap_2()
-                        .child(caption("Same box, other materials", cx))
-                        .child(bars)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .items_center()
-                                .child(if material.floats() {
-                                    Tag::info().small().child("Floats").into_any_element()
-                                } else {
-                                    Tag::secondary().small().child("Sinks").into_any_element()
-                                })
-                                .child(div().text_xs().text_color(theme.muted_foreground).child(
-                                    format!("the same volume of water weighs {water:.1} kg"),
-                                )),
-                        ),
-                );
+        let body = h_flex()
+            .w_full()
+            .p_3()
+            .gap_4()
+            .flex_wrap()
+            .items_start()
+            .child(
+                v_flex()
+                    .gap_2()
+                    .child(caption(rust_i18n::t!("Physics.Mass.Box").to_string(), cx))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .child(dim_input(&self.size[0], "X".to_string()))
+                            .child(dim_input(&self.size[1], "Y".to_string()))
+                            .child(dim_input(&self.size[2], "Z".to_string())),
+                    )
+                    .child(mono(format!("{volume:.3} m³  →  {box_mass:.2} kg")))
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(dim_input(
+                                &self.radius,
+                                rust_i18n::t!("Physics.Mass.SphereRadius").to_string(),
+                            ))
+                            .child(mono(format!("{sphere_mass:.2} kg"))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(260.0))
+                    .gap_2()
+                    .child(caption(
+                        rust_i18n::t!("Physics.Mass.Compare").to_string(),
+                        cx,
+                    ))
+                    .child(bars)
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(if material.floats() {
+                                Tag::info()
+                                    .small()
+                                    .child(rust_i18n::t!("Physics.Mass.Floats").to_string())
+                                    .into_any_element()
+                            } else {
+                                Tag::secondary()
+                                    .small()
+                                    .child(rust_i18n::t!("Physics.Mass.Sinks").to_string())
+                                    .into_any_element()
+                            })
+                            .child(
+                                div().text_xs().text_color(theme.muted_foreground).child(
+                                    rust_i18n::t!(
+                                        "Physics.Mass.WaterWeight",
+                                        kg = format!("{water:.1}")
+                                    )
+                                    .to_string(),
+                                ),
+                            ),
+                    ),
+            );
 
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(IconName::Weight, "Mass", None, cx))
+            .child(panel_header(
+                IconName::Weight,
+                rust_i18n::t!("Physics.Mass.Title").to_string(),
+                None,
+                cx,
+            ))
             .child(
                 v_flex()
                     .id("mass-scroll")

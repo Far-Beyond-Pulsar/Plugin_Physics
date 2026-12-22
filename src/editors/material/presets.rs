@@ -23,7 +23,11 @@ pub struct PresetsPanel {
     _subscription: Subscription,
 }
 
-dock_panel!(PresetsPanel, "physics-material-presets", "Presets");
+dock_panel!(
+    PresetsPanel,
+    "physics-material-presets",
+    rust_i18n::t!("Physics.Presets.Title").to_string()
+);
 
 /// Apply `preset` to `material`: its numbers and surface, keeping the combine
 /// modes and any fields the preset knows nothing about. Notes are replaced
@@ -42,7 +46,10 @@ pub fn apply_preset(material: &mut PhysicsMaterial, preset: &Preset) {
 
 impl PresetsPanel {
     pub fn new(doc: Doc, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search presets…"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(rust_i18n::t!("Physics.MaterialPresets.Search").to_string())
+        });
         let subscription = cx.subscribe_in(
             &search,
             window,
@@ -95,7 +102,9 @@ impl PresetsPanel {
             })
             .on_click(move |_, _, cx| {
                 doc.update(cx, |d, cx| {
-                    d.edit("Apply preset", None, cx, |m| apply_preset(m, preset));
+                    d.edit("Physics.Edit.ApplyPreset", None, cx, |m| {
+                        apply_preset(m, preset)
+                    });
                 });
             })
             .child(swatch(color_of(preset.surface.tint()), 22.0, cx))
@@ -164,7 +173,7 @@ impl Render for PresetsPanel {
                         .text_size(px(10.5))
                         .font_semibold()
                         .text_color(theme.muted_foreground)
-                        .child(category.to_uppercase()),
+                        .child(crate::editors::labels::preset_category(category).to_uppercase()),
                 ),
             );
             for preset in presets {
@@ -179,8 +188,8 @@ impl Render for PresetsPanel {
                 .min_h_0()
                 .child(empty_message(
                     IconName::Search,
-                    "No presets match",
-                    "Try a surface name such as wood or metal",
+                    rust_i18n::t!("Physics.MaterialPresets.NoMatch").to_string(),
+                    rust_i18n::t!("Physics.MaterialPresets.NoMatchHint").to_string(),
                     cx,
                 ))
                 .into_any_element()
@@ -199,7 +208,7 @@ impl Render for PresetsPanel {
             .bg(theme.sidebar)
             .child(panel_header(
                 IconName::Droplet,
-                "Presets",
+                rust_i18n::t!("Physics.Presets.Title").to_string(),
                 Some(
                     Tag::secondary()
                         .small()

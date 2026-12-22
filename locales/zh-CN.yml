@@ -1,0 +1,272 @@
+Physics.Toolbar.Undo: 撤销 (Ctrl+Z)
+Physics.Toolbar.UndoNamed: 撤销%{name} (Ctrl+Z)
+Physics.Toolbar.Redo: 重做 (Ctrl+Shift+Z)
+Physics.Toolbar.RedoNamed: 重做%{name} (Ctrl+Shift+Z)
+Physics.Toolbar.Save: 保存
+Physics.Toolbar.SaveTip: 保存 (Ctrl+S)
+Physics.Toolbar.RevertTip: 放弃未保存的更改并重新加载文件
+Physics.Status.Unreadable: 无法读取
+Physics.Status.SaveFailed: 保存失败
+Physics.Status.Unsaved: 有未保存的更改
+Physics.Status.NotOnDisk: 未写入磁盘
+Physics.Status.Reloaded: 已重新加载
+Physics.Status.Saved: 已保存
+Physics.Banner.Unreadable: 无法读取此文件（%{error}）。除非重新开始，否则不会覆盖它。
+Physics.Banner.StartOver: 重新开始
+Physics.Banner.SaveFailed: 无法保存：%{error}
+Physics.Banner.Repaired: 加载时已修复：%{notes}
+Physics.Banner.Dismiss: 忽略
+Physics.Edit.StartOver: 重新开始
+Physics.Count.Issues: "%{count} 个问题"
+Physics.Count.Notes: "%{count} 条提示"
+Physics.Count.Errors: "%{count} 个错误"
+Physics.Count.Warnings: "%{count} 个警告"
+Physics.Issues.Title: 问题
+Physics.Issues.FixAll: 全部修复
+Physics.Issues.FixAllTip: 应用所有建议的修复
+Physics.Common.Delete: 删除
+Physics.Common.Duplicate: 复制副本
+Physics.Common.Add: 添加
+Physics.Common.Name: 名称
+Physics.Common.Unnamed: （未命名）
+Physics.Document.NewLayers: 新建碰撞层
+Physics.Document.NewMaterial: 新建物理材质
+Physics.Document.NewRig: 新建骨骼物理资源
+Physics.Edit.ChangeFriction: 更改摩擦力
+Physics.Edit.ChangeRestitution: 更改弹性系数
+Physics.Edit.ChangeDensity: 更改密度
+Physics.Edit.ChangeFrictionCombine: 更改摩擦力合并模式
+Physics.Edit.ChangeRestitutionCombine: 更改弹性合并模式
+Physics.Edit.ChangeSurface: 更改表面类型
+Physics.Edit.EditDescription: 编辑描述
+Physics.Edit.FixMaterial: 修复材质
+Physics.Edit.ApplyPreset: 应用预设
+Physics.Edit.ApplyLayerPreset: 应用层预设
+Physics.Edit.RenameLayer: 重命名层
+Physics.Edit.ChangeLayerColor: 更改层颜色
+Physics.Edit.ResetLayerColor: 重置层颜色
+Physics.Edit.EditLayerNotes: 编辑层备注
+Physics.Edit.ChangeCollisions: 更改碰撞关系
+Physics.Edit.ToggleCollision: 切换碰撞
+Physics.Edit.FixLayers: 修复层
+Physics.Edit.FixAllLayerIssues: 修复所有层问题
+Physics.Edit.CollideAll: 全部碰撞
+Physics.Edit.CollideNone: 全部不碰撞
+Physics.Edit.ResolveOneSided: 解决单向配对
+Physics.Edit.AddLayer: 添加层
+Physics.Edit.DeleteLayer: 删除层
+Physics.Edit.DuplicateLayer: 复制层
+Physics.Edit.ReorderLayers: 调整层顺序
+Physics.Edit.ChangeSkeletalMesh: 更改骨骼网格
+Physics.Edit.GenerateBodies: 生成骨骼刚体和关节
+Physics.Edit.ChangeShape: 更改碰撞体形状
+Physics.Edit.ChangeMotion: 更改刚体运动类型
+Physics.Edit.ResizeCollider: 调整碰撞体大小
+Physics.Edit.ChangeJointType: 更改关节类型
+Physics.Edit.ToggleJointLimits: 切换关节限制
+Physics.Edit.AdjustJointLimits: 调整关节限制
+Physics.Graph.Title: 关系图
+Physics.Graph.FocusSelected: 聚焦所选
+Physics.Graph.FocusTip: 仅显示所选层的碰撞
+Physics.Graph.NoLayersHint: 添加层以查看它们之间的关系
+Physics.Graph.Relationships: 关系
+Physics.Graph.PairCount: "%{count} 对碰撞组合"
+Physics.Graph.RingHint: 层周围的圆环表示它与自身碰撞。
+Physics.Graph.AmberHint: 琥珀色线条为单向
+Physics.Layers.NoLayers: 没有层
+Physics.Inspector.Title: 检查器
+Physics.Inspector.NamePlaceholder: 层名称
+Physics.Inspector.DescriptionPlaceholder: 此层上放置什么？
+Physics.Inspector.Color: 颜色
+Physics.Inspector.Auto: 自动
+Physics.Inspector.AutoColorTip: 按层的位置选取颜色
+Physics.Inspector.Notes: 备注
+Physics.Inspector.EngineView: 引擎看到的内容
+Physics.Inspector.EngineViewHint: 碰撞组是 32 位掩码。此层的位置即它对应的位。
+Physics.Inspector.LayerBit: 层位
+Physics.Inspector.Group: 组
+Physics.Inspector.Collides: 碰撞对象
+Physics.Inspector.Itself: "%{name}（自身）"
+Physics.Inspector.OneSided: 单向
+Physics.Inspector.CollidesWith: 与以下层碰撞
+Physics.Inspector.CollidesCount: "%{total} 层中的 %{count} 层"
+Physics.Inspector.All: 全部
+Physics.Inspector.AllTip: 与所有层碰撞
+Physics.Inspector.None: 无
+Physics.Inspector.NoneTip: 不与任何层碰撞
+Physics.Inspector.Invert: 反转
+Physics.Inspector.InvertTip: 翻转所有配对
+Physics.Inspector.Up: 上移
+Physics.Inspector.Down: 下移
+Physics.Inspector.NoSelection: 未选择层
+Physics.Inspector.NoSelectionHint: 在列表、矩阵或关系图中选择一个层
+Physics.Inspector.Bit: 位 %{bit}
+Physics.Rename.Empty: 层需要一个名称
+Physics.Rename.Duplicate: 已有其他层使用该名称
+Physics.Fix.BothCollide: 使两者碰撞
+Physics.Fix.NeitherCollide: 使两者不碰撞
+Physics.Fix.RemoveReference: 移除引用
+Physics.Fix.Rename: 重命名
+Physics.Fix.RemoveRepeats: 移除重复项
+Physics.Fix.AddDefault: 添加 Default
+Physics.Fix.TrimLayers: 保留前 %{count} 个
+Physics.Fix.ClampFriction: 限制摩擦力
+Physics.Fix.ClampRestitution: 限制弹性系数
+Physics.Fix.ResetDensity: 重置密度
+Physics.Issues.AllClear: 没有问题：所有配对都是双向的，所有名称唯一
+Physics.Issues.LayerCount: "%{count} / %{max} 层"
+Physics.Masks.Title: 掩码
+Physics.Masks.CopyRust: 复制为 Rust
+Physics.Masks.CopyRustTip: 复制每一层的 LAYER_/MASK_ 常量
+Physics.Masks.CopyTable: 复制表格
+Physics.Masks.NoLayersHint: 添加层以查看其掩码
+Physics.Masks.Bit: 位
+Physics.Masks.Layer: 层
+Physics.Masks.Group: 组
+Physics.Masks.CollidesWith: 碰撞掩码
+Physics.Masks.Partners: 对象
+Physics.List.Title: 层
+Physics.List.Filter: 筛选层…
+Physics.List.MoveUpTip: 上移 (Alt+↑)
+Physics.List.MoveDownTip: 下移 (Alt+↓)
+Physics.List.DuplicateTip: 复制副本 (Ctrl+D)
+Physics.List.DeleteTip: 删除 (Del)
+Physics.List.CollidesWithCount: 与 %{count} 个层碰撞
+Physics.List.NoLayersHint: 添加一个层以开始构建碰撞矩阵
+Physics.List.NoMatches: 无匹配项
+Physics.List.NoMatchesHint: 没有层名称包含该文本
+Physics.List.Limit: 引擎的碰撞组最多容纳 32 层
+Physics.List.AddLayer: 添加一个层
+Physics.Matrix.Title: 矩阵
+Physics.Matrix.CollideAll: 全部碰撞
+Physics.Matrix.CollideAllTip: 所有层之间互相碰撞
+Physics.Matrix.CollideNone: 全部不碰撞
+Physics.Matrix.CollideNoneTip: 任何层之间都不碰撞
+Physics.Matrix.OneSidedPairs: 单向配对：
+Physics.Matrix.MakeCollide: 使其碰撞
+Physics.Matrix.Clear: 清除
+Physics.Matrix.LegendCollide: 碰撞
+Physics.Matrix.LegendIgnore: 忽略
+Physics.Matrix.LegendOneSided: 单向
+Physics.Matrix.NoLayersHint: 添加层以填充碰撞矩阵
+Physics.Matrix.TipCollide: "%{a} 与 %{b} 会碰撞。点击切换。"
+Physics.Matrix.TipIgnore: "%{a} 与 %{b} 互相忽略。点击切换。"
+Physics.Matrix.TipOneSided: "%{a} 与 %{b} 仅单方登记（不会碰撞）。点击切换。"
+Physics.Matrix.PanelTitle: 碰撞矩阵
+Physics.Presets.Title: 预设
+Physics.Presets.LayerCount: "%{count} 层"
+Physics.Presets.Replaces: 将替换所有层。撤销 (Ctrl+Z) 可恢复原有层。
+Physics.LayerPreset.SingleName: 单层
+Physics.LayerPreset.SingleDescription: Default 层上的所有对象彼此碰撞。
+Physics.LayerPreset.ShooterName: 射击游戏
+Physics.LayerPreset.ShooterDescription: 玩家和敌人的弹丸忽略己方，拾取物和触发器只有玩家能触碰。
+Physics.LayerPreset.PlatformerName: 平台游戏
+Physics.LayerPreset.PlatformerDescription: 角色站在平台上，危险物和收集品是传感器。
+Physics.LayerPreset.VehiclesName: 载具
+Physics.LayerPreset.VehiclesDescription: 车轮只接触地形，因此车身和车轮不会相互干扰。
+Physics.LayerPreset.RpgName: 俯视角 RPG
+Physics.LayerPreset.RpgDescription: 墙壁阻挡所有对象，NPC 可相互重叠，交互区域只响应玩家。
+Physics.Interactions.Title: 相互作用
+Physics.Interactions.Subtitle: 此材质与各预设的组合
+Physics.Interactions.Surface: 表面
+Physics.Interactions.Friction: 摩擦力
+Physics.Interactions.Restitution: 弹性
+Physics.Mass.Title: 质量
+Physics.Mass.ThisMaterial: 此材质
+Physics.Mass.Box: 长方体（米）
+Physics.Mass.SphereRadius: 球体半径
+Physics.Mass.Compare: 相同体积的其他材质
+Physics.Mass.Floats: 漂浮
+Physics.Mass.Sinks: 下沉
+Physics.Mass.WaterWeight: 同体积的水重 %{kg} kg
+Physics.MaterialPresets.Search: 搜索预设…
+Physics.MaterialPresets.NoMatch: 没有匹配的预设
+Physics.MaterialPresets.NoMatchHint: 试试 wood 或 metal 之类的表面名称
+Physics.PresetCategory.Engine: 引擎
+Physics.PresetCategory.Natural: 天然
+Physics.PresetCategory.ManMade: 人造
+Physics.PresetCategory.Special: 特殊
+Physics.Preview.Title: 预览
+Physics.Preview.Itself: 自身
+Physics.Preview.Bounce: 弹跳
+Physics.Preview.BounceSubtitle: 落到表面上的小球
+Physics.Preview.Against: 对象
+Physics.Preview.DropHeight: 下落高度
+Physics.Preview.NoBounce: 不弹跳
+Physics.Preview.ManyBounces: 弹跳 48 次以上
+Physics.Preview.OneBounce: 弹跳 %{count} 次
+Physics.Preview.Bounces: 弹跳 %{count} 次
+Physics.Preview.FirstRebound: 首次回弹 %{metres} m
+Physics.Preview.NeverSettles: 永不停止
+Physics.Preview.RestsAfter: "%{seconds} 秒后静止"
+Physics.Preview.Slope: 斜坡
+Physics.Preview.SlopeSubtitle: 放在斜面上的方块
+Physics.Preview.Angle: 角度
+Physics.Preview.Slides: 滑动
+Physics.Preview.Holds: 保持不动
+Physics.Preview.HoldsUpTo: 最大 %{degrees}° 保持不动
+Physics.Preview.Acceleration: a = %{a} m/s²，2 秒滑行 %{metres} m
+Physics.Preview.Gravity: 重力
+Physics.Preview.Normal: 法向力
+Physics.Preview.Friction: 摩擦力
+Physics.Preview.NetForce: 合力
+Physics.Preview.FrictionLimit: 摩擦极限
+Physics.Properties.Title: 属性
+Physics.Properties.DescriptionPlaceholder: 此材质用于什么？
+Physics.Properties.SurfaceNamed: 表面：%{surface}
+Physics.Properties.MatchesPreset: 与预设 %{name} 一致
+Physics.Properties.SurfaceType: 表面类型
+Physics.Properties.Notes: 备注
+Physics.Properties.WeighsPerCubicMetre: 1 m³ 重 %{kg} kg
+Physics.Properties.TimesWater: 水的 %{factor} 倍
+Physics.Properties.NothingWrong: 此材质没有问题
+Physics.Properties.Material: 材质
+Physics.Properties.Friction: 摩擦力
+Physics.Properties.FrictionHint: 表面之间的抓附强度。0 为冰面，约 1 为橡胶与沥青。
+Physics.Properties.Restitution: 弹性
+Physics.Properties.RestitutionHint: 弹性：撞击后保留的速度比例。0 完全不弹，1 永不损失能量。
+Physics.Properties.Density: 密度
+Physics.Properties.DensityHint: 每立方米千克数。质量为 0 的刚体按碰撞体体积乘以该值计算质量。
+Physics.Properties.Validation: 校验
+Physics.Surface.Default: 默认
+Physics.Surface.Concrete: 混凝土
+Physics.Surface.Stone: 石头
+Physics.Surface.Dirt: 泥土
+Physics.Surface.Sand: 沙子
+Physics.Surface.Grass: 草地
+Physics.Surface.Wood: 木材
+Physics.Surface.Metal: 金属
+Physics.Surface.Glass: 玻璃
+Physics.Surface.Plastic: 塑料
+Physics.Surface.Rubber: 橡胶
+Physics.Surface.Ice: 冰
+Physics.Surface.Cloth: 布料
+Physics.Surface.Flesh: 肉体
+Physics.Combine.Average: 平均
+Physics.Combine.Min: 最小值
+Physics.Combine.Multiply: 相乘
+Physics.Combine.Max: 最大值
+Physics.Combine.AverageHint: 两值之和的一半：中性选择
+Physics.Combine.MinHint: 取较小值：更滑或更不弹的表面生效
+Physics.Combine.MultiplyHint: 两值相乘：任一为零则结果为零
+Physics.Combine.MaxHint: 取较大值：抓地力更强或更弹的表面生效
+Physics.Rig.MeshPlaceholder: 骨骼网格资源 ID
+Physics.Rig.SaveFirst: 请先将物理资源保存到项目中
+Physics.Rig.LoadingSkeleton: 正在加载骨架…
+Physics.Rig.BodyCount: "%{count} 个刚体"
+Physics.Rig.JointCount: "%{count} 个关节"
+Physics.Rig.ShrinkTip: 缩小碰撞体
+Physics.Rig.GrowTip: 放大碰撞体
+Physics.Rig.Limits: 限制 %{min}°..%{max}°
+Physics.Rig.LimitsOff: 限制已关闭
+Physics.Rig.LowerMinTip: 降低下限
+Physics.Rig.RaiseMaxTip: 提高上限
+Physics.Rig.BoneBodies: 骨骼刚体
+Physics.Rig.Joints: 关节与限制
+Physics.Rig.Overlay: 绑定姿势碰撞体叠加
+Physics.Rig.Generate: 从骨架生成
+Physics.Rig.Reload: 重新加载
+Physics.Rig.MeshId: 网格 ID
+Physics.Rig.Schematic: 绑定姿势示意图
+Physics.Rig.DuplicateAssets: 多个 .physasset 文件引用了此网格，运行时会跳过此绑定：%{paths}
+Physics.Rig.DuplicateCheckFailed: 无法检查重复的 .physasset 文件：%{error}

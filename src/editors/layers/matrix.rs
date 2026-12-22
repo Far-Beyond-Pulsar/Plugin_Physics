@@ -38,7 +38,11 @@ pub struct CollisionMatrix {
     _subscription: Subscription,
 }
 
-dock_panel!(CollisionMatrix, "physics-layers-matrix", "Matrix");
+dock_panel!(
+    CollisionMatrix,
+    "physics-layers-matrix",
+    rust_i18n::t!("Physics.Matrix.Title").to_string()
+);
 
 impl CollisionMatrix {
     pub fn new(doc: Doc, sel: Sel, cx: &mut Context<Self>) -> Self {
@@ -52,7 +56,7 @@ impl CollisionMatrix {
         }
     }
 
-    fn legend(label: &'static str, fill: Hsla, border: Hsla, cx: &App) -> impl IntoElement {
+    fn legend(label: String, fill: Hsla, border: Hsla, cx: &App) -> impl IntoElement {
         h_flex()
             .gap_1()
             .items_center()
@@ -94,39 +98,42 @@ impl Render for CollisionMatrix {
             .border_color(theme.border.opacity(0.6))
             .child(
                 Button::new("matrix-all")
-                    .label("Collide all")
+                    .label(rust_i18n::t!("Physics.Matrix.CollideAll").to_string())
                     .ghost()
                     .small()
-                    .tooltip("Every layer collides with every layer")
+                    .tooltip(rust_i18n::t!("Physics.Matrix.CollideAllTip").to_string())
                     .on_click(move |_, _, cx| {
                         all_doc.update(cx, |d, cx| {
-                            d.edit("Collide all", None, cx, |s| s.collide_all())
+                            d.edit("Physics.Edit.CollideAll", None, cx, |s| s.collide_all())
                         })
                     }),
             )
             .child(
                 Button::new("matrix-none")
-                    .label("Collide none")
+                    .label(rust_i18n::t!("Physics.Matrix.CollideNone").to_string())
                     .ghost()
                     .small()
-                    .tooltip("No layer collides with any layer")
+                    .tooltip(rust_i18n::t!("Physics.Matrix.CollideNoneTip").to_string())
                     .on_click(move |_, _, cx| {
                         none_doc.update(cx, |d, cx| {
-                            d.edit("Collide none", None, cx, |s| s.collide_none())
+                            d.edit("Physics.Edit.CollideNone", None, cx, |s| s.collide_none())
                         })
                     }),
             )
             .child(toolbar_divider(cx))
-            .child(caption("One-sided pairs:", cx))
+            .child(caption(
+                rust_i18n::t!("Physics.Matrix.OneSidedPairs").to_string(),
+                cx,
+            ))
             .child(
                 Button::new("matrix-union")
-                    .label("Make them collide")
+                    .label(rust_i18n::t!("Physics.Matrix.MakeCollide").to_string())
                     .ghost()
                     .small()
                     .disabled(!one_sided)
                     .on_click(move |_, _, cx| {
                         union_doc.update(cx, |d, cx| {
-                            d.edit("Resolve one-sided pairs", None, cx, |s| {
+                            d.edit("Physics.Edit.ResolveOneSided", None, cx, |s| {
                                 s.make_symmetric(Symmetry::Union)
                             })
                         })
@@ -134,13 +141,13 @@ impl Render for CollisionMatrix {
             )
             .child(
                 Button::new("matrix-intersection")
-                    .label("Clear them")
+                    .label(rust_i18n::t!("Physics.Matrix.Clear").to_string())
                     .ghost()
                     .small()
                     .disabled(!one_sided)
                     .on_click(move |_, _, cx| {
                         inter_doc.update(cx, |d, cx| {
-                            d.edit("Resolve one-sided pairs", None, cx, |s| {
+                            d.edit("Physics.Edit.ResolveOneSided", None, cx, |s| {
                                 s.make_symmetric(Symmetry::Intersection)
                             })
                         })
@@ -148,19 +155,19 @@ impl Render for CollisionMatrix {
             )
             .child(div().flex_1())
             .child(Self::legend(
-                "collide",
+                rust_i18n::t!("Physics.Matrix.LegendCollide").to_string(),
                 theme.primary.opacity(0.85),
                 theme.primary,
                 cx,
             ))
             .child(Self::legend(
-                "ignore",
+                rust_i18n::t!("Physics.Matrix.LegendIgnore").to_string(),
                 theme.foreground.opacity(0.06),
                 theme.border,
                 cx,
             ))
             .child(Self::legend(
-                "one-sided",
+                rust_i18n::t!("Physics.Matrix.LegendOneSided").to_string(),
                 theme.warning.opacity(0.35),
                 theme.warning,
                 cx,
@@ -172,8 +179,8 @@ impl Render for CollisionMatrix {
                 .min_h_0()
                 .child(empty_message(
                     IconName::Table,
-                    "No layers",
-                    "Add layers to fill in the collision matrix",
+                    rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
+                    rust_i18n::t!("Physics.Matrix.NoLayersHint").to_string(),
                     cx,
                 ))
                 .into_any_element()
@@ -278,12 +285,17 @@ impl Render for CollisionMatrix {
                         .is_some_and(|(r, c)| i == r || j == r || i == c || j == c);
                     let doc = self.doc.clone();
                     let (a, b) = (set.layers[i].name.clone(), set.layers[j].name.clone());
-                    let what = match state {
-                        CellState::Collide => "collide",
-                        CellState::Ignore => "ignore each other",
-                        CellState::OneSided => "are listed by one side only (no collision)",
+                    let tip = match state {
+                        CellState::Collide => {
+                            rust_i18n::t!("Physics.Matrix.TipCollide", a = a, b = b).to_string()
+                        }
+                        CellState::Ignore => {
+                            rust_i18n::t!("Physics.Matrix.TipIgnore", a = a, b = b).to_string()
+                        }
+                        CellState::OneSided => {
+                            rust_i18n::t!("Physics.Matrix.TipOneSided", a = a, b = b).to_string()
+                        }
                     };
-                    let tip = format!("{a} and {b} {what}. Click to toggle.");
 
                     div()
                         .id(SharedString::from(format!("cell-{i}-{j}")))
@@ -325,7 +337,9 @@ impl Render for CollisionMatrix {
                         }))
                         .on_click(move |_, _, cx| {
                             doc.update(cx, |d, cx| {
-                                d.edit("Toggle collision", None, cx, |s| s.toggle_pair(i, j))
+                                d.edit("Physics.Edit.ToggleCollision", None, cx, |s| {
+                                    s.toggle_pair(i, j)
+                                })
                             })
                         })
                         .child(match state {
@@ -362,7 +376,12 @@ impl Render for CollisionMatrix {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(IconName::Table, "Collision matrix", None, cx))
+            .child(panel_header(
+                IconName::Table,
+                rust_i18n::t!("Physics.Matrix.PanelTitle").to_string(),
+                None,
+                cx,
+            ))
             .child(toolbar)
             .child(body)
     }

@@ -27,6 +27,7 @@ pub struct LayerInspector {
     name: Entity<InputState>,
     color: Entity<InputState>,
     description: Entity<InputState>,
+    /// A translation key.
     name_error: Option<&'static str>,
     /// The document revision and the selected layer's texts last shown.
     shown: (u64, [String; 3]),
@@ -34,14 +35,23 @@ pub struct LayerInspector {
     _subscriptions: Vec<Subscription>,
 }
 
-dock_panel!(LayerInspector, "physics-layers-inspector", "Inspector");
+dock_panel!(
+    LayerInspector,
+    "physics-layers-inspector",
+    rust_i18n::t!("Physics.Inspector.Title").to_string()
+);
 
 impl LayerInspector {
     pub fn new(doc: Doc, sel: Sel, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = cx.new(|cx| InputState::new(window, cx).placeholder("Layer name"));
+        let name = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(rust_i18n::t!("Physics.Inspector.NamePlaceholder").to_string())
+        });
         let color = cx.new(|cx| InputState::new(window, cx).placeholder("#rrggbb"));
-        let description =
-            cx.new(|cx| InputState::new(window, cx).placeholder("What lives on this layer?"));
+        let description = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(rust_i18n::t!("Physics.Inspector.DescriptionPlaceholder").to_string())
+        });
 
         let mut subscriptions = vec![cx.observe(&sel, |_, _, cx| cx.notify())];
 
@@ -64,11 +74,11 @@ impl LayerInspector {
                 }
                 let mut result = Ok(());
                 d.update(cx, |d, cx| {
-                    d.edit("Rename layer", Some("rename"), cx, |set| {
+                    d.edit("Physics.Edit.RenameLayer", Some("rename"), cx, |set| {
                         result = set.rename(i, &text)
                     })
                 });
-                this.name_error = result.err().map(|e| e.message());
+                this.name_error = result.err().map(crate::editors::labels::rename_error_key);
                 cx.notify();
             },
         ));
@@ -89,7 +99,7 @@ impl LayerInspector {
                 if let Some(rgb) = parse_hex_color(&text) {
                     let hex = hex_color(rgb);
                     d.update(cx, |d, cx| {
-                        d.edit("Change layer color", Some("color"), cx, |set| {
+                        d.edit("Physics.Edit.ChangeLayerColor", Some("color"), cx, |set| {
                             set.layers[i].color = Some(hex)
                         })
                     });
@@ -112,9 +122,12 @@ impl LayerInspector {
                 let text = input.read(cx).value().to_string();
                 if d.read(cx).asset().layers[i].description != text {
                     d.update(cx, |d, cx| {
-                        d.edit("Edit layer notes", Some("layer-notes"), cx, |set| {
-                            set.layers[i].description = text
-                        })
+                        d.edit(
+                            "Physics.Edit.EditLayerNotes",
+                            Some("layer-notes"),
+                            cx,
+                            |set| set.layers[i].description = text,
+                        )
                     });
                 }
             },
@@ -191,7 +204,7 @@ impl LayerInspector {
                 .on_click(move |_, _, cx| {
                     let hex = hex_color(rgb);
                     doc.update(cx, |d, cx| {
-                        d.edit("Change layer color", None, cx, |set| {
+                        d.edit("Physics.Edit.ChangeLayerColor", None, cx, |set| {
                             set.layers[i].color = Some(hex)
                         })
                     });
@@ -208,7 +221,10 @@ impl LayerInspector {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(caption("Name", cx))
+                    .child(caption(
+                        rust_i18n::t!("Physics.Common.Name").to_string(),
+                        cx,
+                    ))
                     .child(TextInput::new(&self.name).small())
                     .children(self.name_error.map(|e| {
                         h_flex()
@@ -219,13 +235,21 @@ impl LayerInspector {
                                     .size(px(11.0))
                                     .text_color(theme.danger),
                             )
-                            .child(div().text_xs().text_color(theme.danger).child(e))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.danger)
+                                    .child(rust_i18n::t!(e).to_string()),
+                            )
                     })),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(caption("Color", cx))
+                    .child(caption(
+                        rust_i18n::t!("Physics.Inspector.Color").to_string(),
+                        cx,
+                    ))
                     .child(
                         h_flex()
                             .gap_2()
@@ -234,15 +258,20 @@ impl LayerInspector {
                             .child(div().flex_1().child(TextInput::new(&self.color).small()))
                             .child(
                                 Button::new("layer-color-auto")
-                                    .label("Auto")
+                                    .label(rust_i18n::t!("Physics.Inspector.Auto").to_string())
                                     .ghost()
                                     .small()
-                                    .tooltip("Pick a color from the layer's position")
+                                    .tooltip(
+                                        rust_i18n::t!("Physics.Inspector.AutoColorTip").to_string(),
+                                    )
                                     .on_click(move |_, _, cx| {
                                         auto_doc.update(cx, |d, cx| {
-                                            d.edit("Reset layer color", None, cx, |set| {
-                                                set.layers[i].color = None
-                                            })
+                                            d.edit(
+                                                "Physics.Edit.ResetLayerColor",
+                                                None,
+                                                cx,
+                                                |set| set.layers[i].color = None,
+                                            )
                                         })
                                     }),
                             ),
@@ -252,7 +281,10 @@ impl LayerInspector {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(caption("Notes", cx))
+                    .child(caption(
+                        rust_i18n::t!("Physics.Inspector.Notes").to_string(),
+                        cx,
+                    ))
                     .child(TextInput::new(&self.description).small()),
             )
     }
@@ -268,7 +300,7 @@ impl LayerInspector {
                 .collect::<Vec<_>>()
                 .join(" ")
         };
-        let row = |label: &'static str, value: String| {
+        let row = |label: String, value: String| {
             h_flex()
                 .gap_2()
                 .items_baseline()
@@ -288,14 +320,27 @@ impl LayerInspector {
                 )
         };
         section(
-            "What the engine sees",
-            Some("Collision groups are 32-bit masks. This layer's position is its bit.".into()),
+            rust_i18n::t!("Physics.Inspector.EngineView").to_string(),
+            Some(
+                rust_i18n::t!("Physics.Inspector.EngineViewHint")
+                    .to_string()
+                    .into(),
+            ),
             v_flex()
                 .gap_1()
-                .child(row("Layer bit", format!("{i}  (1 << {i})")))
-                .child(row("Group", format!("0x{bit:08X}")))
-                .child(row("Collides", format!("0x{mask:08X}")))
-                .child(row("", binary(mask))),
+                .child(row(
+                    rust_i18n::t!("Physics.Inspector.LayerBit").to_string(),
+                    format!("{i}  (1 << {i})"),
+                ))
+                .child(row(
+                    rust_i18n::t!("Physics.Inspector.Group").to_string(),
+                    format!("0x{bit:08X}"),
+                ))
+                .child(row(
+                    rust_i18n::t!("Physics.Inspector.Collides").to_string(),
+                    format!("0x{mask:08X}"),
+                ))
+                .child(row(String::new(), binary(mask))),
             cx,
         )
     }
@@ -305,7 +350,7 @@ impl LayerInspector {
         let set = self.doc.read(cx).asset();
         let n = set.len();
 
-        let op_button = |id: &'static str, label: &'static str, tip: &'static str, op: RowOp| {
+        let op_button = |id: &'static str, label: String, tip: String, op: RowOp| {
             let doc = self.doc.clone();
             Button::new(id)
                 .label(label)
@@ -314,7 +359,9 @@ impl LayerInspector {
                 .tooltip(tip)
                 .on_click(move |_, _, cx| {
                     doc.update(cx, |d, cx| {
-                        d.edit("Change collisions", None, cx, |s| s.apply_row(i, op))
+                        d.edit("Physics.Edit.ChangeCollisions", None, cx, |s| {
+                            s.apply_row(i, op)
+                        })
                     })
                 })
         };
@@ -338,7 +385,9 @@ impl LayerInspector {
                         .on_click(move |checked, _, cx| {
                             let on = *checked;
                             doc.update(cx, |d, cx| {
-                                d.edit("Toggle collision", None, cx, |s| s.set_pair(i, j, on))
+                                d.edit("Physics.Edit.ToggleCollision", None, cx, |s| {
+                                    s.set_pair(i, j, on)
+                                })
                             })
                         }),
                 )
@@ -351,17 +400,30 @@ impl LayerInspector {
                         .text_sm()
                         .text_color(theme.foreground)
                         .child(if j == i {
-                            format!("{} (itself)", set.layers[j].name)
+                            rust_i18n::t!("Physics.Inspector.Itself", name = set.layers[j].name)
+                                .to_string()
                         } else {
                             set.layers[j].name.clone()
                         }),
                 )
-                .children(one_sided.then(|| Tag::warning().small().child("one-sided")))
+                .children(one_sided.then(|| {
+                    Tag::warning()
+                        .small()
+                        .child(rust_i18n::t!("Physics.Inspector.OneSided").to_string())
+                }))
         });
 
         section(
-            "Collides with",
-            Some(format!("{} of {n} layers", set.collision_count(i)).into()),
+            rust_i18n::t!("Physics.Inspector.CollidesWith").to_string(),
+            Some(
+                rust_i18n::t!(
+                    "Physics.Inspector.CollidesCount",
+                    count = set.collision_count(i),
+                    total = n
+                )
+                .to_string()
+                .into(),
+            ),
             v_flex()
                 .gap_1p5()
                 .child(
@@ -369,20 +431,20 @@ impl LayerInspector {
                         .gap_1()
                         .child(op_button(
                             "partners-all",
-                            "All",
-                            "Collide with every layer",
+                            rust_i18n::t!("Physics.Inspector.All").to_string(),
+                            rust_i18n::t!("Physics.Inspector.AllTip").to_string(),
                             RowOp::CollideWithAll,
                         ))
                         .child(op_button(
                             "partners-none",
-                            "None",
-                            "Collide with no layer",
+                            rust_i18n::t!("Physics.Inspector.None").to_string(),
+                            rust_i18n::t!("Physics.Inspector.NoneTip").to_string(),
                             RowOp::CollideWithNone,
                         ))
                         .child(op_button(
                             "partners-invert",
-                            "Invert",
-                            "Flip every pairing",
+                            rust_i18n::t!("Physics.Inspector.Invert").to_string(),
+                            rust_i18n::t!("Physics.Inspector.InvertTip").to_string(),
                             RowOp::Invert,
                         )),
                 )
@@ -414,7 +476,7 @@ impl LayerInspector {
             .child(
                 Button::new("inspector-up")
                     .icon(IconName::ArrowUp)
-                    .label("Up")
+                    .label(rust_i18n::t!("Physics.Inspector.Up").to_string())
                     .ghost()
                     .small()
                     .disabled(i == 0)
@@ -423,7 +485,7 @@ impl LayerInspector {
             .child(
                 Button::new("inspector-down")
                     .icon(IconName::ArrowDown)
-                    .label("Down")
+                    .label(rust_i18n::t!("Physics.Inspector.Down").to_string())
                     .ghost()
                     .small()
                     .disabled(i + 1 >= n)
@@ -432,7 +494,7 @@ impl LayerInspector {
             .child(
                 Button::new("inspector-duplicate")
                     .icon(IconName::Copy)
-                    .label("Duplicate")
+                    .label(rust_i18n::t!("Physics.Common.Duplicate").to_string())
                     .ghost()
                     .small()
                     .disabled(n >= MAX_LAYERS)
@@ -441,7 +503,7 @@ impl LayerInspector {
             .child(
                 Button::new("inspector-delete")
                     .icon(IconName::Trash)
-                    .label("Delete")
+                    .label(rust_i18n::t!("Physics.Common.Delete").to_string())
                     .ghost()
                     .small()
                     .on_click(move |_, _, cx| remove_layer(&del_d, &del_s, i, cx)),
@@ -457,15 +519,15 @@ impl Render for LayerInspector {
 
         let (title, badge, body): (String, Option<AnyElement>, AnyElement) = match selected {
             None => (
-                "Inspector".to_string(),
+                rust_i18n::t!("Physics.Inspector.Title").to_string(),
                 None,
                 div()
                     .flex_1()
                     .min_h_0()
                     .child(empty_message(
                         IconName::List,
-                        "No layer selected",
-                        "Pick a layer in the list, the matrix or the graph",
+                        rust_i18n::t!("Physics.Inspector.NoSelection").to_string(),
+                        rust_i18n::t!("Physics.Inspector.NoSelectionHint").to_string(),
                         cx,
                     ))
                     .into_any_element(),
@@ -478,7 +540,7 @@ impl Render for LayerInspector {
                     Some(
                         Tag::secondary()
                             .small()
-                            .child(format!("bit {i}"))
+                            .child(rust_i18n::t!("Physics.Inspector.Bit", bit = i).to_string())
                             .into_any_element(),
                     ),
                     v_flex()
