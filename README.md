@@ -134,6 +134,14 @@ nothing the object carries (a mesh, a camera) jumps: a shorter capsule loses
 its top. A taller one takes the new size once it fits, asked again every run,
 so a crouched character stays low under a ceiling and stands up past it.
 
+While its object has `pulsar_scene_model::piloted::Piloted` (a character that a
+player controls over a network), it moves by the steps it is given there and by
+nothing else, each 1/60 s long, and says how it stood after each. Asked to go
+back, it starts from that stand and plays the steps again; what is shown runs
+there over a fraction of a second. While it has
+`pulsar_scene_model::motion::Mirrored` (another machine moves it) it stays where
+it is put, and only its size and `grounded` are its own.
+
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
