@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use engine_backend::subsystems::render::helio_renderer::content_triangles;
+use engine_backend::scene::pick::content_triangles;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;

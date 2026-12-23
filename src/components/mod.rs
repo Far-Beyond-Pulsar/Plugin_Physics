@@ -8,6 +8,7 @@
 mod character_controller;
 mod collider;
 mod collider_geometry;
+#[cfg(feature = "gpu")]
 pub mod collision_source;
 mod force_field;
 mod joint;

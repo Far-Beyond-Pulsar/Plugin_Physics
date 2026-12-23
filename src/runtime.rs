@@ -1433,7 +1433,7 @@ mod tests {
     struct TestFloor;
 
     inventory::submit! {
-        engine_backend::subsystems::render::helio_renderer::PickRegistration {
+        engine_backend::scene::pick::PickRegistration {
             origin: pulsar_plugins::engine_origin!(),
             name: "physics.test_floor",
             shape: |_, _| None,
