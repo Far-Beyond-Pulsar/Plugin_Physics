@@ -4,11 +4,14 @@
 //! [`world`]: asking the simulated scene what is there (rays, sweeps,
 //! overlaps) and pushing its bodies.
 //!
+//! [`drive`]: pushing bodies inside the simulation, before each fixed step.
+//!
 //! The rest is the skeletal physics schema (`.physasset`): a rig's bodies,
 //! shapes and joints for one skeletal mesh, and their skeleton-driven
 //! defaults. The physics plugin simulates it and edits it; the animation
 //! plugin's editor draws it and checks bone edits against it.
 
+pub mod drive;
 pub mod world;
 
 use serde::{Deserialize, Serialize};

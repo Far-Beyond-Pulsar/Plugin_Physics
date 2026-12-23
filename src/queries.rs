@@ -23,7 +23,7 @@ use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
 use rapier3d::parry::query::{DefaultQueryDispatcher, QueryDispatcher, Ray as LocalRay, RayCast};
 use rapier3d::parry::shape::{
-    Ball, Capsule, CompositeShape, CompositeShapeRef, Cuboid, Shape as RapierShape,
+    Ball, Capsule, CompositeShape, CompositeShapeRef, Cuboid, Cylinder, Shape as RapierShape,
     TypedCompositeShape,
 };
 use rapier3d::prelude::{Aabb, ColliderHandle, Pose, Rotation, SharedShape, Vector};
@@ -281,6 +281,9 @@ fn shape(shape: &Shape) -> Box<dyn RapierShape> {
         }
         Shape::Capsule { radius, height } => {
             Box::new(Capsule::new_y(height.max(0.0) * 0.5, size(radius)))
+        }
+        Shape::Cylinder { radius, height } => {
+            Box::new(Cylinder::new(size(height * 0.5), size(radius)))
         }
     }
 }

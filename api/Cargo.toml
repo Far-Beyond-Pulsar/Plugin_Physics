@@ -2,7 +2,7 @@
 name = "physics_api"
 version = "0.1.0"
 edition = "2021"
-description = "The physics plugin's contracts other plugins read: asking and pushing the simulated scene (`world`), and the `.physasset` skeletal physics schema with its skeleton-driven defaults. No statics, no registrations."
+description = "The physics plugin's contracts other plugins read: asking and pushing the simulated scene (`world`), driving bodies inside its steps (`drive`), and the `.physasset` skeletal physics schema with its skeleton-driven defaults. No statics, no registrations."
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }

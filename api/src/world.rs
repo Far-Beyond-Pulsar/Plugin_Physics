@@ -106,6 +106,11 @@ pub enum Shape {
         radius: f32,
         height: f32,
     },
+    /// Along Y, `height` from end to end.
+    Cylinder {
+        radius: f32,
+        height: f32,
+    },
 }
 
 /// A shape somewhere.
