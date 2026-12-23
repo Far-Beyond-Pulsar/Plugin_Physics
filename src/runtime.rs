@@ -56,6 +56,7 @@ use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
 use physics_api::world::PhysicsHere;
+use pulsar_events::contacts::ContactChange;
 use pulsar_events::EventHub;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
@@ -81,6 +82,9 @@ const MAX_GEOMETRY_WAIT_SECONDS: f32 = 30.0;
 
 /// Events kept for a frame the game thread has not collected yet.
 const MAX_PENDING_EVENTS: usize = 10_000;
+
+/// Who the contacts this simulation reports come from.
+const PRODUCER: &str = pulsar_plugins::origin!();
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -109,6 +113,8 @@ struct Outbox {
     /// The colliders after the last run, when it changed any.
     snapshot: Option<Arc<Snapshot>>,
     events: Vec<PhysEvent>,
+    /// Never trimmed: each start is counted against its end.
+    contacts: Vec<ContactChange>,
 }
 
 #[derive(Default)]
@@ -251,6 +257,10 @@ fn new_sim(handle: &Handle, gravity: [f32; 3], config: &(SimConfig, String)) -> 
 
 impl Drop for PhysicsSession {
     fn drop(&mut self) {
+        // What was overlapping no longer is, to whoever outlives the session.
+        if let Some((hub, _)) = &self.events {
+            hub.end_contacts(PRODUCER);
+        }
         lock(&self.shared.inbox).shutdown = true;
         self.shared.wake.notify_all();
         if let Some(thread) = self.thread.take() {
@@ -371,6 +381,7 @@ fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq
             .map(|(name, batch)| (seq, name, batch)),
     );
     outbox.events.extend(output.events);
+    outbox.contacts.extend(output.contacts);
     let excess = outbox.events.len().saturating_sub(MAX_PENDING_EVENTS);
     outbox.events.drain(..excess);
 }
@@ -738,6 +749,7 @@ fn apply(
     for event in &finished.events {
         physics_events::publish(events, ids, event);
     }
+    events.report_contacts(PRODUCER, &finished.contacts);
 }
 
 fn read_parts(

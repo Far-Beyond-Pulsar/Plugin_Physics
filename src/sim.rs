@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+use pulsar_events::contacts::Impact;
 use pulsar_scenedb::Entity;
 use rapier3d::pipeline::ChannelEventCollector;
 use rapier3d::prelude::*;
@@ -47,6 +48,20 @@ pub struct ColliderInfo {
     pub sensor: bool,
     /// The surface its material names.
     pub surface: SurfaceType,
+}
+
+/// One change of contact the steps produced, in the order it happened.
+pub enum SimContact {
+    /// Shapes started or stopped touching.
+    Event(CollisionEvent),
+    /// Solid shapes that started touching a step ago, with the impact of the
+    /// two steps (contact is found a little before the shapes meet, so the
+    /// first one holds only part of it). `impact.normal` points into `a`.
+    Hit {
+        a: ColliderHandle,
+        b: ColliderHandle,
+        impact: Impact,
+    },
 }
 
 /// The project's sleeping policy on `body`: how long it rests before it
@@ -112,6 +127,13 @@ pub struct Sim {
     pub gravity: [f32; 3],
     collisions: Receiver<CollisionEvent>,
     collector: ChannelEventCollector,
+    /// What the steps saw, until [`Sim::take_contacts`].
+    contacts: Vec<SimContact>,
+    /// Solid pairs that started touching in the last step.
+    new_hits: Vec<(ColliderHandle, ColliderHandle, Impact)>,
+    /// Colliders taken away since the contacts were last read: whose they
+    /// were, for the "stopped touching" events still to come.
+    pub gone: HashMap<ColliderHandle, ColliderInfo>,
 }
 
 impl Default for Sim {
@@ -151,6 +173,9 @@ impl Default for Sim {
             gravity: GRAVITY,
             collisions,
             collector: ChannelEventCollector::new(collision_tx, force_tx),
+            contacts: Vec::new(),
+            new_hits: Vec::new(),
+            gone: HashMap::new(),
         }
     }
 }
@@ -317,9 +342,76 @@ impl Sim {
         snapshot
     }
 
-    /// Drain the collision events the last steps produced.
-    pub fn take_collisions(&mut self) -> Vec<CollisionEvent> {
-        self.collisions.try_iter().collect()
+    /// Drain what the last steps saw start and stop touching.
+    pub fn take_contacts(&mut self) -> Vec<SimContact> {
+        std::mem::take(&mut self.contacts)
+    }
+
+    /// Stop answering for `handle`, which is about to be removed.
+    pub fn forget_info(&mut self, handle: ColliderHandle) {
+        if let Some(info) = self.collider_info.remove(&handle) {
+            self.gone.insert(handle, info);
+        }
+    }
+
+    /// Read what a step saw, while its contact manifolds are current.
+    fn collect_contacts(&mut self) {
+        for (a, b, mut impact) in std::mem::take(&mut self.new_hits) {
+            if let Some(pair) = self.narrow_phase.contact_pair(a, b) {
+                if pair.has_any_active_contact() {
+                    impact.impulse += f64::from(pair.total_impulse_magnitude());
+                }
+            }
+            self.contacts.push(SimContact::Hit { a, b, impact });
+        }
+        let events: Vec<CollisionEvent> = self.collisions.try_iter().collect();
+        for event in events {
+            if event.started() && !event.sensor() {
+                let (a, b) = (event.collider1(), event.collider2());
+                let impact = self.impact(a, b);
+                self.new_hits.push((a, b, impact));
+            }
+            self.contacts.push(SimContact::Event(event));
+        }
+    }
+
+    /// Where and how hard `a` and `b` touch after the last step.
+    fn impact(&self, a: ColliderHandle, b: ColliderHandle) -> Impact {
+        let mut impact = Impact::default();
+        let Some(pair) = self.narrow_phase.contact_pair(a, b) else {
+            return impact;
+        };
+        let Some(first) = self.colliders.get(pair.collider1) else {
+            return impact;
+        };
+        let pose = *first.position();
+        let (mut point, mut normal, mut count) = (Vector::ZERO, Vector::ZERO, 0u32);
+        for manifold in pair.solver_manifolds() {
+            if manifold.data.solver_contacts.is_empty() {
+                continue;
+            }
+            normal += manifold.data.normal;
+            for contact in &manifold.points {
+                let local = manifold
+                    .subshape_pos1()
+                    .map_or(contact.local_p1, |shape| *shape * contact.local_p1);
+                point += pose * local;
+                count += 1;
+            }
+        }
+        if count > 0 {
+            let point = point / count as f32;
+            impact.point = [point.x, point.y, point.z].map(f64::from);
+        }
+        // The manifold's normal points from the first collider to the second.
+        let into_a = if pair.collider1 == a {
+            -normal.normalize_or_zero()
+        } else {
+            normal.normalize_or_zero()
+        };
+        impact.normal = [into_a.x, into_a.y, into_a.z].map(f64::from);
+        impact.impulse = f64::from(pair.total_impulse_magnitude());
+        impact
     }
 
     /// Apply the messages (`(behavior index, part)`), step for `dt` seconds
@@ -381,6 +473,7 @@ impl Sim {
                 &(),
                 &self.collector,
             );
+            self.collect_contacts();
         }
         if steps == self.config.max_substeps {
             self.accumulator = 0.0;

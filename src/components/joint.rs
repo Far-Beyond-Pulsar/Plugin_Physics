@@ -18,6 +18,15 @@ use crate::sim::Sim;
 /// The class name scripts and level files use.
 pub const JOINT_CLASS_NAME: &str = "JointComponent";
 
+/// The stiffness (Hz) of a joint that can break against its limits.
+///
+/// Rapier's limit rows push only in a substep that begins past the limit, and
+/// it keeps the last substep's impulse only. At the default joint stiffness a
+/// body resting on a stop sits within rounding of it, so that impulse is often
+/// nothing. This soft, it rests a few hundredths of a millimetre past the stop
+/// and the row carries the load in every substep.
+const BREAKABLE_STOP_HZ: f32 = 60.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum JointKind {
     /// Welds the bodies together.
@@ -151,6 +160,7 @@ impl JointComponent {
     fn signature(&self, body1: RigidBodyHandle, body2: RigidBodyHandle) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (self.kind as u8, self.collide_connected, self.limits_enabled).hash(&mut h);
+        self.breaks_against_a_stop().hash(&mut h);
         body1.into_raw_parts().hash(&mut h);
         body2.into_raw_parts().hash(&mut h);
         for v in [
@@ -165,10 +175,17 @@ impl JointComponent {
         h.finish()
     }
 
+    /// Whether a limit's load has to be read to break this joint.
+    fn breaks_against_a_stop(&self) -> bool {
+        self.break_force > 0.0
+            && self.limits_enabled
+            && matches!(self.kind, JointKind::Hinge | JointKind::Slider)
+    }
+
     fn joint(&self) -> GenericJoint {
         let axis = vector(self.unit_axis());
         let (a1, a2) = (vector(self.anchor), vector(self.connected_anchor));
-        match self.kind {
+        let mut joint: GenericJoint = match self.kind {
             JointKind::Fixed => FixedJointBuilder::new()
                 .local_anchor1(a1)
                 .local_anchor2(a2)
@@ -209,7 +226,11 @@ impl JointComponent {
                     .build()
                     .into()
             }
+        };
+        if self.breaks_against_a_stop() {
+            joint.softness.natural_frequency = BREAKABLE_STOP_HZ;
         }
+        joint
     }
 }
 
@@ -892,8 +913,10 @@ mod tests {
 
     #[test]
     fn what_a_limit_holds_counts_too() {
-        // A slider along gravity resting on its stop.
+        // A slider along gravity resting on its stop. Both joints can break,
+        // far over what they hold: only then is a limit's load kept readable.
         let (force, _) = rest_load(|at| JointComponent {
+            break_force: 1.0e6,
             axis: [0.0, 1.0, 0.0],
             limits_enabled: true,
             limit_min: -0.1,
@@ -903,6 +926,7 @@ mod tests {
         assert_near(force, 9.81, "slider force");
         // A hinge gravity turns, resting on its stop.
         let (force, torque) = rest_load(|at| JointComponent {
+            break_force: 1.0e6,
             axis: [0.0, 0.0, 1.0],
             limits_enabled: true,
             limit_min: -1.0,
@@ -911,6 +935,29 @@ mod tests {
         });
         assert_near(force, 9.81, "hinge force");
         assert_near(torque, 19.62, "hinge torque");
+    }
+
+    #[test]
+    fn a_joint_resting_on_its_stop_breaks_over_its_break_force() {
+        for (limit, breaks) in [(8.0, true), (30.0, false)] {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let at = [0.0, 5.0, 0.0];
+            cube(&mut sim, owner, at, [0.0; 3]);
+            // Stops so close that reaching one is no blow.
+            let cfg = JointComponent {
+                axis: [0.0, 1.0, 0.0],
+                limits_enabled: true,
+                limit_min: -1.0e-5,
+                limit_max: 1.0e-5,
+                break_force: limit,
+                ..to_world(JointKind::Slider, at, [0.0; 3])
+            };
+            add(&mut sim, instance, owner, cfg, false);
+            assert_eq!(run(&mut sim, 60), usize::from(breaks), "{limit}");
+            assert_eq!(jointed(&mut sim, instance), !breaks, "{limit}");
+        }
     }
 
     #[test]

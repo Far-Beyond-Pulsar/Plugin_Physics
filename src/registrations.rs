@@ -85,6 +85,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         .class::<legacy::PhysicsComponent>(ClassSpec::default())
         .class::<legacy::RigidbodyComponent>(ClassSpec::default());
 
+    // The simulation reports contacts (`BeginOverlap`, `EndOverlap`, `Hit`).
+    p.add(
+        engine_backend::scene::game_hooks::ContactProducerRegistration {
+            origin: p.origin(),
+            name: "physics.contacts",
+        },
+    );
+
     // A level switch ends the level's simulation; the next one starts with
     // the new level's gravity.
     p.add(engine_backend::scene::game_hooks::LevelEndRegistration {
