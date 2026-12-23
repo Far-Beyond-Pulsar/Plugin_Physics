@@ -198,13 +198,22 @@ mod editor {
             create: || Arc::new(PhysicsBuiltinProvider),
         });
 
+        // What the running level reports (`crate::problems`), translated.
+        p.add(pulsar_findings::FindingTranslator {
+            origin: p.origin(),
+            id: "physics",
+            prefix: "Physics.Problem.",
+            template: |key| rust_i18n::t!(key).into_owned(),
+        });
+
         // The level's physics settings, kept under the keys levels have always
         // stored them by.
         p.add(WorldSettingField {
             origin: p.origin(),
             id: "physics.enabled",
             section: "Physics",
-            label: "Physics Enabled",
+            section_title: || rust_i18n::t!("Physics.World.Section").into_owned(),
+            label: || rust_i18n::t!("Physics.World.Enabled").into_owned(),
             order: 0,
             key: "physics_enabled",
             kind: WorldSettingKind::Toggle { default: true },
@@ -214,7 +223,8 @@ mod editor {
             origin: p.origin(),
             id: "physics.gravity",
             section: "Physics",
-            label: "Gravity",
+            section_title: || rust_i18n::t!("Physics.World.Section").into_owned(),
+            label: || rust_i18n::t!("Physics.World.Gravity").into_owned(),
             order: 10,
             key: "gravity",
             kind: WorldSettingKind::Vector3 {

@@ -1,5 +1,6 @@
 //! `.physasset`: a skeletal mesh's authored rigid bodies and joints.
 
+use pulsar_findings::Message;
 use std::path::{Path, PathBuf};
 
 use physics_api::SkeletalPhysicsAsset;
@@ -82,7 +83,7 @@ pub fn validate(asset: &SkeletalPhysicsAsset) -> Vec<RigIssue> {
         issues.push(Issue::new(
             Severity::Warning,
             "bodies",
-            "No bone bodies are configured",
+            Message::new("Physics.Issue.NoBodies", "No bone bodies are configured"),
         ));
     }
     let mut seen = std::collections::HashSet::new();
@@ -91,20 +92,26 @@ pub fn validate(asset: &SkeletalPhysicsAsset) -> Vec<RigIssue> {
             issues.push(Issue::new(
                 Severity::Error,
                 "bodies",
-                "A body is missing its bone id",
+                Message::new("Physics.Issue.NoBoneId", "A body is missing its bone id"),
             ));
         } else if !seen.insert(body.bone_id.as_str()) {
             issues.push(Issue::new(
                 Severity::Error,
                 body.bone_id.clone(),
-                "More than one body is assigned to this bone",
+                Message::new(
+                    "Physics.Issue.DuplicateBody",
+                    "More than one body is assigned to this bone",
+                ),
             ));
         }
         if !body.mass.is_finite() || body.mass < 0.0 {
             issues.push(Issue::new(
                 Severity::Error,
                 body.bone_id.clone(),
-                "Body mass must be finite and non-negative",
+                Message::new(
+                    "Physics.Issue.BadMass",
+                    "Body mass must be finite and non-negative",
+                ),
             ));
         }
         if body
@@ -115,7 +122,10 @@ pub fn validate(asset: &SkeletalPhysicsAsset) -> Vec<RigIssue> {
             issues.push(Issue::new(
                 Severity::Error,
                 body.bone_id.clone(),
-                "Shape dimensions must be finite and non-negative",
+                Message::new(
+                    "Physics.Issue.BadDimensions",
+                    "Shape dimensions must be finite and non-negative",
+                ),
             ));
         }
     }
@@ -124,14 +134,17 @@ pub fn validate(asset: &SkeletalPhysicsAsset) -> Vec<RigIssue> {
             issues.push(Issue::new(
                 Severity::Error,
                 joint.bone_id.clone(),
-                "A bone cannot be constrained to itself",
+                Message::new(
+                    "Physics.Issue.SelfConstraint",
+                    "A bone cannot be constrained to itself",
+                ),
             ));
         }
         if joint.limits_enabled && joint.limits_degrees.iter().any(|limit| !limit.is_finite()) {
             issues.push(Issue::new(
                 Severity::Error,
                 joint.bone_id.clone(),
-                "Joint limits must be finite",
+                Message::new("Physics.Issue.BadLimits", "Joint limits must be finite"),
             ));
         }
     }
