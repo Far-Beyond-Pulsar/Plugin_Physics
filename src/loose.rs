@@ -14,9 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use pulsar_scenedb::Entity;
-use pulsar_solids::loose::{
-    LooseBody, LooseId, LooseMoved, PlacedLoose, SolidCells, Weight,
-};
+use pulsar_solids::loose::{LooseBody, LooseId, LooseMoved, PlacedLoose, SolidCells, Weight};
 use pulsar_solids::Everything;
 use rapier3d::prelude::*;
 
@@ -29,6 +27,9 @@ use crate::sim::{ColliderInfo, Sim};
 /// the metres around it beyond that.
 const AHEAD_SECONDS: f32 = 0.5;
 const AROUND: f64 = 2.0;
+/// Metres of its next step along which a fast body already feels what it will
+/// meet: 60 m/s is caught at 60 steps a second.
+const FAST: f32 = 1.0;
 /// Seconds a body stays with nothing near it.
 const STAYS_SECONDS: f32 = 1.0;
 /// Metres a second off what its source said, up to which a body moves nothing.
@@ -226,6 +227,8 @@ impl Loose {
             .gravity_scale(loose.gravity)
             .linear_damping(loose.damping[0])
             .angular_damping(loose.damping[1])
+            // A cell is small, and what falls far is fast.
+            .soft_ccd_prediction(FAST)
             .build();
         let body = sim.insert_free(&loose.at.into(), body);
         let collider = ColliderBuilder::new(shape)
@@ -507,6 +510,49 @@ mod tests {
         assert_eq!(row.inside(), [false, false]);
         let y = row.0.lock().unwrap().bodies[0].at.position.y;
         assert!((y + 3.0).abs() < 0.02, "{y}");
+    }
+
+    /// The ground is a mesh, and what falls has the edges of its cells and of
+    /// the triangles under it.
+    #[test]
+    fn what_falls_lies_on_a_mesh_however_fast() {
+        for (size, flags) in [
+            (5.0, TriMeshFlags::empty()),
+            (0.5, TriMeshFlags::FIX_INTERNAL_EDGES),
+        ] {
+            for velocity in [Vec3::ZERO, Vec3::NEG_Y * 50.0, Vec3::new(3.0, 0.0, 1.0)] {
+                let row = Row::new(&[0.0]);
+                {
+                    let state = &mut *row.0.lock().unwrap();
+                    state.falling.push(LooseId(0));
+                    state.bodies[0].gravity = 1.0;
+                    state.bodies[0].velocity = velocity;
+                }
+                let mut sim = Sim::default();
+                let side = (80.0 / size) as u32;
+                let at = |i: u32| (i as f32).mul_add(size, -40.0);
+                let (mut points, mut triangles) = (Vec::new(), Vec::new());
+                for i in 0..(side + 1) * (side + 1) {
+                    let (x, z) = (i % (side + 1), i / (side + 1));
+                    points.push(Vector::new(at(x), -4.0, at(z)));
+                    if x < side && z < side {
+                        let below = i + side + 1;
+                        triangles.push([i, below, i + 1]);
+                        triangles.push([i + 1, below, below + 1]);
+                    }
+                }
+                let ground = ColliderBuilder::trimesh_with_flags(points, triangles, flags);
+                let ground = ground.unwrap().density(0.0).build();
+                sim.colliders.insert(ground, crate::space::Group::HOME);
+                show(&mut sim, &row);
+                run(&mut sim, 8.0);
+                let at = row.0.lock().unwrap().bodies[0].at;
+                // 2 m wide, so 3 m down, and lying on one of its faces.
+                let y = at.position.y;
+                assert!((y + 3.0).abs() < 0.03, "{size} {velocity}: {y}");
+                assert_eq!(row.inside(), [false], "{size} {velocity}: still");
+            }
+        }
     }
 
     #[test]

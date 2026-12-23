@@ -374,7 +374,9 @@ made from its cells and shared by every body of its shape and size, and leaves a
 second after nothing is near. One that only turns moves nothing, so a field of
 thousands costs what is near a player or a rock that was hit. What falls by itself is in
 until it lies still, in a level with no physics component too, and waits for the
-ground it broke off to be read again. After each run its
+ground it broke off to be read again. The collision library has no contact of
+voxels with a mesh, so `voxels.rs` adds it: each triangle near a body is met by
+its voxels, held to the side on which the mesh is solid. After each run its
 source hears where it is; a query finds only those in the simulation.
 
 **Gravity and space.** Which way is down is the engine's `pulsar_gravity`: the
@@ -502,6 +504,7 @@ stops with the last component and with the session.
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
+| `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |

@@ -52,6 +52,7 @@ mod sim;
 pub mod solids;
 mod space;
 mod surfaces;
+mod voxels;
 pub use components::*;
 #[cfg(feature = "editor")]
 pub use editors::{
