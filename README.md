@@ -88,8 +88,8 @@ One body per object: the first body component wins.
 
 ### ColliderComponent
 
-A collision shape: box, sphere, capsule, cylinder or cone, with `center` and
-`axis`. It attaches to the body on the same object, or stands as a static
+A collision shape: box, sphere, capsule, cylinder or cone, with `center`,
+`rotation` and `axis`. It attaches to the body on the same object, or stands as a static
 fixture when there is none. `is_trigger` makes it a sensor that reports
 overlaps instead of blocking. Colliders and bodies find each other in either
 order, and when a body is added or removed the collider re-attaches or stays

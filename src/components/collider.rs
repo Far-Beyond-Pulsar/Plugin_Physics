@@ -112,6 +112,11 @@ pub struct ColliderComponent {
     /// Offset of the shape from the owner's origin, in the owner's space.
     #[property(category = "Shape")]
     pub center: [f32; 3],
+    /// How the shape is turned around its centre in the owner's space, in
+    /// degrees, applied as an object's rotation is. Fluids and particles see
+    /// the shape without it: a collision source has no rotation of its own.
+    #[property(step = 0.1, category = "Shape")]
+    pub rotation: [f32; 3],
     /// Box: half the size along each axis.
     #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Shape")]
     pub half_extents: [f32; 3],
@@ -160,6 +165,7 @@ impl Default for ColliderComponent {
             enabled: true,
             shape: ColliderShape::Box,
             center: [0.0; 3],
+            rotation: [0.0; 3],
             half_extents: [0.5; 3],
             radius: 0.5,
             height: 1.0,
@@ -271,6 +277,7 @@ impl ColliderComponent {
             }
         }
         self.center.map(f32::to_bits).hash(&mut h);
+        self.rotation.map(f32::to_bits).hash(&mut h);
         self.is_trigger.hash(&mut h);
         h.finish()
     }
@@ -286,13 +293,13 @@ impl ColliderComponent {
 
     /// The collider's pose in its owner's space.
     fn local_pose(&self) -> Pose {
-        let rotation = match self.shape() {
+        let along = match self.shape() {
             ColliderShapeData::Capsule { axis, .. }
             | ColliderShapeData::Cylinder { axis, .. }
             | ColliderShapeData::Cone { axis, .. } => Self::axis_rotation(axis),
             _ => [0.0; 3],
         };
-        pose(self.center, rotation)
+        pose(self.center, self.rotation) * pose([0.0; 3], along)
     }
 
     /// Whether the shape is made from the geometry of the object itself.

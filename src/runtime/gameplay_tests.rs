@@ -953,3 +953,40 @@ fn a_level_without_a_balance_has_its_bodies_balanced_by_their_shape() {
     let turns = state.inverse_inertia * inertia;
     assert!((turns - Vec3::ONE).length() < 1.0e-2, "{turns}");
 }
+
+// ── Shapes ──────────────────────────────────────────────────────────────────
+
+/// A collider's rotation turns its shape about the shape's centre, in the
+/// object's space, on top of the axis it runs along; a change is followed.
+#[test]
+fn a_turned_collider_is_where_it_is_turned_to() {
+    let mut level = Level::new();
+    let object = level.object([0.0; 3]);
+    let mut capsule = ColliderComponent::default();
+    capsule.shape = ColliderShape::Capsule;
+    capsule.axis = crate::components::ColliderAxis::X;
+    (capsule.radius, capsule.height) = (0.25, 4.0);
+    capsule.center = [10.0, 0.0, 0.0];
+    capsule.rotation = [0.0, 90.0, 0.0];
+    let instance = level.attach(object, capsule);
+    level.run(0.1);
+    // How far down a ray falls 1.5 m along X and along Z from its centre.
+    let under = |level: &Level| {
+        [[11.5, 0.0], [10.0, 1.5]].map(|[x, z]| {
+            level
+                .ray([x, 5.0, z], [x, -5.0, z], &Filter::default())
+                .map(|hit| hit.distance)
+        })
+    };
+    let [x, z] = under(&level);
+    assert!(x.is_none() && close(z.unwrap(), 4.75, 1.0e-3), "{x:?} {z:?}");
+
+    level
+        .world
+        .get_mut::<ColliderComponent>(instance)
+        .unwrap()
+        .rotation = [0.0; 3];
+    level.run(0.1);
+    let [x, z] = under(&level);
+    assert!(z.is_none() && close(x.unwrap(), 4.75, 1.0e-3), "{x:?} {z:?}");
+}
