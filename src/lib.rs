@@ -48,6 +48,7 @@ mod runtime;
 mod settings;
 mod sim;
 pub mod solids;
+mod space;
 mod surfaces;
 pub use components::*;
 #[cfg(feature = "editor")]

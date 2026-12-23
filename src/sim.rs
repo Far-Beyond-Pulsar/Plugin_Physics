@@ -21,6 +21,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
 use pulsar_events::contacts::Impact;
+use pulsar_gravity::Gravity;
 use pulsar_scenedb::Entity;
 use rapier3d::pipeline::ChannelEventCollector;
 use rapier3d::prelude::*;
@@ -30,15 +31,13 @@ use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
 use crate::ground::Ground;
 use crate::groups::Layers;
-use crate::math::vector;
+use crate::math::{single, At};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
 use crate::settings::SimConfig;
+use crate::space::{Apart, Group, Space};
 use crate::surfaces::Surfaces;
-
-/// The gravity of a level that sets none (World Settings' default).
-pub const GRAVITY: [f32; 3] = [0.0, -9.81, 0.0];
 
 /// What a collider handle means to event translation and scene queries.
 #[derive(Clone, Copy)]
@@ -96,8 +95,6 @@ pub struct Sim {
     /// The simulated body of each object (rigid body or character).
     pub owner_body: HashMap<Entity, RigidBodyHandle>,
     pub collider_info: HashMap<ColliderHandle, ColliderInfo>,
-    /// A fixed body joints attach to when they connect to "the world".
-    pub anchor: RigidBodyHandle,
     /// The mass each rigid body component asks for, colliders included; 0:
     /// what its colliders weigh.
     total_mass: HashMap<RigidBodyHandle, f32>,
@@ -122,9 +119,12 @@ pub struct Sim {
     pub dirty: HashSet<Entity>,
     states: HashMap<TypeId, Box<dyn Any + Send>>,
     accumulator: f32,
-    /// The level's gravity (m/s²), read from its settings when the session's
-    /// simulation started.
-    pub gravity: [f32; 3],
+    /// Where in the simulation each part of the world is.
+    pub space: Space,
+    /// The scene's gravity, as of the last submission.
+    pub gravity: Gravity,
+    /// The bodies the last step pushed ([`Sim::push`]).
+    pushed: Vec<RigidBodyHandle>,
     collisions: Receiver<CollisionEvent>,
     collector: ChannelEventCollector,
     /// What the steps saw, until [`Sim::take_contacts`].
@@ -138,11 +138,12 @@ pub struct Sim {
 
 impl Default for Sim {
     fn default() -> Self {
-        let params = IntegrationParameters::default();
+        let params = IntegrationParameters {
+            normalized_max_linear_velocity: crate::space::FASTEST,
+            ..IntegrationParameters::default()
+        };
         let (collision_tx, collisions) = channel();
         let (force_tx, _forces) = channel();
-        let mut bodies = RigidBodySet::new();
-        let anchor = bodies.insert(RigidBodyBuilder::fixed().build());
         Self {
             pipeline: PhysicsPipeline::new(),
             islands: IslandManager::new(),
@@ -153,11 +154,10 @@ impl Default for Sim {
             ccd: CCDSolver::new(),
             params,
             config: SimConfig::default(),
-            bodies,
+            bodies: RigidBodySet::new(),
             colliders: Colliders::default(),
             owner_body: HashMap::new(),
             collider_info: HashMap::new(),
-            anchor,
             total_mass: HashMap::new(),
             layers: Layers::default(),
             surfaces: Surfaces::default(),
@@ -170,7 +170,9 @@ impl Default for Sim {
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
-            gravity: GRAVITY,
+            space: Space::default(),
+            gravity: Gravity::default(),
+            pushed: Vec::new(),
             collisions,
             collector: ChannelEventCollector::new(collision_tx, force_tx),
             contacts: Vec::new(),
@@ -181,14 +183,6 @@ impl Default for Sim {
 }
 
 impl Sim {
-    /// A simulation under `gravity`.
-    pub fn with_gravity(gravity: [f32; 3]) -> Self {
-        Self {
-            gravity,
-            ..Self::default()
-        }
-    }
-
     /// Step as `config` says from the next run on.
     pub fn configure(&mut self, config: SimConfig) {
         self.params.dt = config.step_seconds();
@@ -241,10 +235,34 @@ impl Sim {
         self.dirty.insert(owner);
     }
 
-    /// Insert a body for `owner` and remember it.
-    pub fn insert_body(&mut self, owner: Entity, mut body: RigidBody) -> RigidBodyHandle {
+    /// Insert `body` at `at`.
+    pub fn insert_at(&mut self, at: &At, mut body: RigidBody) -> RigidBodyHandle {
+        let group = self.space.group_at(at.position);
+        body.set_position(self.space.pose(group, at), false);
+        body.user_data = group.tag(body.user_data);
+        self.bodies.insert(body)
+    }
+
+    /// Where `body` is in the world, and where it goes: another place than
+    /// where it is for a kinematic one on its way.
+    pub fn at(&self, body: &RigidBody) -> At {
+        self.space.at(Group::of(body.user_data), body.position())
+    }
+
+    /// Put `handle` at `at` at once.
+    pub fn put(&mut self, handle: RigidBodyHandle, at: &At) {
+        if let Some(body) = self.bodies.get_mut(handle) {
+            let group = Group::of(body.user_data);
+            self.space.moved(group, at.position);
+            body.set_position(self.space.pose(group, at), true);
+            self.colliders.touch_body(body);
+        }
+    }
+
+    /// Insert a body for `owner` at `at` and remember it.
+    pub fn insert_body(&mut self, owner: Entity, at: &At, mut body: RigidBody) -> RigidBodyHandle {
         apply_sleeping(self.config, &mut body);
-        let handle = self.bodies.insert(body);
+        let handle = self.insert_at(at, body);
         self.owner_body.insert(owner, handle);
         self.mark_dirty(owner);
         handle
@@ -259,16 +277,25 @@ impl Sim {
                 self.colliders.touch_body(body);
             }
             self.walking.remove(&handle);
-            self.bodies.remove(
-                handle,
-                &mut self.islands,
-                self.colliders.raw(),
-                &mut self.impulse_joints,
-                &mut self.multibody_joints,
-                false,
-            );
+            self.remove_with(handle, false);
             self.mark_dirty(owner);
         }
+    }
+
+    /// Remove a body that is no object's, and its colliders with it.
+    pub fn remove(&mut self, handle: RigidBodyHandle) {
+        self.remove_with(handle, true);
+    }
+
+    fn remove_with(&mut self, handle: RigidBodyHandle, colliders: bool) {
+        self.bodies.remove(
+            handle,
+            &mut self.islands,
+            self.colliders.raw(),
+            &mut self.impulse_joints,
+            &mut self.multibody_joints,
+            colliders,
+        );
     }
 
     /// `body` weighs `mass` in all, or what its colliders weigh when 0.
@@ -305,6 +332,40 @@ impl Sim {
             }
             body.recompute_mass_properties_from_colliders(&self.colliders);
         }
+    }
+
+    /// Pushes `body` with `force` (N) for one step. `wakes`: one that is
+    /// about to rest does not.
+    pub fn push(&mut self, body: RigidBodyHandle, force: Vector, wakes: bool) {
+        if let Some(on) = self.bodies.get_mut(body) {
+            on.add_force(force, wakes);
+            self.pushed.push(body);
+        }
+    }
+
+    /// Gives every body its gravity for the next step; returns what the
+    /// solver gives them all, which is all of it where no planet pulls.
+    fn gravitate(&mut self) -> Vector {
+        if self.gravity.is_uniform() {
+            return single(self.gravity.level);
+        }
+        let falling: Vec<_> = self
+            .islands
+            .active_bodies()
+            .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
+            .filter(|(_, body)| body.is_dynamic())
+            .map(|(handle, body)| {
+                let at = self
+                    .space
+                    .world(Group::of(body.user_data), body.center_of_mass());
+                let pull = single(self.gravity.at(at));
+                (handle, pull * (body.mass() * body.gravity_scale()))
+            })
+            .collect();
+        for (handle, force) in falling {
+            self.push(handle, force, false);
+        }
+        Vector::ZERO
     }
 
     /// The colliders of the bodies that are awake move in a step.
@@ -400,8 +461,10 @@ impl Sim {
             }
         }
         if count > 0 {
-            let point = point / count as f32;
-            impact.point = [point.x, point.y, point.z].map(f64::from);
+            let point = self
+                .space
+                .world(Group::of(first.user_data), point / count as f32);
+            impact.point = point.to_array();
         }
         // The manifold's normal points from the first collider to the second.
         let into_a = if pair.collider1 == a {
@@ -439,6 +502,7 @@ impl Sim {
         }
 
         let dt = dt.clamp(0.0, 0.25);
+        Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
         let ready = ground.ready(self, self.accumulator + dt);
         self.ground = ground;
@@ -454,13 +518,19 @@ impl Sim {
             self.accumulator -= step_seconds;
             steps += 1;
             profiling::profile_scope!("Physics::Step");
+            for handle in self.pushed.drain(..) {
+                if let Some(body) = self.bodies.get_mut(handle) {
+                    body.reset_forces(false);
+                }
+            }
             for behavior in behaviors {
                 if let Some(before) = behavior.before_step {
                     before(self, &mut out);
                 }
             }
+            let gravity = self.gravitate();
             self.pipeline.step(
-                vector(self.gravity),
+                gravity,
                 &self.params,
                 &mut self.islands,
                 &mut self.broad_phase,
@@ -470,7 +540,7 @@ impl Sim {
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
-                &(),
+                &Apart,
                 &self.collector,
             );
             self.collect_contacts();
@@ -498,13 +568,13 @@ mod settings_tests {
 
     fn falling_body(sim: &mut Sim, can_sleep: bool) -> RigidBodyHandle {
         let body = RigidBodyBuilder::dynamic().can_sleep(can_sleep).build();
-        sim.insert_body(Entity::DANGLING, body)
+        sim.insert_body(Entity::DANGLING, &At::upright([0.0; 3]), body)
     }
 
     #[test]
     fn the_step_rate_and_the_step_limit_decide_how_much_one_run_simulates() {
         let height = |config: SimConfig| {
-            let mut sim = Sim::with_gravity([0.0, -10.0, 0.0]);
+            let mut sim = Sim::default();
             sim.configure(config);
             let handle = falling_body(&mut sim, true);
             sim.bodies[handle].set_additional_mass(1.0, true);

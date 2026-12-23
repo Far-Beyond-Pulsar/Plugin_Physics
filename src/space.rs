@@ -1,0 +1,895 @@
+//! Where in the simulation each part of the world is.
+//!
+//! Rapier counts in f32: a kilometre from its origin exact to 0.1 mm, a
+//! thousand kilometres from it to 6 cm. A world of planets is larger than
+//! that. So things are simulated in [`Group`]s, one for each place where
+//! something is, each moved near the simulation's origin. Everything that can
+//! meet is in one group, so a group is a world of its own to the solver;
+//! what is in two does not touch ([`Apart`]).
+//!
+//! [`Group::HOME`] is not moved: a level within [`HOME`] of the world's origin
+//! has no other group and pays nothing. Beyond it, things less than [`NEAR`]
+//! apart are together. Who is near whom is found again when something is in a
+//! cell of that size where nothing of its group was.
+//!
+//! A body or collider says which group it is in (`user_data`). Everything
+//! outside of Rapier's sets speaks of the world, in f64.
+
+use std::collections::HashMap;
+
+use glam::{DVec3, IVec3};
+use pulsar_solids::Region;
+use rapier3d::prelude::*;
+
+use crate::math::{metres, single, At};
+use crate::sim::Sim;
+
+/// How far from the world's origin things are simulated where they are, m.
+pub const HOME: f64 = 8192.0;
+/// Things nearer to each other than this are in one group, m.
+pub const NEAR: f64 = 1024.0;
+/// A thing larger than this many [`NEAR`] is compared with every other.
+const WIDE: i32 = 4;
+/// The groups' places in the simulation, m apart and this many along an axis,
+/// around its origin. More groups than that share them, which [`Apart`]
+/// allows.
+const SPACING: f64 = 4096.0;
+const ALONG: i32 = 5;
+/// Seconds between two looks at who moved near whom.
+const PERIOD: f32 = 0.25;
+/// Nothing goes faster than this, m/s: what is not near is not there before
+/// the next look.
+pub const FASTEST: f32 = NEAR as f32 / PERIOD;
+
+/// Things that can meet.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Group(u16);
+
+impl Group {
+    /// What is around the world's origin.
+    pub const HOME: Self = Self(0);
+
+    const SHIFT: u32 = 16;
+
+    /// The group in a body's or collider's `user_data`.
+    pub fn of(user_data: u128) -> Self {
+        Self((user_data >> Self::SHIFT) as u16)
+    }
+
+    /// `user_data` with this group in it.
+    pub fn tag(self, user_data: u128) -> u128 {
+        user_data & !(u128::from(u16::MAX) << Self::SHIFT) | u128::from(self.0) << Self::SHIFT
+    }
+
+    /// The middle of its place in the simulation.
+    fn middle(self) -> DVec3 {
+        if self == Self::HOME {
+            return DVec3::ZERO;
+        }
+        // The one in the middle of them is home's.
+        let places = ALONG.pow(3);
+        let place = (places / 2 + i32::from(self.0) % (places - 1) + 1) % places;
+        let at = IVec3::new(
+            place % ALONG,
+            place / ALONG % ALONG,
+            place / (ALONG * ALONG),
+        );
+        (at - ALONG / 2).as_dvec3() * SPACING
+    }
+}
+
+/// Where one group is.
+#[derive(Clone, Copy, Debug)]
+struct Place {
+    /// From the simulation to the world.
+    shift: DVec3,
+    /// What is in it, in the world.
+    holds: Region,
+}
+
+/// A group as whoever only reads the simulation needs it.
+#[derive(Clone, Copy, Debug)]
+pub struct Shown {
+    pub group: Group,
+    pub shift: DVec3,
+    /// Where its things may be, in the world.
+    pub within: Region,
+}
+
+/// Where in the simulation each group is.
+#[derive(Default)]
+pub struct Space {
+    /// By group, from 1 on.
+    places: Vec<Option<Place>>,
+    /// The cells, [`NEAR`] long, something was in when they were last looked
+    /// at, and its group. Empty while everything is around the origin.
+    cells: HashMap<IVec3, Group>,
+    /// Something is where its group may be wrong.
+    stirred: bool,
+    since: f32,
+}
+
+fn cell(p: DVec3) -> IVec3 {
+    (p / NEAR).floor().as_ivec3()
+}
+
+fn is_home(p: DVec3) -> bool {
+    p.abs().max_element() <= HOME
+}
+
+fn grown(region: Region, by: f64) -> Region {
+    Region {
+        min: region.min - by,
+        max: region.max + by,
+    }
+}
+
+impl Space {
+    fn place(&self, group: Group) -> Option<&Place> {
+        self.places
+            .get(usize::from(group.0).checked_sub(1)?)?
+            .as_ref()
+    }
+
+    /// From the simulation to the world, for what is in `group`.
+    pub fn shift(&self, group: Group) -> DVec3 {
+        self.place(group).map_or(DVec3::ZERO, |place| place.shift)
+    }
+
+    pub fn world(&self, group: Group, point: Vector) -> DVec3 {
+        metres(point) + self.shift(group)
+    }
+
+    pub fn local(&self, group: Group, point: DVec3) -> Vector {
+        single(point - self.shift(group))
+    }
+
+    /// `at` as `group` has it.
+    pub fn pose(&self, group: Group, at: &At) -> Pose {
+        Pose::from_parts(self.local(group, at.position), at.rotation)
+    }
+
+    pub fn at(&self, group: Group, pose: &Pose) -> At {
+        At {
+            position: self.world(group, pose.translation),
+            rotation: pose.rotation,
+        }
+    }
+
+    /// Whether there is no group but home.
+    pub fn is_simple(&self) -> bool {
+        self.places.is_empty()
+    }
+
+    /// The group something at `at` is in for certain: who can meet it can
+    /// meet what was in its cell.
+    fn known(&self, at: DVec3) -> Option<Group> {
+        if self.cells.is_empty() && is_home(at) || !at.is_finite() {
+            return Some(Group::HOME);
+        }
+        self.cells.get(&cell(at)).copied()
+    }
+
+    /// The group of something put at `at`.
+    pub fn group_at(&mut self, at: DVec3) -> Group {
+        if let Some(group) = self.known(at) {
+            return group;
+        }
+        self.stirred = true;
+        let around = Region::around(at, DVec3::splat(NEAR));
+        let near = self.others().find(|(_, place)| place.holds.meets(&around));
+        match near {
+            Some((group, _)) => group,
+            None if is_home(at) => Group::HOME,
+            None => {
+                let group = self.free();
+                self.set(
+                    group,
+                    Place {
+                        shift: at.round() - group.middle(),
+                        holds: Region { min: at, max: at },
+                    },
+                );
+                group
+            }
+        }
+    }
+
+    /// Something of `group` was moved to `at`.
+    pub fn moved(&mut self, group: Group, at: DVec3) {
+        self.stirred |= self.known(at) != Some(group);
+    }
+
+    /// Every group but home.
+    fn others(&self) -> impl Iterator<Item = (Group, &Place)> {
+        (1..)
+            .map(Group)
+            .zip(&self.places)
+            .filter_map(|(group, place)| Some((group, place.as_ref()?)))
+    }
+
+    /// Every group, home first.
+    pub fn shown(&self) -> Vec<Shown> {
+        let home = Shown {
+            group: Group::HOME,
+            shift: DVec3::ZERO,
+            within: Region::EVERYWHERE,
+        };
+        let others = self.others().map(|(group, place)| Shown {
+            group,
+            shift: place.shift,
+            within: grown(place.holds, NEAR),
+        });
+        std::iter::once(home).chain(others).collect()
+    }
+
+    fn free(&self) -> Group {
+        let free = self.places.iter().position(Option::is_none);
+        Group(
+            1 + free
+                .unwrap_or(self.places.len())
+                .min(usize::from(u16::MAX) - 1) as u16,
+        )
+    }
+
+    fn set(&mut self, group: Group, place: Place) {
+        let index = usize::from(group.0) - 1;
+        if self.places.len() <= index {
+            self.places.resize(index + 1, None);
+        }
+        self.places[index] = Some(place);
+    }
+
+    /// Whether a body that is awake is where nothing of its group was.
+    fn is_stirred(&self, sim: &Sim) -> bool {
+        sim.islands.active_bodies().any(|handle| {
+            let Some(body) = sim.bodies.get(handle) else {
+                return false;
+            };
+            let group = Group::of(body.user_data);
+            self.known(self.world(group, body.translation())) != Some(group)
+        })
+    }
+
+    /// Brings what can meet together, and each group near the simulation's
+    /// origin, for a run of `seconds`. Whether anything changed its place.
+    pub fn settle(sim: &mut Sim, seconds: f32) -> bool {
+        sim.space.since += seconds;
+        let now = std::mem::take(&mut sim.space.stirred)
+            || sim.space.since >= PERIOD && sim.space.is_stirred(sim);
+        if sim.space.since >= PERIOD {
+            sim.space.since = 0.0;
+        }
+        now && regroup(sim)
+    }
+}
+
+/// Something that has a group.
+#[derive(Clone, Copy)]
+enum Item {
+    Body(RigidBodyHandle),
+    /// A collider without a body.
+    Loose(ColliderHandle),
+}
+
+struct Found {
+    item: Item,
+    group: Group,
+    /// Where it is in the world.
+    bounds: Region,
+}
+
+/// Sets that are joined two at a time.
+struct Sets(Vec<u32>);
+
+impl Sets {
+    fn root(&mut self, mut of: usize) -> usize {
+        while self.0[of] as usize != of {
+            self.0[of] = self.0[self.0[of] as usize];
+            of = self.0[of] as usize;
+        }
+        of
+    }
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        // The higher index stays the root: home's is the highest.
+        self.0[a.min(b)] = a.max(b) as u32;
+    }
+}
+
+fn find(sim: &Sim) -> Vec<Found> {
+    let space = &sim.space;
+    let region = |group: Group, bounds: Aabb| Region {
+        min: space.world(group, bounds.mins),
+        max: space.world(group, bounds.maxs),
+    };
+    let bodies = sim.bodies.iter().map(|(handle, body)| {
+        let group = Group::of(body.user_data);
+        let colliders = body.colliders().iter();
+        let bounds = colliders
+            .filter_map(|&collider| sim.colliders.get(collider))
+            .map(Collider::compute_aabb)
+            .fold(
+                Aabb::new(body.translation(), body.translation()),
+                |all, one| all.merged(&one),
+            );
+        Found {
+            item: Item::Body(handle),
+            group,
+            bounds: region(group, bounds),
+        }
+    });
+    let loose = sim.colliders.iter().filter_map(|(handle, collider)| {
+        // The ground follows the bodies on it.
+        if collider.parent().is_some() || crate::ground::is_ground(collider) {
+            return None;
+        }
+        let group = Group::of(collider.user_data);
+        Some(Found {
+            item: Item::Loose(handle),
+            group,
+            bounds: region(group, collider.compute_aabb()),
+        })
+    });
+    bodies.chain(loose).collect()
+}
+
+/// Which items are together, the last index is home, and one that is in each
+/// cell.
+fn join(sim: &Sim, found: &[Found]) -> (Sets, HashMap<IVec3, usize>) {
+    let home = found.len();
+    let mut sets = Sets((0..=home as u32).collect());
+    let mut first: HashMap<IVec3, usize> = HashMap::new();
+    let mut wide = Vec::new();
+    let mut bodies = HashMap::new();
+    let around_home = Region::around(DVec3::ZERO, DVec3::splat(HOME));
+    for (index, one) in found.iter().enumerate() {
+        if let Item::Body(handle) = one.item {
+            bodies.insert(handle, index);
+        }
+        // What is nowhere stays where it is.
+        let finite = one.bounds.min.is_finite() && one.bounds.max.is_finite();
+        if one.bounds.meets(&around_home) || !finite {
+            sets.join(index, home);
+        }
+        if !finite {
+            continue;
+        }
+        let (low, high) = (cell(one.bounds.min), cell(one.bounds.max));
+        if (one.bounds.max - one.bounds.min).max_element() > f64::from(WIDE) * NEAR {
+            wide.push(index);
+            continue;
+        }
+        for x in low.x..=high.x {
+            for y in low.y..=high.y {
+                for z in low.z..=high.z {
+                    let other = *first.entry(IVec3::new(x, y, z)).or_insert(index);
+                    sets.join(index, other);
+                }
+            }
+        }
+    }
+    for (&at, &index) in &first {
+        for step in 1..27 {
+            let step = IVec3::new(step % 3, step / 3 % 3, step / 9) - 1;
+            if let Some(&other) = first.get(&(at + step)) {
+                sets.join(index, other);
+            }
+        }
+    }
+    for index in wide {
+        let bounds = grown(found[index].bounds, NEAR);
+        for (other, _) in found
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| other.bounds.meets(&bounds))
+        {
+            sets.join(index, other);
+        }
+    }
+    for (_, joint) in sim.impulse_joints.iter() {
+        if let (Some(&a), Some(&b)) = (bodies.get(&joint.body1()), bodies.get(&joint.body2())) {
+            sets.join(a, b);
+        }
+    }
+    (sets, first)
+}
+
+fn regroup(sim: &mut Sim) -> bool {
+    profiling::profile_scope!("Physics::Regroup");
+    sim.bodies
+        .propagate_modified_body_positions_to_colliders(sim.colliders.raw());
+    let found = find(sim);
+    let (mut sets, cells) = join(sim, &found);
+    let home = sets.root(found.len());
+    let mut together: HashMap<usize, Vec<usize>> = HashMap::new();
+    for index in 0..found.len() {
+        let root = sets.root(index);
+        if root != home {
+            together.entry(root).or_default().push(index);
+        }
+    }
+
+    // Each keeps the group most of it is in.
+    let mut groups = vec![Group::HOME; found.len()];
+    let mut next = Space::default();
+    let mut sorted: Vec<_> = together.into_values().collect();
+    sorted.sort_unstable_by_key(|members| (std::cmp::Reverse(members.len()), members[0]));
+    let mut unplaced = Vec::new();
+    for members in sorted {
+        let holds = members
+            .iter()
+            .map(|&index| found[index].bounds)
+            .reduce(|a, b| Region {
+                min: a.min.min(b.min),
+                max: a.max.max(b.max),
+            })
+            .unwrap_or(Region::EVERYWHERE);
+        let mut counts: HashMap<Group, usize> = HashMap::new();
+        for &index in &members {
+            *counts.entry(found[index].group).or_default() += 1;
+        }
+        let most = counts
+            .into_iter()
+            .filter(|(group, _)| *group != Group::HOME && next.place(*group).is_none())
+            .max_by_key(|&(group, count)| (count, std::cmp::Reverse(group.0)));
+        match most {
+            Some((group, _)) => {
+                let shift = centred(sim.space.shift(group), group, &holds);
+                next.set(group, Place { shift, holds });
+                members.iter().for_each(|&index| groups[index] = group);
+            }
+            None => unplaced.push((members, holds)),
+        }
+    }
+    for (members, holds) in unplaced {
+        let group = next.free();
+        let shift = middle(&holds) - group.middle();
+        next.set(group, Place { shift, holds });
+        members.iter().for_each(|&index| groups[index] = group);
+    }
+
+    let mut changed = false;
+    for (one, &group) in found.iter().zip(&groups) {
+        let by = sim.space.shift(one.group) - next.shift(group);
+        if one.group != group || by != DVec3::ZERO {
+            changed = true;
+            shift(sim, one.item, group, by);
+        }
+    }
+    if cells
+        .keys()
+        .any(|&cell| !is_home((cell.as_dvec3() + 0.5) * NEAR))
+    {
+        next.cells = cells
+            .into_iter()
+            .map(|(cell, index)| (cell, groups[index]))
+            .collect();
+    }
+    let last = std::mem::replace(&mut sim.space, next);
+    sim.bodies
+        .propagate_modified_body_positions_to_colliders(sim.colliders.raw());
+    if changed {
+        let mut ground = std::mem::take(&mut sim.ground);
+        ground.regroup(sim, &last);
+        sim.ground = ground;
+    }
+    changed
+}
+
+fn middle(holds: &Region) -> DVec3 {
+    ((holds.min + holds.max) * 0.5).round()
+}
+
+/// The shift of a group that has `shift` now: another one only when it is
+/// much nearer to its place with it.
+fn centred(shift: DVec3, group: Group, holds: &Region) -> DVec3 {
+    let at = shift + group.middle();
+    let far = (holds.max - at).abs().max((holds.min - at).abs());
+    let least = (holds.max - holds.min) * 0.5;
+    if far.max_element() > 2.0 * NEAR && far.max_element() > 2.0 * least.max_element() {
+        middle(holds) - group.middle()
+    } else {
+        shift
+    }
+}
+
+/// Move `item` into `group`, `by` metres from where it was in the simulation.
+fn shift(sim: &mut Sim, item: Item, group: Group, by: DVec3) {
+    let moved =
+        |pose: &Pose| Pose::from_parts(single(metres(pose.translation) + by), pose.rotation);
+    match item {
+        Item::Body(handle) => {
+            let Some(body) = sim.bodies.get_mut(handle) else {
+                return;
+            };
+            body.user_data = group.tag(body.user_data);
+            let next = moved(body.next_position());
+            let now = moved(body.position());
+            body.set_position(now, false);
+            if body.is_kinematic() && next != now {
+                body.set_next_kinematic_position(next);
+            }
+            sim.colliders.touch_body(body);
+            for &collider in body.colliders() {
+                if let Some(collider) = sim.colliders.raw().get_mut(collider) {
+                    dress(collider, group);
+                }
+            }
+        }
+        Item::Loose(handle) => shift_collider(sim, handle, group, by),
+    }
+}
+
+/// As [`shift`], for a collider without a body.
+pub fn shift_collider(sim: &mut Sim, handle: ColliderHandle, group: Group, by: DVec3) {
+    if let Some(collider) = sim.colliders.get_mut(handle) {
+        let pose = *collider.position();
+        let translation = single(metres(pose.translation) + by);
+        collider.set_position(Pose::from_parts(translation, pose.rotation));
+        dress(collider, group);
+    }
+}
+
+/// `collider` is in `group`.
+pub fn dress(collider: &mut Collider, group: Group) {
+    collider.user_data = group.tag(collider.user_data);
+    // Those at home ask nobody whom they may touch.
+    collider.set_active_hooks(if group == Group::HOME {
+        ActiveHooks::empty()
+    } else {
+        ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR
+    });
+}
+
+/// Whether `collider` is in `group`.
+pub fn is_in(collider: &Collider, group: Group) -> bool {
+    Group::of(collider.user_data) == group
+}
+
+/// Things of two groups do not touch.
+pub struct Apart;
+
+impl Apart {
+    fn together(context: &PairFilterContext) -> bool {
+        let group = |handle| {
+            context
+                .colliders
+                .get(handle)
+                .map(|collider: &Collider| Group::of(collider.user_data))
+        };
+        group(context.collider1) == group(context.collider2)
+    }
+}
+
+impl PhysicsHooks for Apart {
+    fn filter_contact_pair(&self, context: &PairFilterContext) -> Option<SolverFlags> {
+        Self::together(context).then_some(SolverFlags::COMPUTE_IMPULSES)
+    }
+
+    fn filter_intersection_pair(&self, context: &PairFilterContext) -> bool {
+        Self::together(context)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use physics_api::world::{Filter, Ray};
+    use pulsar_gravity::{Gravity, Well};
+    use pulsar_scenedb::{Entity, World};
+    use pulsar_solids::{
+        Block, BlockId, ColumnArea, PlacedSource, SolidColumns, SolidSource, Surface,
+    };
+
+    use super::*;
+
+    const FAR: DVec3 = DVec3::new(3.0e6, -2.0e6, 1.0e6);
+    const RADIUS: f32 = 600.0;
+
+    fn run(sim: &mut Sim, seconds: f32) {
+        for _ in 0..(seconds * 60.0) as usize {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+    }
+
+    fn put(
+        sim: &mut Sim,
+        at: DVec3,
+        body: RigidBodyBuilder,
+        shape: ColliderBuilder,
+    ) -> RigidBodyHandle {
+        let body = sim.insert_body(Entity::DANGLING, &At::upright(at), body.build());
+        sim.colliders
+            .insert_with_parent(shape.build(), body, &mut sim.bodies);
+        body
+    }
+
+    fn at(sim: &Sim, body: RigidBodyHandle) -> DVec3 {
+        sim.at(&sim.bodies[body]).position
+    }
+
+    fn cube() -> ColliderBuilder {
+        ColliderBuilder::cuboid(0.25, 0.25, 0.25)
+    }
+
+    /// A round world's ground as a terrain gives it: blocks of triangles.
+    struct Round;
+
+    /// Blocks along a face of the cube its surface is made from, and quads
+    /// along a block.
+    const BLOCKS: i32 = 32;
+    const QUADS: i32 = 4;
+
+    impl Round {
+        /// The corner `a` and `b` quads into a block.
+        fn point(BlockId([face, x, y, _]): BlockId, a: i32, b: i32) -> DVec3 {
+            let along = |v: i32| 2.0 * f64::from(v) / f64::from(BLOCKS * QUADS) - 1.0;
+            let side = f64::from(face % 2 * 2 - 1);
+            let (a, b) = (along(x * QUADS + a) * side, along(y * QUADS + b));
+            let at = match face / 2 {
+                0 => DVec3::new(side, a, b),
+                1 => DVec3::new(b, side, a),
+                _ => DVec3::new(a, b, side),
+            };
+            FAR + at.normalize() * f64::from(RADIUS)
+        }
+    }
+
+    impl SolidSource for Round {
+        fn columns(&self, _: &ColumnArea, _: &mut SolidColumns) -> bool {
+            true
+        }
+
+        fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
+            pulsar_solids::ChangeLog::default().since(cursor, out)
+        }
+
+        fn blocks(&self, region: &Region, out: &mut Vec<(BlockId, Region)>) {
+            for face in 0..6 {
+                for block in 0..BLOCKS * BLOCKS {
+                    let id = BlockId([face, block % BLOCKS, block / BLOCKS, 0]);
+                    let middle = Self::point(id, QUADS / 2, QUADS / 2);
+                    let bounds = Region::around(middle, DVec3::splat(40.0));
+                    if bounds.meets(region) {
+                        out.push((id, bounds));
+                    }
+                }
+            }
+        }
+
+        fn block(&self, id: BlockId) -> Block {
+            let origin = Self::point(id, 0, 0);
+            let corners = (0..=QUADS).flat_map(|b| (0..=QUADS).map(move |a| (a, b)));
+            let vertices = corners.map(|(a, b)| (Self::point(id, a, b) - origin).as_vec3());
+            let (quads, row) = (QUADS as u32, QUADS as u32 + 1);
+            let triangles = (0..quads * quads).flat_map(|i| {
+                let at = i % quads + i / quads * row;
+                [[at, at + 1, at + row], [at + 1, at + row + 1, at + row]]
+            });
+            Block::Surface(Surface {
+                origin,
+                vertices: vertices.collect(),
+                triangles: triangles.collect(),
+            })
+        }
+    }
+
+    /// A round world at [`FAR`] in a level without gravity of its own.
+    fn planet() -> Sim {
+        let mut sim = Sim::default();
+        sim.gravity = Gravity {
+            level: DVec3::ZERO,
+            wells: vec![Well {
+                centre: FAR,
+                radius: f64::from(RADIUS),
+                pull: 9.81,
+                reach: 4000.0,
+            }],
+        };
+        let source = Arc::new(Round);
+        sim.ground
+            .show(vec![("round", PlacedSource { id: 1, source })]);
+        sim
+    }
+
+    /// An f32 is exact to a quarter of a metre there.
+    #[test]
+    fn bodies_fall_to_a_planet_from_every_side_and_come_to_rest() {
+        let mut sim = planet();
+        let sides = [DVec3::X, DVec3::Y, DVec3::Z];
+        let sides: Vec<_> = sides.into_iter().flat_map(|side| [side, -side]).collect();
+        let cubes: Vec<_> = sides
+            .iter()
+            .map(|&side| {
+                let at = FAR + side * (f64::from(RADIUS) + 3.0);
+                put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
+            })
+            .collect();
+        run(&mut sim, 0.5);
+        for (&body, &side) in cubes.iter().zip(&sides) {
+            // As Newton has it: a half g t², a step more or less.
+            let fallen = f64::from(RADIUS) + 3.0 - (at(&sim, body) - FAR).dot(side);
+            assert!((1.1..1.3).contains(&fallen), "{side}: {fallen}");
+        }
+        run(&mut sim, 6.0);
+        for (&body, side) in cubes.iter().zip(sides) {
+            let above = (at(&sim, body) - FAR).length() - f64::from(RADIUS);
+            // The ground is flat between its corners.
+            assert!((0.23..0.26).contains(&above), "{side}: {above}");
+            assert!(sim.bodies[body].is_sleeping(), "{side}");
+        }
+    }
+
+    /// A pile ten thousand kilometres away stands as one at home does.
+    #[test]
+    fn a_pile_stands_as_well_far_away() {
+        let heights = |origin: DVec3| {
+            let mut sim = Sim::default();
+            put(
+                &mut sim,
+                origin - DVec3::Y * 0.5,
+                RigidBodyBuilder::fixed(),
+                ColliderBuilder::cuboid(5.0, 0.5, 5.0),
+            );
+            let pile: Vec<_> = (0..5)
+                .map(|i| {
+                    let at = origin + DVec3::Y * (0.3 + 0.55 * f64::from(i));
+                    put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
+                })
+                .collect();
+            run(&mut sim, 3.0);
+            pile.iter()
+                .map(|&body| (at(&sim, body) - origin).y)
+                .collect::<Vec<_>>()
+        };
+        for (near, far) in heights(DVec3::ZERO).iter().zip(heights(FAR * 3.0)) {
+            assert!((near - far).abs() < 1.0e-3, "{near} {far}");
+        }
+    }
+
+    /// What is far apart is in groups of its own, and what comes near meets.
+    #[test]
+    fn bodies_that_come_near_meet_and_others_do_not() {
+        let mut sim = Sim::default();
+        sim.gravity = Gravity::level(DVec3::ZERO);
+        let still = |at| (at, RigidBodyBuilder::dynamic());
+        // At the same place of two groups' space.
+        let mut bodies = Vec::new();
+        for (at, body) in [
+            still(DVec3::ZERO),
+            still(FAR),
+            still(-FAR),
+            (
+                FAR - DVec3::X * 6000.0,
+                RigidBodyBuilder::dynamic()
+                    .linvel(Vector::X * 1500.0)
+                    .ccd_enabled(true),
+            ),
+        ] {
+            bodies.push(put(&mut sim, at, body, ColliderBuilder::ball(0.5)));
+        }
+        run(&mut sim, 0.1);
+        let group = |sim: &Sim, body: RigidBodyHandle| Group::of(sim.bodies[body].user_data);
+        let groups: std::collections::HashSet<_> =
+            bodies.iter().map(|&body| group(&sim, body)).collect();
+        assert_eq!(groups.len(), 4);
+        assert!(sim.bodies[bodies[1]].linvel().length() == 0.0);
+        run(&mut sim, 5.0);
+        assert_eq!(group(&sim, bodies[1]), group(&sim, bodies[3]));
+        assert!(sim.bodies[bodies[1]].linvel().x > 500.0, "it was hit");
+        let left =
+            sim.bodies[bodies[0]].linvel().length() + sim.bodies[bodies[2]].linvel().length();
+        assert_eq!(left, 0.0);
+    }
+
+    /// Going a long way changes nothing about how a body goes.
+    #[test]
+    fn a_body_goes_on_as_it_was_across_the_world() {
+        let mut sim = Sim::default();
+        sim.gravity = Gravity::level(DVec3::ZERO);
+        let velocity = Vector::new(900.0, 300.0, -600.0);
+        let body = RigidBodyBuilder::dynamic()
+            .linvel(velocity)
+            .angvel(Vector::Y);
+        let body = put(&mut sim, DVec3::ZERO, body.can_sleep(false), cube());
+        let mut last = DVec3::ZERO;
+        for _ in 0..3600 {
+            sim.run(Vec::new(), 1.0 / 60.0 + 1.0e-6);
+            let now = at(&sim, body);
+            let step = (now - last).length();
+            assert!((step - 1122.5 / 60.0).abs() < 0.05, "{step} at {now}");
+            last = now;
+        }
+        assert!(last.length() > 6.0e4);
+        assert!(sim.bodies[body].translation().length() < 1.5e4);
+        assert!((sim.bodies[body].linvel() - velocity).length() < 0.01);
+    }
+
+    /// Everything within home's distance is simulated where it is, also a
+    /// level whose things go on beyond.
+    #[test]
+    fn a_level_around_the_origin_is_left_as_it_is() {
+        let mut sim = Sim::default();
+        for x in -10..10 {
+            put(
+                &mut sim,
+                DVec3::new(f64::from(x) * 700.0, 0.0, 0.0),
+                RigidBodyBuilder::fixed(),
+                cube(),
+            );
+        }
+        run(&mut sim, 0.5);
+        assert!(sim.space.is_simple() && sim.space.cells.is_empty());
+        for x in 10..30 {
+            let at = DVec3::new(f64::from(x) * 700.0, 0.0, 0.0);
+            put(&mut sim, at, RigidBodyBuilder::fixed(), cube());
+        }
+        run(&mut sim, 0.5);
+        assert!(sim.space.is_simple(), "it goes on, so it is one");
+        assert!(!sim.space.stirred);
+        let last = DVec3::new(29.0 * 700.0, 1.0, 0.0);
+        put(&mut sim, last, RigidBodyBuilder::dynamic(), cube());
+        assert!(!sim.space.stirred, "something was there");
+    }
+
+    #[test]
+    fn a_ray_from_home_finds_what_is_far_away() {
+        let mut sim = Sim::default();
+        put(&mut sim, DVec3::ZERO, RigidBodyBuilder::fixed(), cube());
+        let planet = ColliderBuilder::ball(RADIUS);
+        put(&mut sim, FAR, RigidBodyBuilder::fixed(), planet);
+        run(&mut sim, 0.1);
+        let snapshot = sim.snapshot().expect("new colliders");
+        let from = DVec3::new(0.0, 5.0, 0.0);
+        let direction = (FAR - from).as_vec3();
+        let hit = snapshot.raycast(&Ray::new(from, direction, 1.0e7), &Filter::default());
+        let hit = hit.expect("the planet");
+        let above = (hit.point - FAR).length() - f64::from(RADIUS);
+        assert!(above.abs() < 0.01, "{above}");
+        let normal = (hit.point - FAR).normalize().dot(hit.normal.as_dvec3());
+        assert!(normal > 0.999, "{normal}");
+        // Far away there is what is at home's own place in the simulation.
+        let down = Ray::new(FAR + DVec3::Y * 1000.0, -glam::Vec3::Y, 2000.0);
+        assert_eq!(snapshot.raycast_all(&down, &Filter::default()).len(), 1);
+        let home = snapshot.raycast_all(&Ray::new(from, -glam::Vec3::Y, 10.0), &Filter::default());
+        assert_eq!(home.len(), 1);
+    }
+
+    /// A character walks around a planet and comes back to where it was,
+    /// facing as it did, on its feet all the way.
+    #[test]
+    fn a_character_walks_around_a_planet() {
+        use crate::components::character_tests::Walker;
+        let mut sim = planet();
+        let radius = f64::from(RADIUS);
+        let start = FAR + DVec3::new(0.0, 0.0, radius + 1.0);
+        let mut world = World::new();
+        let mut walker = Walker::new(&mut sim, &mut world, start);
+        for _ in 0..60 {
+            walker.go(&mut sim, glam::Vec3::ZERO);
+        }
+        assert!(walker.grounded);
+        let (from, stance) = (walker.at, walker.stance);
+        // Along its own ahead, once around.
+        let speed = 20.0;
+        let round = std::f64::consts::TAU * (from - FAR).length() / speed;
+        for step in 0..(round * 60.0) as usize {
+            walker.go(&mut sim, -glam::Vec3::Z * speed as f32);
+            let up = (walker.at - FAR).normalize();
+            let stands = (walker.stance * glam::Vec3::Y).as_dvec3().dot(up);
+            assert!(stands > 0.9999, "step {step}: {stands}");
+            let above = (walker.at - FAR).length() - radius;
+            assert!((0.89..1.1).contains(&above), "step {step}: {above}");
+        }
+        assert!(
+            walker.at.distance(from) < 10.0,
+            "{} m away",
+            walker.at.distance(from)
+        );
+        let ahead = |stance: glam::Quat| stance * -glam::Vec3::Z;
+        assert!(ahead(walker.stance).dot(ahead(stance)) > 0.99);
+    }
+}

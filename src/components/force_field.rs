@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
 use crate::declare_events;
-use crate::math::{array, distance, simulated, vector};
+use crate::math::{array, length, single, vector};
 use crate::sim::Sim;
+use glam::DVec3;
 
 /// The class name scripts and level files use.
 pub const FORCE_FIELD_CLASS_NAME: &str = "ForceFieldComponent";
@@ -108,19 +109,10 @@ declare_events! {
     pub const BODY_EXITED = (FORCE_FIELD_CLASS_NAME, "body_exited");
 }
 
-/// Force a field applies to a body at `position` moving at `velocity`.
-pub fn field_force(
-    field: &ForceFieldComponent,
-    center: [f32; 3],
-    position: [f32; 3],
-    velocity: [f32; 3],
-) -> [f32; 3] {
-    let offset = [
-        position[0] - center[0],
-        position[1] - center[1],
-        position[2] - center[2],
-    ];
-    let scale = field.strength * field.falloff_at(distance(center, position));
+/// Force a field applies to a body `offset` from its centre moving at
+/// `velocity`.
+pub fn field_force(field: &ForceFieldComponent, offset: [f32; 3], velocity: [f32; 3]) -> [f32; 3] {
+    let scale = field.strength * field.falloff_at(length(offset));
     if scale == 0.0 {
         return [0.0; 3];
     }
@@ -156,8 +148,6 @@ struct State {
     fields: HashMap<Entity, Row<ForceFieldComponent>>,
     /// `(field object, body object)` pairs currently in range.
     inside: HashSet<(Entity, Entity)>,
-    /// The bodies the last step pushed.
-    pushed: Vec<RigidBodyHandle>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
@@ -190,12 +180,6 @@ fn apply(sim: &mut Sim, part: Part) {
 /// Push every dynamic body in range, and report who came and went.
 fn before_step(sim: &mut Sim, out: &mut Output) {
     sim.with_state::<State, _>(|state, sim| {
-        // Forces last one step: clear last step's, then add this one's.
-        for handle in state.pushed.drain(..) {
-            if let Some(body) = sim.bodies.get_mut(handle) {
-                body.reset_forces(false);
-            }
-        }
         if state.fields.is_empty() && state.inside.is_empty() {
             return;
         }
@@ -220,7 +204,7 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
             if !body.is_dynamic() {
                 continue;
             }
-            let (position, velocity) = (array(body.translation()), array(body.linvel()));
+            let (at, velocity) = (sim.at(body).position, array(body.linvel()));
             let on = body
                 .colliders()
                 .iter()
@@ -231,12 +215,12 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
                 if !layers.intersects(LayerMask(on)) && *layers != LayerMask::ALL {
                     continue;
                 }
-                let center = simulated(field.transform.position);
+                let offset = array(single(at - DVec3::from(field.transform.position)));
                 let radius = field.cfg.radius;
-                if radius > 0.0 && distance(center, position) <= radius {
+                if radius > 0.0 && length(offset) <= radius {
                     inside.insert((field.owner, owner));
                 }
-                let force = field_force(&field.cfg, center, position, velocity);
+                let force = field_force(&field.cfg, offset, velocity);
                 if force != [0.0; 3] {
                     forces.push((handle, force));
                 }
@@ -269,10 +253,7 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
         }
         state.inside = inside;
         for (handle, force) in forces {
-            if let Some(body) = sim.bodies.get_mut(handle) {
-                body.add_force(vector(force), true);
-                state.pushed.push(handle);
-            }
+            sim.push(handle, vector(force), true);
         }
     });
 }
@@ -302,14 +283,11 @@ mod behavior_tests {
         field.strength = 10.0;
         field.radius = 10.0;
         field.falloff = FalloffMode::Linear;
-        let f = field_force(&field, [0.0; 3], [5.0, 0.0, 0.0], [0.0; 3]);
+        let f = field_force(&field, [5.0, 0.0, 0.0], [0.0; 3]);
         assert!(f[0] < 0.0 && f[1] == 0.0, "pulls toward the centre: {f:?}");
-        assert_eq!(
-            field_force(&field, [0.0; 3], [11.0, 0.0, 0.0], [0.0; 3]),
-            [0.0; 3]
-        );
+        assert_eq!(field_force(&field, [11.0, 0.0, 0.0], [0.0; 3]), [0.0; 3]);
         field.kind = ForceFieldKind::Drag;
-        let f = field_force(&field, [0.0; 3], [1.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+        let f = field_force(&field, [1.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
         assert!(f[0] < 0.0);
     }
 }

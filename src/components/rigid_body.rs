@@ -21,8 +21,9 @@ use crate::behavior::{
     read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
-use crate::math::{array, euler_degrees_from_quat, near, pose, simulated, vector};
+use crate::math::{array, euler_degrees_from_quat, near, vector, At};
 use crate::sim::Sim;
+use crate::space::Group;
 
 /// The class name scripts and level files use.
 pub const RIGID_BODY_CLASS_NAME: &str = "RigidBodyComponent";
@@ -276,7 +277,7 @@ fn apply(sim: &mut Sim, part: Part) {
             forget(state, sim, instance);
         }
         for row in rows.upsert {
-            let target = pose(simulated(row.transform.position), row.transform.rotation);
+            let target = At::of(&row.transform);
             let cfg = &row.cfg;
             if let Some(tracked) = state.bodies.get_mut(&row.instance) {
                 let handle = sim.owner_body.get(&tracked.owner).copied();
@@ -292,9 +293,14 @@ fn apply(sim: &mut Sim, part: Part) {
                     sim.colliders.reshape(handle);
                 }
                 match cfg.body_type {
-                    BodyType::Kinematic => body.set_next_kinematic_position(target),
+                    BodyType::Kinematic => {
+                        let group = Group::of(body.user_data);
+                        body.set_next_kinematic_position(sim.space.pose(group, &target));
+                    }
                     _ if row.moved => {
-                        body.set_position(target, true);
+                        let group = Group::of(body.user_data);
+                        sim.space.moved(group, target.position);
+                        body.set_position(sim.space.pose(group, &target), true);
                         body.set_linvel(vector(cfg.linear_velocity), true);
                         body.set_angvel(vector(cfg.angular_velocity), true);
                     }
@@ -320,12 +326,11 @@ fn apply(sim: &mut Sim, part: Part) {
                 continue;
             }
             let mut body = RigidBodyBuilder::new(rapier_type(cfg.body_type))
-                .pose(target)
                 .linvel(vector(cfg.linear_velocity))
                 .angvel(vector(cfg.angular_velocity))
                 .build();
             cfg.configure(&mut body);
-            let body = sim.insert_body(row.owner, body);
+            let body = sim.insert_body(row.owner, &target, body);
             sim.set_total_mass(body, cfg.mass);
             state.bodies.insert(
                 row.instance,
@@ -349,7 +354,7 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
 struct BodyOut {
     owner: Entity,
     instance: Entity,
-    position: [f32; 3],
+    position: [f64; 3],
     rotation: [f32; 3],
     linear: [f32; 3],
     angular: [f32; 3],
@@ -387,7 +392,7 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             results.push(BodyOut {
                 owner,
                 instance,
-                position: array(body.translation()),
+                position: sim.at(body).position.to_array(),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -406,7 +411,7 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
     };
     for body in *results {
         let written = ctx.write_transform(world, body.owner, |t| {
-            t.position = body.position.map(f64::from);
+            t.position = body.position;
             t.rotation = body.rotation;
         });
         if !written {
@@ -456,7 +461,7 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
         .map(|&(owner, instance)| BodyOut {
             owner,
             instance,
-            position: [step, 1.0, 0.0],
+            position: [f64::from(step), 1.0, 0.0],
             rotation: [0.0, step, 0.0],
             linear: [step, 0.0, 0.0],
             angular: [0.0, step, 0.0],

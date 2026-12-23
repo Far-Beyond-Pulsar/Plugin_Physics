@@ -19,7 +19,7 @@
 //! session's scope (`SessionScope`). The five physics components
 //! (`crate::lifecycle`) call [`begin`] from `begin_play` and [`end`] from
 //! `end_play`: the first `begin` starts the simulation thread (reading the
-//! level's `gravity` and `physics_enabled` from the session's settings;
+//! level's `physics_enabled` from the session's settings;
 //! disabled registers nothing), the last `end` stops and joins it, and the end
 //! of the session drops the resource, which joins it too. Nothing is keyed by
 //! an address and nothing is pruned by time. Property changes of a running
@@ -58,6 +58,7 @@ use engine_backend::scene::class_spec::{ActorCx, SessionScope};
 use physics_api::world::PhysicsHere;
 use pulsar_events::contacts::ContactChange;
 use pulsar_events::EventHub;
+use pulsar_gravity::Gravity;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
@@ -100,8 +101,9 @@ struct Inbox {
     /// The project's settings, when they changed: how it steps and the
     /// layer table's path.
     config: Option<(SimConfig, String)>,
-    /// What is solid in the scene, as of the last submission.
+    /// What is solid in the scene, and its gravity, as of the last submission.
     solids: Option<Sources>,
+    gravity: Option<Gravity>,
     dt: f32,
     shutdown: bool,
 }
@@ -135,13 +137,14 @@ struct Shared {
 
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
-    fn submit(&self, parts: Vec<(usize, Part)>, solids: Sources, dt: f32) -> u64 {
+    fn submit(&self, parts: Vec<(usize, Part)>, solids: Sources, gravity: Gravity, dt: f32) -> u64 {
         let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.pushes.extend(pushes);
             inbox.solids = Some(solids);
+            inbox.gravity = Some(gravity);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
         };
@@ -190,7 +193,7 @@ pub(crate) struct PhysicsSession {
 }
 
 impl PhysicsSession {
-    fn spawn(gravity: [f32; 3]) -> Self {
+    fn spawn() -> Self {
         let shared = Arc::new(Shared::default());
         let worker = Arc::clone(&shared);
         let config = settings();
@@ -205,7 +208,7 @@ impl PhysicsSession {
             // Idle between frames with nothing to do; a busy step beats
             // at least this often.
             .heartbeat(Duration::from_secs(5)),
-            move |ctx| simulation_thread(worker, ctx, gravity, config),
+            move |ctx| simulation_thread(worker, ctx, config),
         )
         .map_err(|error| tracing::error!("could not start the physics thread: {error}"))
         .ok();
@@ -245,9 +248,9 @@ fn read_layers(sim: &mut Sim, handle: &Handle, path: &str) {
     handle.set_layers(sim.layers.clone());
 }
 
-/// A simulation as the project and the level set it up.
-fn new_sim(handle: &Handle, gravity: [f32; 3], config: &(SimConfig, String)) -> Sim {
-    let mut sim = Sim::with_gravity(gravity);
+/// A simulation as the project sets it up.
+fn new_sim(handle: &Handle, config: &(SimConfig, String)) -> Sim {
+    let mut sim = Sim::default();
     sim.configure(config.0);
     // The last one's problems go with it.
     sim.problems.clear();
@@ -269,15 +272,10 @@ impl Drop for PhysicsSession {
     }
 }
 
-fn simulation_thread(
-    shared: Arc<Shared>,
-    ctx: &TaskContext,
-    gravity: [f32; 3],
-    mut config: (SimConfig, String),
-) {
+fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimConfig, String)) {
     profiling::set_thread_name("Pulsar-Physics");
     let mut files = crate::project_files::changes();
-    let mut sim = new_sim(&shared.handle, gravity, &config);
+    let mut sim = new_sim(&shared.handle, &config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
@@ -285,7 +283,7 @@ fn simulation_thread(
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, solids, changed, dt, handled) = {
+        let (parts, pushes, solids, gravity, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -307,6 +305,7 @@ fn simulation_thread(
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.pushes),
                 inbox.solids.take(),
+                inbox.gravity.take(),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
@@ -335,6 +334,9 @@ fn simulation_thread(
             if let Some(solids) = solids {
                 sim.ground.show(solids);
             }
+            if let Some(gravity) = gravity {
+                sim.gravity = gravity;
+            }
             (sim.run(parts, dt), sim.snapshot())
         }));
         match result {
@@ -351,7 +353,7 @@ fn simulation_thread(
                 tracing::error!(
                     "the physics simulation panicked; it restarts from the scene on the next change"
                 );
-                sim = new_sim(&shared.handle, gravity, &config);
+                sim = new_sim(&shared.handle, &config);
             }
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
@@ -390,25 +392,6 @@ fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq
 // The session's simulation: registered by the components' lifecycle
 // ---------------------------------------------------------------------------
 
-/// The level's gravity (m/s²) in the session's settings: `[x, y, z]` (the
-/// World Settings vector) or `{x, y, z}`; the default when absent.
-fn gravity_of(scope: &SessionScope) -> [f32; 3] {
-    let Some(value) = scope.setting("gravity") else {
-        return crate::sim::GRAVITY;
-    };
-    let component = |index: usize, key: &str| {
-        value
-            .get(index)
-            .or_else(|| value.get(key))
-            .and_then(serde_json::Value::as_f64)
-            .map(|v| v as f32)
-    };
-    match (component(0, "x"), component(1, "y"), component(2, "z")) {
-        (Some(x), Some(y), Some(z)) => [x, y, z],
-        _ => crate::sim::GRAVITY,
-    }
-}
-
 /// Whether the level simulates physics (World Settings' `physics_enabled`,
 /// on by default).
 fn physics_enabled(scope: &SessionScope) -> bool {
@@ -430,16 +413,14 @@ pub(crate) fn begin(cx: &mut ActorCx<'_>, instance: Entity) {
     session_of(scope).members.insert(instance);
 }
 
-/// The session's simulation, started with the level's gravity if there is
-/// none; it takes over the components a level switch carried over.
+/// The session's simulation, started if there is none; it takes over the components a level switch carried over.
 fn session_of(scope: &mut SessionScope) -> &mut PhysicsSession {
-    let gravity = gravity_of(scope);
     let carried = if scope.resource::<PhysicsSession>().is_none() {
         scope.remove_resource::<CarriedMembers>()
     } else {
         None
     };
-    let session = scope.get_or_insert_with(|| PhysicsSession::spawn(gravity));
+    let session = scope.get_or_insert_with(|| PhysicsSession::spawn());
     if let Some(CarriedMembers(members)) = carried {
         session.members.extend(members);
     }
@@ -450,8 +431,8 @@ fn session_of(scope: &mut SessionScope) -> &mut PhysicsSession {
 /// level's simulation.
 struct CarriedMembers(HashSet<Entity>);
 
-/// The game left a level for another one: the simulation, built with that
-/// level's gravity and read of its objects, ends (its thread is joined). The
+/// The game left a level for another one: the simulation, read of that
+/// level's objects, ends (its thread is joined). The
 /// next level's starts afresh, so it waits for its own mesh collider geometry
 /// again; components that persist join it.
 pub(crate) fn level_ended(world: &mut World, scope: &mut SessionScope) {
@@ -510,6 +491,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     let events: &EventHub = ctx.events;
     let delta_seconds = ctx.delta_seconds;
     let scope = ctx.runtime.scope_mut();
+    let gravity = Gravity::of(world, scope);
     // Carried over a level switch with no new physics component to start the
     // simulation for them.
     if scope.resource::<CarriedMembers>().is_some() && physics_enabled(scope) {
@@ -563,7 +545,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(parts, pulsar_solids::sources(world), delta_seconds);
+    let seq = shared.submit(parts, pulsar_solids::sources(world), gravity, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }

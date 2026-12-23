@@ -16,6 +16,8 @@ pub mod legacy;
 mod rigid_body;
 mod skeletal_rig;
 
+#[cfg(test)]
+pub(crate) use character_controller::character_tests;
 pub use character_controller::{
     CharacterControllerComponent, AIRBORNE, CHARACTER_CONTROLLER_CLASS_NAME, GROUNDED,
 };

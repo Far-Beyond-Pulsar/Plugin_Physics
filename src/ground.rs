@@ -12,6 +12,7 @@
 //! body never falls through ground that is still loading: the run waits
 //! ([`Ground::ready`]).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -20,7 +21,9 @@ use pulsar_solids::{Block, BlockId, PlacedSource, Region, SolidSource, Surface};
 use rapier3d::prelude::*;
 
 use crate::groups::DEFAULT_LAYER;
+use crate::math::metres;
 use crate::sim::Sim;
+use crate::space::{shift_collider, Group, Space};
 
 /// The seconds of its motion for which a body's blocks are asked in advance,
 /// and the metres around it beyond that.
@@ -37,8 +40,9 @@ const MAX_WAIT_SECONDS: f32 = 30.0;
 pub type Sources = Vec<(&'static str, PlacedSource)>;
 
 /// A block, as this module names it: its source's place in
-/// [`Ground::sources`] and its own id.
-type Key = (u32, BlockId);
+/// [`Ground::sources`], its own id and the group whose bodies it is there
+/// for.
+type Key = (u32, BlockId, Group);
 
 struct Source {
     name: &'static str,
@@ -77,10 +81,6 @@ pub struct Ground {
     waited: f32,
 }
 
-fn world(v: Vector) -> DVec3 {
-    DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z))
-}
-
 fn grown(region: Region, by: f64) -> Region {
     Region {
         min: region.min - by,
@@ -92,6 +92,7 @@ fn grown(region: Region, by: f64) -> Region {
 /// nothing.
 fn reach(sim: &Sim, handle: RigidBodyHandle, seconds: f32) -> Option<Region> {
     let body = sim.bodies.get(handle)?;
+    let shift = sim.space.shift(Group::of(body.user_data));
     let mut reach: Option<Region> = None;
     for collider in body
         .colliders()
@@ -102,7 +103,7 @@ fn reach(sim: &Sim, handle: RigidBodyHandle, seconds: f32) -> Option<Region> {
             continue;
         }
         let bounds = collider.compute_aabb();
-        let (min, max) = (world(bounds.mins), world(bounds.maxs));
+        let (min, max) = (metres(bounds.mins) + shift, metres(bounds.maxs) + shift);
         reach = Some(reach.map_or(Region { min, max }, |r| Region {
             min: r.min.min(min),
             max: r.max.max(max),
@@ -110,7 +111,7 @@ fn reach(sim: &Sim, handle: RigidBodyHandle, seconds: f32) -> Option<Region> {
     }
     // Gravity's share of the fall is inside the margins its callers add.
     let velocity = sim.walking.get(&handle).copied().unwrap_or(body.linvel());
-    let moves = world(velocity) * f64::from(seconds);
+    let moves = metres(velocity) * f64::from(seconds);
     reach.map(|r| Region {
         min: r.min + moves.min(DVec3::ZERO),
         max: r.max + moves.max(DVec3::ZERO),
@@ -260,7 +261,7 @@ impl Ground {
                 found.clear();
                 source.source.blocks(&region, &mut found);
                 for &(id, bounds) in &found {
-                    let key = (at, id);
+                    let key = (at, id, Group::of(body.user_data));
                     let held = self.blocks.entry(key).or_insert_with(|| {
                         self.asked.insert(key);
                         Held {
@@ -344,8 +345,9 @@ impl Ground {
                 sim.remove_collider(old);
             }
             held.collider = surface.and_then(|surface| {
-                let collider = collider(surface, *groups)?;
-                Some(sim.colliders.insert(collider))
+                let at = sim.space.local(key.2, surface.origin);
+                let collider = collider(surface, at, *groups)?;
+                Some(sim.colliders.insert(collider, key.2))
             });
             if std::mem::replace(&mut held.known, true) {
                 sim.wake(held.bodies.iter().copied());
@@ -368,6 +370,50 @@ impl Ground {
             })
     }
 
+    /// The bodies are in the groups they are in now; `last` is how it was.
+    pub fn regroup(&mut self, sim: &mut Sim, last: &Space) {
+        let group = |sim: &Sim, handle: &RigidBodyHandle| {
+            sim.bodies
+                .get(*handle)
+                .map(|body| Group::of(body.user_data))
+        };
+        let asked = std::mem::take(&mut self.asked);
+        for (key, held) in std::mem::take(&mut self.blocks) {
+            // Bodies that share a block are near each other.
+            let to = held.bodies.iter().find_map(|body| group(sim, body));
+            let to = to.unwrap_or(key.2);
+            if let Some(collider) = held.collider {
+                let by = last.shift(key.2) - sim.space.shift(to);
+                if to != key.2 || by != DVec3::ZERO {
+                    shift_collider(sim, collider, to, by);
+                }
+            }
+            let new = (key.0, key.1, to);
+            if asked.contains(&key) {
+                self.asked.insert(new);
+            }
+            match self.blocks.entry(new) {
+                Entry::Vacant(entry) => drop(entry.insert(held)),
+                // Two groups had it, and are one now.
+                Entry::Occupied(mut entry) => {
+                    let kept = entry.get_mut();
+                    kept.bodies.extend(held.bodies);
+                    kept.known |= held.known;
+                    if kept.collider.is_none() {
+                        kept.collider = held.collider;
+                    } else if let Some(spare) = held.collider {
+                        sim.remove_collider(spare);
+                    }
+                }
+            }
+        }
+        for (body, near) in &mut self.bodies {
+            if let Some(group) = group(sim, body) {
+                near.blocks.iter_mut().for_each(|key| key.2 = group);
+            }
+        }
+    }
+
     /// Blocks that are colliders now.
     #[cfg(test)]
     pub fn colliders(&self) -> usize {
@@ -381,6 +427,10 @@ impl Ground {
 /// What marks these colliders (`Collider::user_data`): they are no
 /// component's.
 pub const GROUND: u128 = 1;
+
+pub fn is_ground(collider: &Collider) -> bool {
+    collider.user_data & GROUND != 0
+}
 
 /// Where no body is.
 const NOWHERE: Region = Region {
@@ -396,11 +446,11 @@ fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
     })
 }
 
-fn collider(surface: Surface, groups: InteractionGroups) -> Option<Collider> {
+fn collider(surface: Surface, at: Vector, groups: InteractionGroups) -> Option<Collider> {
     let Surface {
-        origin,
         vertices,
         triangles,
+        ..
     } = surface;
     let vertices = vertices
         .into_iter()
@@ -409,16 +459,13 @@ fn collider(surface: Surface, groups: InteractionGroups) -> Option<Collider> {
     // No triangle's edge catches what slides over it into the next one.
     let flags = TriMeshFlags::FIX_INTERNAL_EDGES;
     match ColliderBuilder::trimesh_with_flags(vertices, triangles, flags) {
-        Ok(builder) => {
-            let at = origin.as_vec3();
-            Some(
-                builder
-                    .translation(Vector::new(at.x, at.y, at.z))
-                    .collision_groups(groups)
-                    .user_data(GROUND)
-                    .build(),
-            )
-        }
+        Ok(builder) => Some(
+            builder
+                .translation(at)
+                .collision_groups(groups)
+                .user_data(GROUND)
+                .build(),
+        ),
         Err(error) => {
             tracing::warn!("a block of ground is no collider: {error}");
             None
@@ -529,12 +576,10 @@ mod tests {
         velocity: [f32; 3],
         shape: ColliderBuilder,
     ) -> RigidBodyHandle {
-        let vector = crate::math::vector;
-        let body = RigidBodyBuilder::dynamic()
-            .translation(vector(at))
-            .linvel(vector(velocity))
-            .build();
-        let handle = sim.insert_body(Entity::DANGLING, body);
+        use crate::math::{vector, At};
+        let body = RigidBodyBuilder::dynamic().linvel(vector(velocity)).build();
+        let at = At::upright(at.map(f64::from));
+        let handle = sim.insert_body(Entity::DANGLING, &at, body);
         sim.colliders
             .insert_with_parent(shape.build(), handle, &mut sim.bodies);
         handle

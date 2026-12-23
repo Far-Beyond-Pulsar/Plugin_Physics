@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
 use crate::declare_events;
-use crate::math::vector;
+use crate::math::{vector, At};
 use crate::sim::Sim;
 
 /// The class name scripts and level files use.
@@ -256,6 +256,8 @@ struct Wanted {
     row: Row<JointComponent>,
     connected: Option<Entity>,
     joint: Option<(ImpulseJointHandle, u64)>,
+    /// The fixed body a joint to the world holds on to.
+    post: Option<RigidBodyHandle>,
     broken: bool,
     /// How the two bodies were turned relative to each other when they were
     /// first joined: what the joint holds (and measures a hinge's angle from).
@@ -349,16 +351,32 @@ fn disconnect(sim: &mut Sim, wanted: &mut Wanted) {
     }
 }
 
+fn remove_post(sim: &mut Sim, wanted: &mut Wanted) {
+    if let Some(post) = wanted.post.take() {
+        sim.remove(post);
+    }
+}
+
 /// Bring the Rapier joint in line with `wanted` and the bodies that exist.
 fn connect(sim: &mut Sim, wanted: &mut Wanted) {
     let cfg = &wanted.row.cfg;
     let body1 = sim.owner_body.get(&wanted.row.owner).copied();
-    let body2 = match wanted.connected {
-        Some(other) => sim.owner_body.get(&other).copied(),
-        // Empty name: the world. A name nobody has: not connected yet.
-        None if cfg.connected_object.is_empty() => Some(sim.anchor),
-        None => None,
+    // Empty name: the world. A name nobody has: not connected yet.
+    let to_world = wanted.connected.is_none() && cfg.connected_object.is_empty();
+    let body2 = if to_world {
+        let at = At::upright(cfg.connected_anchor.map(f64::from));
+        match wanted.post {
+            Some(post) => sim.put(post, &at),
+            None => wanted.post = Some(sim.insert_at(&at, RigidBodyBuilder::fixed().build())),
+        }
+        wanted.post
+    } else {
+        remove_post(sim, wanted);
+        wanted
+            .connected
+            .and_then(|other| sim.owner_body.get(&other).copied())
     };
+    let cfg = &wanted.row.cfg;
     // A joint between a body and itself is nothing.
     let (Some(body1), Some(body2)) = (body1, body2.filter(|&b| Some(b) != body1)) else {
         disconnect(sim, wanted);
@@ -369,6 +387,10 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
     }
     let signature = cfg.signature(body1, body2);
     let mut joint = cfg.joint();
+    if to_world {
+        // The post stands on it.
+        joint.local_frame2.translation = Vector::ZERO;
+    }
     if let Some((handle, current)) = wanted.joint {
         if current == signature && sim.impulse_joints.get(handle).is_some() {
             return;
@@ -390,6 +412,7 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
     if let Some(mut wanted) = state.joints.remove(&instance) {
         disconnect(sim, &mut wanted);
+        remove_post(sim, &mut wanted);
     }
 }
 
@@ -458,6 +481,7 @@ fn apply_rows(
                 row,
                 connected,
                 joint: None,
+                post: None,
                 broken: false,
                 rest: None,
             },
@@ -782,11 +806,12 @@ mod tests {
 
     /// A free 1 m cube of 1 kg (it weighs 9.81 N) for `owner` at `at`.
     fn cube(sim: &mut Sim, owner: Entity, at: [f32; 3], turned: [f32; 3]) -> RigidBodyHandle {
-        let body = RigidBodyBuilder::dynamic()
-            .translation(vector(at))
-            .rotation(vector(turned))
-            .build();
-        let body = sim.insert_body(owner, body);
+        let body = RigidBodyBuilder::dynamic().rotation(vector(turned)).build();
+        let at = At {
+            rotation: *body.rotation(),
+            ..At::upright(at.map(f64::from))
+        };
+        let body = sim.insert_body(owner, &at, body);
         let collider = ColliderBuilder::cuboid(0.5, 0.5, 0.5).density(1.0).build();
         sim.colliders
             .insert_with_parent(collider, body, &mut sim.bodies);
