@@ -109,11 +109,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
 
     // An edited material or layer table reaches a running simulation.
-    p.add(engine_backend::scene::game_hooks::AssetChangedRegistration {
-        origin: p.origin(),
-        name: "physics.files",
-        on_changed: crate::project_files::asset_changed,
-    });
+    p.add(
+        engine_backend::scene::game_hooks::AssetChangedRegistration {
+            origin: p.origin(),
+            name: "physics.files",
+            on_changed: crate::project_files::asset_changed,
+        },
+    );
 
     // The `physics::` functions of scripts and Blueprints.
     p.add(pulsar_world_registry::ScriptFunctionsRegistration {
@@ -131,8 +133,24 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         register: crate::settings::register,
     });
 
-    // ── Scene rows ──────────────────────────────────────────────────────────
+    // ── Files ───────────────────────────────────────────────────────────────
 
+    // The plugin's `examples/` folder: example materials, collision layer
+    // tables and skeletal physics assets, read-only (`crate::examples`).
+    p.add(crate::examples::provider(p.origin()));
+
+    // ── Editor ──────────────────────────────────────────────────────────────
+
+    #[cfg(feature = "editor")]
+    editor::build(p);
+
+    #[cfg(feature = "gpu")]
+    build_rows(p);
+}
+
+/// The rows physics gives the renderer.
+#[cfg(feature = "gpu")]
+fn build_rows(p: &mut pulsar_plugins::PluginBuilder) {
     // Bodies that push simulated water: each `PhysicsComponent` on the
     // `WaterSim` channel derives a hitbox source row under water's api
     // (`helio_water_api::WATER_HITBOX_SOURCES_BUFFER`), which the water plugin's
@@ -155,21 +173,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "physics.collision_sources",
         register_columns: |store, device| {
-            crate::components::collision_source::ColliderSourceRow::register_gpu_columns_growable(store, 64, device);
+            crate::components::collision_source::ColliderSourceRow::register_gpu_columns_growable(
+                store, 64, device,
+            );
         },
         derivation: None,
     });
-
-    // ── Files ───────────────────────────────────────────────────────────────
-
-    // The plugin's `examples/` folder: example materials, collision layer
-    // tables and skeletal physics assets, read-only (`crate::examples`).
-    p.add(crate::examples::provider(p.origin()));
-
-    // ── Editor ──────────────────────────────────────────────────────────────
-
-    #[cfg(feature = "editor")]
-    editor::build(p);
 }
 
 /// What the editor adds: the physics asset editors and file types, and the

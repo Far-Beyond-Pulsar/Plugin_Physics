@@ -10,7 +10,7 @@
 
 use std::collections::HashMap;
 
-use engine_backend::subsystems::render::helio_renderer::content_triangles;
+use engine_backend::scene::pick::content_triangles;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
@@ -51,7 +51,11 @@ impl Builder {
 }
 
 /// The nearest of `entity` and its ancestors that is in `wanted`.
-fn claimed_by(world: &World, wanted: &HashMap<Entity, glam::DMat4>, entity: Entity) -> Option<Entity> {
+fn claimed_by(
+    world: &World,
+    wanted: &HashMap<Entity, glam::DMat4>,
+    entity: Entity,
+) -> Option<Entity> {
     let mut at = entity;
     for _ in 0..MAX_DEPTH {
         if wanted.contains_key(&at) {
@@ -78,14 +82,17 @@ pub fn gather(world: &World, owners: &HashMap<Entity, glam::DMat4>) -> HashMap<E
             current = Some((object, placed));
         }
         if let Some((_, Some((owner, matrix)))) = current {
-            builders.entry(owner).or_default().push(corners.map(|corner| {
-                let point = matrix.transform_point3(glam::DVec3::new(
-                    f64::from(corner.x),
-                    f64::from(corner.y),
-                    f64::from(corner.z),
-                ));
-                [point.x as f32, point.y as f32, point.z as f32]
-            }));
+            builders
+                .entry(owner)
+                .or_default()
+                .push(corners.map(|corner| {
+                    let point = matrix.transform_point3(glam::DVec3::new(
+                        f64::from(corner.x),
+                        f64::from(corner.y),
+                        f64::from(corner.z),
+                    ));
+                    [point.x as f32, point.y as f32, point.z as f32]
+                }));
         }
         true
     });

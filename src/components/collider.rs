@@ -454,10 +454,11 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         .collect();
     if !owners.is_empty() {
         profiling::profile_scope!("Physics::ColliderGeometry");
-        let mut gathered: HashMap<Entity, Arc<Geometry>> = collider_geometry::gather(world, &owners)
-            .into_iter()
-            .map(|(owner, geometry)| (owner, Arc::new(geometry)))
-            .collect();
+        let mut gathered: HashMap<Entity, Arc<Geometry>> =
+            collider_geometry::gather(world, &owners)
+                .into_iter()
+                .map(|(owner, geometry)| (owner, Arc::new(geometry)))
+                .collect();
         for row in &mut rows.upsert {
             if owners.contains_key(&row.owner) && row.cfg.cfg.uses_own_geometry() {
                 row.cfg.geometry = gathered.remove(&row.owner);
@@ -541,7 +542,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     let signature = cfg.signature();
     let owner_pose = pose(simulated(row.transform.position), row.transform.rotation);
     if let Some(t) = state.colliders.get_mut(&row.instance) {
-        t.publishes = cfg.effect_mask() != 0;
+        t.publishes = publishes(cfg);
         if t.signature == signature {
             if row.moved {
                 t.owner_pose = owner_pose;
@@ -587,7 +588,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
         owner_pose,
         layer: cfg.layer.clone(),
         material: cfg.physics_material.0.clone(),
-        publishes: cfg.effect_mask() != 0,
+        publishes: publishes(cfg),
     };
     dress(sim, &tracked);
     state.colliders.insert(row.instance, tracked);
@@ -712,6 +713,18 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
     }
 }
 
+/// Whether an effect may use the collider, so its velocity is published. No
+/// effect runs where nothing draws.
+fn publishes(cfg: &ColliderComponent) -> bool {
+    #[cfg(feature = "gpu")]
+    return cfg.effect_mask() != 0;
+    #[cfg(not(feature = "gpu"))]
+    {
+        let _ = cfg;
+        false
+    }
+}
+
 /// One publishing collider's velocities: its instance, the velocity of its
 /// shape's centre and its body's angular velocity (world axes).
 type Moved = Vec<(Entity, [f32; 3], [f32; 3])>;
@@ -767,12 +780,17 @@ fn collect_velocities(sim: &mut Sim) -> Option<Moved> {
 
 /// Game thread: write the moved colliders' source rows with their
 /// velocities.
+#[cfg(feature = "gpu")]
 fn write_back(world: &mut World, batch: Part, _ctx: &mut WriteCtx) {
     let Ok(moved) = batch.downcast::<Moved>() else {
         return;
     };
     super::collision_source::write_velocities(world, &moved);
 }
+
+/// No renderer, no rows: no collider publishes ([`publishes`]).
+#[cfg(not(feature = "gpu"))]
+fn write_back(_world: &mut World, _batch: Part, _ctx: &mut WriteCtx) {}
 
 const NAME: &str = "collider";
 
@@ -862,14 +880,23 @@ mod tests {
         let mut sim = Sim::default();
         let mut world = World::new();
         let (ball, body) = moving_ball(&mut sim, &mut world, [0.0; 3], [2.0, 0.0, 0.0], true);
-        let (quiet, _) = moving_ball(&mut sim, &mut world, [20.0, 0.0, 0.0], [0.0, 3.0, 0.0], false);
+        let (quiet, _) = moving_ball(
+            &mut sim,
+            &mut world,
+            [20.0, 0.0, 0.0],
+            [0.0, 3.0, 0.0],
+            false,
+        );
 
         let out = sim.run(Vec::new(), 1.0 / 30.0);
         let rows = moved(&out).expect("the awake body's collider moved");
         assert_eq!(rows.len(), 1, "{rows:?}");
         let (instance, linear, angular) = rows[0];
         assert_eq!(instance, ball);
-        assert!((linear[0] - 2.0).abs() < 1e-3 && linear[1].abs() < 1e-3, "{linear:?}");
+        assert!(
+            (linear[0] - 2.0).abs() < 1e-3 && linear[1].abs() < 1e-3,
+            "{linear:?}"
+        );
         assert!((angular[1] - 1.0).abs() < 1e-3, "{angular:?}");
         assert!(rows.iter().all(|(i, ..)| *i != quiet));
 

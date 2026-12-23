@@ -9,6 +9,17 @@ crate-type = ["cdylib", "rlib"]
 name = "physics_plugin"
 
 [features]
+default = ["gpu"]
+# The rows physics gives the renderer: the water hitboxes and the colliders
+# effects react to. A dedicated server simulates without them.
+gpu = [
+    "dep:helio-water-api",
+    "dep:helio-frame-api",
+    "dep:bytemuck",
+    "engine_backend/render",
+    "helio_component/gpu",
+    "pulsar_scenedb/gpu",
+]
 # The plugin as a library of its own, loaded by the editor from plugins/editor:
 # cargo build -p <this package> --release --features dll
 dll = ["editor", "dep:plugin_editor_api", "plugin_editor_api/editor", "plugin_editor_api/shared-dylibs"]
@@ -19,6 +30,7 @@ builtin = []
 # DLL entry point (`export_plugin!` without `builtin`). A game links the crate
 # without it.
 editor = [
+    "gpu",
     "dep:plugin_manager",
     "dep:ui_level_editor",
     "dep:ui",
@@ -79,16 +91,14 @@ skeletal_assets = { workspace = true }
 physics_api = { workspace = true }
 # The scene rows physics provides (water hitboxes), registered with the
 # engine's GPU mirror through `SceneRowsRegistration`.
-engine_backend = { path = "../../../crates/core/engine_backend", default-features = false, features = ["render"] }
+engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
 # Water's api: the hitbox rows bodies on the WaterSim channel derive.
-helio-water-api = { workspace = true }
+helio-water-api = { workspace = true, optional = true }
 # The frame's collision source contract: the rows colliders derive for every
 # effect that reacts to them (`helio_frame_api::collision`).
-helio-frame-api = { workspace = true }
+helio-frame-api = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true }
-bytemuck = { workspace = true, features = ["derive"] }
-# `#[derive(SceneStore)]` output names `::wgpu` directly.
-wgpu = { workspace = true }
+bytemuck = { workspace = true, features = ["derive"], optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tracing = { workspace = true }

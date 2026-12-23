@@ -8,6 +8,7 @@
 mod character_controller;
 mod collider;
 mod collider_geometry;
+#[cfg(feature = "gpu")]
 pub mod collision_source;
 mod force_field;
 mod joint;
@@ -28,9 +29,9 @@ pub use force_field::{
     FORCE_FIELD_CLASS_NAME,
 };
 pub use joint::{JointComponent, JointKind, JOINT_BROKEN, JOINT_CLASS_NAME};
-pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 #[cfg(test)]
 pub(crate) use rigid_body::{bench_batch, BENCH_NAME as RIGID_BODY_BENCH_NAME};
+pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 
 #[cfg(feature = "editor")]
 use plugin_editor_api::{ComponentDefinition, ComponentFactory};
