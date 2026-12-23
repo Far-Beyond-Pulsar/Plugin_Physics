@@ -75,7 +75,8 @@ pub fn gather(world: &World, owners: &HashMap<Entity, glam::DMat4>) -> HashMap<E
     // The owner and the vertex transform of the object whose triangles are
     // being visited: a mesh's triangles arrive together.
     let mut current: Option<(Entity, Option<(Entity, glam::DMat4)>)> = None;
-    content_triangles(world, &mut |object, corners| {
+    let wanted = |object| claimed_by(world, owners, object).is_some();
+    content_triangles(world, &wanted, &mut |object, corners| {
         if current.map_or(true, |(last, _)| last != object) {
             let placed = claimed_by(world, owners, object)
                 .and_then(|owner| Some((owner, owners[&owner] * world_matrix_of(world, object)?)));

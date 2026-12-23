@@ -1473,7 +1473,7 @@ mod tests {
             name: "physics.test_floor",
             shape: |_, _| None,
             hit: None,
-            triangles: Some(|world, visit| {
+            triangles: Some(|world, _wanted, visit| {
                 for (object, _) in world.query::<&TestFloor>() {
                     let at = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
                     for triangle in [
