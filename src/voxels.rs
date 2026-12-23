@@ -21,7 +21,7 @@ use rapier3d::parry::query::{
     NonlinearRigidMotion, PersistentQueryDispatcher, QueryDispatcher, ShapeCastHit,
     TypedWorkspaceData, Unsupported, WorkspaceData,
 };
-use rapier3d::parry::shape::{CompositeShape, Shape, TriMesh, TrianglePseudoNormals, Voxels};
+use rapier3d::parry::shape::{Shape, TriMesh, TrianglePseudoNormals, Voxels};
 use rapier3d::prelude::*;
 
 type Pose12 = rapier3d::math::Pose;

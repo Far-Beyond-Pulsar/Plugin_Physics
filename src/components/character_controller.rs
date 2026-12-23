@@ -8,7 +8,7 @@ use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_world_registry::pulsar_scene_model::motion::{Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
-    Orders, Piloted, Stand, Step, STEP_SECONDS,
+    Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -34,6 +34,7 @@ pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent"
 #[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
 #[category("Capsule", category_color = "#FF6B6B")]
 #[category("Movement", category_color = "#F4C542")]
+#[category("Water", category_color = "#4A90D9")]
 #[category("Motion", category_color = "#4ECDC4")]
 #[serde(default)]
 pub struct CharacterControllerComponent {
@@ -74,6 +75,11 @@ pub struct CharacterControllerComponent {
     /// gains speed by its mass, so a heavy crate is slow to get going.
     #[property(min = 0.0, max = 1000000.0, step = 10.0, category = "Movement")]
     pub push_force: f32,
+    /// Swims where water reaches its chest: it goes up and down as
+    /// `desired_velocity` says, and floats with its head out when that says
+    /// neither. Off: it walks on the floor under water.
+    #[property(category = "Water")]
+    pub swims: bool,
     /// Where the controller should move in the world, in metres per second
     /// (walking over the ground; scripts write it every frame). Gravity and
     /// jumping act on `vertical_velocity`, not here.
@@ -87,6 +93,13 @@ pub struct CharacterControllerComponent {
     /// by the simulation).
     #[property(category = "Motion")]
     pub grounded: bool,
+    /// How far its feet are under water, metres; 0 out of it (written by the
+    /// simulation).
+    #[property(min = 0.0, max = 100000.0, step = 0.1, category = "Motion")]
+    pub water_depth: f32,
+    /// Whether it swims (written by the simulation).
+    #[property(category = "Motion")]
+    pub swimming: bool,
     /// The capsule's height now (written by the simulation): `height`, or
     /// less while something overhead keeps it from growing to that.
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Motion")]
@@ -110,9 +123,12 @@ impl Default for CharacterControllerComponent {
             push_dynamic_bodies: true,
             mass: 80.0,
             push_force: 600.0,
+            swims: true,
             desired_velocity: [0.0; 3],
             vertical_velocity: 0.0,
             grounded: false,
+            water_depth: 0.0,
+            swimming: false,
             capsule_height: 1.8,
             guided: false,
         }
@@ -218,6 +234,9 @@ struct Tracked {
     grounded: bool,
     /// The vertical speed of its last move, before what it landed on took it.
     fell: f32,
+    /// How far its feet were under water in its last move, and whether it swam.
+    water_depth: f32,
+    swimming: bool,
     /// The kinematic body it stood on after its last move.
     platform: Option<RigidBodyHandle>,
     pilot: Option<Pilot>,
@@ -230,10 +249,85 @@ const TURNS: f32 = 3.0;
 /// A smaller turn than this waits until there is more of it, radians.
 const LEAST_TURN: f32 = 1.0e-5;
 
+/// A controller swims where this share of its height is under water, and
+/// floats at rest with this share under.
+const SWIMS: f32 = 0.7;
+const FLOATS: f32 = 0.85;
+/// How fast it comes up, and how fast it goes the last bit, a second of the way
+/// left, m/s and 1/s.
+const COMES_UP: f32 = 0.6;
+const SETTLES: f32 = 5.0;
+/// Stroking up against something, it climbs out where that is at most this far
+/// over the water, m, and gets this far over it.
+const CLIMBS: f32 = 0.8;
+const CLEARS: f32 = 0.15;
+/// How much of the difference to the speed it swims at is gone in a second.
+/// Something that falls in at 20 m/s stops after 5 m.
+const WATER_SLOWS: f32 = 4.0;
+
 impl Tracked {
     fn up(&self) -> Vector {
         self.stance * Vector::Y
     }
+}
+
+/// The water a controller is in.
+struct Afloat {
+    /// How far its feet are under the surface.
+    depth: f32,
+    swims: bool,
+    flow: Vector,
+}
+
+/// The water a controller at `position` is in, if any.
+fn water(sim: &Sim, t: &Tracked, group: Group, position: &Pose) -> Option<Afloat> {
+    if sim.floating.waters.is_empty() {
+        return None;
+    }
+    let feet = position.translation - t.up() * t.feet;
+    let wet = sim.floating.waters.at(sim.space.world(group, feet))?;
+    let depth = wet.depth as f32;
+    (depth > 0.0).then(|| Afloat {
+        depth,
+        swims: t.cfg.swims && depth > SWIMS * t.capsule.height,
+        flow: single(wet.flow),
+    })
+}
+
+/// The vertical speed after `seconds` of swimming, `now` before, for one that
+/// wants to go up at `wanted`. It does not get higher than it floats.
+fn swum(t: &Tracked, depth: f32, now: f32, wanted: f32, seconds: f32) -> f32 {
+    let highest = (depth - FLOATS * t.capsule.height) * SETTLES;
+    let target = if wanted == 0.0 {
+        highest.clamp(-COMES_UP, COMES_UP)
+    } else {
+        wanted.min(highest)
+    };
+    target + (now - target) * (-WATER_SLOWS * seconds).exp()
+}
+
+/// How high over a swimmer's feet the ground is that it has in front of it, going
+/// along `ahead`, if it can stand there and it is at most `most` up.
+fn ledge(
+    t: &Tracked,
+    queries: &QueryPipeline<'_>,
+    position: &Pose,
+    ahead: Vector,
+    most: f32,
+) -> Option<f32> {
+    let above = Pose::from_parts(
+        position.translation + t.up() * most + ahead * (2.0 * t.capsule.radius),
+        position.rotation,
+    );
+    let shape = t.capsule.standing(t.feet);
+    let options = ShapeCastOptions {
+        max_time_of_impact: most,
+        ..ShapeCastOptions::default()
+    };
+    let (_, hit) = queries.cast_shape(&above, -t.up(), &shape, options)?;
+    let level = t.cfg.slope_limit_degrees.to_radians().cos();
+    let stands = hit.time_of_impact > 0.0 && hit.normal1.dot(t.up()) > level;
+    stands.then_some(most - hit.time_of_impact)
 }
 
 /// Where down is for something in `group`: which way it is pulled.
@@ -500,6 +594,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 vertical_seen: row.cfg.vertical_velocity,
                 grounded: row.cfg.grounded,
                 fell: 0.0,
+                water_depth: 0.0,
+                swimming: false,
                 platform: None,
                 pilot: None,
                 mirrored: None,
@@ -736,6 +832,8 @@ struct MoveOut {
     ride: Option<Ride>,
     vertical: f32,
     grounded: bool,
+    water_depth: f32,
+    swimming: bool,
     capsule_height: f32,
     /// Which time a piloted one went back, and how it stood after each step.
     stood: Option<(u32, Vec<(u32, Stand)>)>,
@@ -774,9 +872,20 @@ fn walk(
     if t.grounded && t.vertical < 0.0 {
         t.vertical = 0.0;
     }
-    t.vertical += pull(sim, group, position.translation).dot(up) * cfg.gravity_scale * seconds;
+    let water = water(sim, t, group, &position);
+    let swims = water.as_ref().filter(|water| water.swims);
+    let mut velocity = walk.velocity;
+    let mut controller = cfg.controller(up);
+    if let Some(water) = swims {
+        let wanted = velocity.dot(up);
+        t.vertical = swum(t, water.depth, t.vertical, wanted, seconds);
+        velocity += water.flow - up * wanted;
+        controller.snap_to_ground = None;
+    } else {
+        t.vertical += pull(sim, group, position.translation).dot(up) * cfg.gravity_scale * seconds;
+    }
     t.fell = t.vertical;
-    let desired = (walk.velocity + up * t.vertical) * seconds + walk.carried;
+    let desired = (velocity + up * t.vertical) * seconds + walk.carried;
     let shape = t.capsule.standing(t.feet);
     let dispatcher = DefaultQueryDispatcher;
     let here = in_group(group);
@@ -787,11 +896,21 @@ fn walk(
         walls(sim, t, handle, &here),
     );
     let mut hits = Vec::new();
-    let movement =
-        cfg.controller(up)
-            .move_shape(seconds, &queries, &shape, &position, desired, |hit| {
-                hits.push(hit)
-            });
+    let movement = controller.move_shape(seconds, &queries, &shape, &position, desired, |hit| {
+        hits.push(hit)
+    });
+    // A stroke up beside a boat or a quay takes it out of the water.
+    let level = |v: Vector| v - up * v.dot(up);
+    let ahead = level(walk.velocity).normalize_or_zero();
+    let stopped = level(movement.translation).dot(ahead) < 0.5 * level(desired).dot(ahead);
+    let leap = swims
+        .filter(|_| stopped && t.vertical > COMES_UP)
+        .and_then(|water| ledge(t, &queries, &position, ahead, water.depth + CLIMBS))
+        .map(|height| {
+            let pulls = pull(sim, group, position.translation).length() * cfg.gravity_scale;
+            // The water does not slow it: it has hold of what it climbs on.
+            (2.0 * pulls * (height + CLEARS)).sqrt() * (WATER_SLOWS * seconds).exp()
+        });
     // What it walked into takes the push (the move above only stops
     // at it), applied before the next step.
     if walk.pushes && cfg.push_dynamic_bodies {
@@ -811,7 +930,12 @@ fn walk(
     {
         t.vertical = 0.0;
     }
+    if let Some(leap) = leap {
+        t.vertical = t.vertical.max(leap);
+    }
     t.grounded = grounded;
+    t.swimming = swims.is_some();
+    t.water_depth = water.map_or(0.0, |water| water.depth);
     Pose::from_parts(
         position.translation + movement.translation,
         position.rotation,
@@ -924,16 +1048,35 @@ fn take(
     (carried, again, ground): (&mut Vector, bool, Vector),
 ) -> Pose {
     let radius = t.cfg.radius.max(0.01);
-    let height = step.height.max(2.0 * radius);
+    let water = water(sim, t, group_of(sim, handle), &position);
+    let swims = water.is_some_and(|water| water.swims);
+    // Swimming it goes down where walking it crouches.
+    let height = if swims {
+        step.standing_height
+    } else {
+        step.height
+    };
+    let height = height.max(2.0 * radius);
     resize(sim, t, handle, &position, Size { radius, height });
-    let crouched = step.crouch || t.capsule.height < step.standing_height - 0.001;
-    if step.jump > 0.0 && t.grounded && !crouched {
+    let low = t.capsule.height < step.standing_height - 0.001;
+    let gait = match (swims, step.crouch || low) {
+        (true, _) => Gait::Swims,
+        (false, true) => Gait::Crouches,
+        (false, false) => Gait::Walks,
+    };
+    let jumps = match gait {
+        Gait::Swims => true,
+        Gait::Crouches => false,
+        Gait::Walks => t.grounded,
+    };
+    if step.jump > 0.0 && jumps {
         t.vertical = step.jump;
     }
-    pilot.velocity = step.velocity(pilot.velocity, crouched);
+    pilot.velocity = step.velocity(pilot.velocity, gait);
     let [x, z] = pilot.velocity;
+    let rise = if swims { step.swim[1] } else { 0.0 };
     let next = Walk {
-        velocity: t.stance * Vector::new(x, 0.0, z),
+        velocity: t.stance * Vector::new(x, rise, z),
         carried: if again {
             Vector::ZERO
         } else {
@@ -1047,6 +1190,8 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 stance: t.stance,
                 vertical: t.vertical,
                 grounded: t.grounded,
+                water_depth: t.water_depth,
+                swimming: t.swimming,
                 capsule_height: t.capsule.height,
                 stood,
                 mirrored: t.mirrored.is_some(),
@@ -1085,6 +1230,12 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
             }
             if c.grounded != r.grounded {
                 c.grounded = r.grounded;
+            }
+            if c.water_depth != r.water_depth {
+                c.water_depth = r.water_depth;
+            }
+            if c.swimming != r.swimming {
+                c.swimming = r.swimming;
             }
             if c.capsule_height != r.capsule_height {
                 c.capsule_height = r.capsule_height;
@@ -1197,6 +1348,7 @@ mod tests {
                     direction: [x, z],
                     speed: 4.0,
                     crouched_speed: 2.0,
+                    swim: [1.5 * x, 0.5 * ask.pitch() / 90.0, 1.5 * z],
                     acceleration: 20.0,
                     jump: if ask.jump() { 5.0 } else { 0.0 },
                     crouch: ask.crouch(),
@@ -1285,6 +1437,170 @@ mod tests {
             "a few steps ahead at most: {apart:?}"
         );
         assert_eq!(here.shown, stand.position);
+    }
+
+    /// The surface at `height` over everything.
+    fn flood(sim: &mut Sim, height: f64) {
+        use pulsar_liquids::{Liquid, Liquids, Pool, Surface};
+        let water = Pool {
+            object: Entity::DANGLING,
+            liquid: Liquid::named("water"),
+            surface: Surface::Flat(height),
+            basin: None,
+            flow: DVec3::ZERO,
+            density: 1000.0,
+        };
+        let waters = Liquids {
+            still: vec![water],
+            live: Vec::new(),
+        };
+        crate::floating::Floating::show(sim, waters);
+    }
+
+    /// In water too, going in, down, up and out.
+    #[test]
+    fn a_piloted_controller_swims_the_same_on_both_machines() {
+        let start = [0.0, 6.0, 0.0];
+        let mut here = Piloting::new(start, Piloted::ahead());
+        let mut there = Piloting::new(start, Piloted::followed());
+        for machine in [&mut here, &mut there] {
+            flood(&mut machine.sim, 4.0);
+        }
+        let mut late = std::collections::VecDeque::new();
+        for tick in 0..400u32 {
+            let pitch = if tick % 200 < 100 { -60.0 } else { 50.0 };
+            let held = Held {
+                jump: tick % 70 == 10,
+                crouch: tick % 90 > 70,
+                sprint: false,
+            };
+            here.tick(Ask::new([1.0, 0.0, 0.0], 0.0, pitch, held));
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            there.tick(Ask::default());
+            late.push_back(there.piloted.stand());
+            if late.len() > 8 {
+                if let Some((number, stand)) = late.pop_front().flatten() {
+                    assert!(!here.piloted.answer(number, stand), "at {tick}");
+                }
+            }
+        }
+        assert!(here.shown[0] > 5.0 && here.shown[1] > 1.0 && here.shown[1] < 5.0);
+    }
+
+    /// A controller in water 4 m deep, by its component alone.
+    struct Swimmer {
+        sim: Sim,
+        instance: Entity,
+        owner: Entity,
+        cfg: CharacterControllerComponent,
+    }
+
+    impl Swimmer {
+        fn new(at: [f64; 3], cfg: CharacterControllerComponent) -> Self {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let floor = ColliderBuilder::cuboid(50.0, 0.5, 50.0).translation(Vector::Y * -0.5);
+            sim.colliders.insert(floor.build(), Group::HOME);
+            // A quay half a metre over the water.
+            let quay =
+                ColliderBuilder::cuboid(5.0, 2.25, 5.0).translation(Vector::new(10.0, 2.25, 0.0));
+            sim.colliders.insert(quay.build(), Group::HOME);
+            flood(&mut sim, 4.0);
+            let mut start = standing(instance, owner, at);
+            start.rows.as_mut().unwrap().upsert[0].cfg = cfg.clone();
+            apply(&mut sim, Box::new(start));
+            Self {
+                sim,
+                instance,
+                owner,
+                cfg,
+            }
+        }
+
+        /// Goes at `velocity`, starting with `jump`.
+        fn go(&mut self, velocity: [f32; 3], jump: Option<f32>, seconds: f32) {
+            let (instance, owner) = (self.instance, self.owner);
+            self.cfg.vertical_velocity = self.tracked(|t| t.vertical_seen);
+            self.cfg.vertical_velocity = jump.unwrap_or(self.cfg.vertical_velocity);
+            self.cfg.desired_velocity = velocity;
+            let mut news = row(instance, owner, 0.0);
+            news.rows.as_mut().unwrap().upsert[0].cfg = self.cfg.clone();
+            apply(&mut self.sim, Box::new(news));
+            for _ in 0..(seconds * 60.0) as u32 {
+                self.sim.run(Vec::new(), STEP_SECONDS + 1e-5);
+            }
+        }
+
+        fn tracked<R>(&mut self, read: impl Fn(&Tracked) -> R) -> R {
+            let instance = self.instance;
+            let state = |state: &mut State, _: &mut Sim| read(&state.controllers[&instance]);
+            self.sim.with_state::<State, _>(state)
+        }
+
+        /// How far its feet are over the floor.
+        fn feet(&self) -> f32 {
+            let body = self.sim.owner_body[&self.owner];
+            self.sim.bodies[body].translation().y - 0.9
+        }
+    }
+
+    #[test]
+    fn a_controller_floats_with_its_head_out() {
+        for from in [12.0, 4.0, 1.5] {
+            let mut it = Swimmer::new([0.0, from, 0.0], Default::default());
+            it.go([0.0; 3], None, 12.0);
+            // 0.85 of 1.8 m under.
+            assert!((it.feet() - (4.0 - 1.53)).abs() < 0.02, "{}", it.feet());
+            assert!(it.tracked(|t| t.swimming && !t.grounded));
+            assert!((it.tracked(|t| t.water_depth) - 1.53).abs() < 0.02);
+        }
+    }
+
+    #[test]
+    fn a_controller_dives_and_comes_up_but_not_out() {
+        let mut it = Swimmer::new([0.0, 3.4, 0.0], Default::default());
+        it.go([0.0, -1.0, 0.0], None, 1.5);
+        assert!((it.feet() - 1.3).abs() < 0.5, "{}", it.feet());
+        it.go([0.0, -1.0, 0.0], None, 3.0);
+        assert!(
+            it.feet() < 0.05 && it.tracked(|t| t.swimming),
+            "on the floor"
+        );
+        it.go([0.0, 3.0, 0.0], None, 3.0);
+        assert!((it.feet() - 2.47).abs() < 0.02, "{}", it.feet());
+    }
+
+    #[test]
+    fn a_stroke_up_takes_a_controller_out_onto_a_quay() {
+        let mut it = Swimmer::new([4.0, 3.4, 0.0], Default::default());
+        it.go([2.0, 0.0, 0.0], None, 3.0);
+        assert!(
+            it.tracked(|t| t.swimming),
+            "the quay is too high to step on"
+        );
+        it.go([2.0, 0.0, 0.0], Some(5.0), 1.5);
+        assert!((it.feet() - 4.5).abs() < 0.05, "{}", it.feet());
+        assert!(it.tracked(|t| t.grounded && !t.swimming && t.water_depth == 0.0));
+    }
+
+    #[test]
+    fn a_controller_wades_where_it_can_stand_and_one_that_cannot_swim_walks() {
+        let mut it = Swimmer::new([0.0, 0.95, 0.0], Default::default());
+        flood(&mut it.sim, 1.0);
+        it.go([1.0, 0.0, 0.0], None, 2.0);
+        assert!(it.tracked(|t| t.grounded && !t.swimming));
+        assert!((it.tracked(|t| t.water_depth) - 1.0).abs() < 0.05);
+        let walks = CharacterControllerComponent {
+            swims: false,
+            ..Default::default()
+        };
+        let mut it = Swimmer::new([0.0, 0.95, 0.0], walks);
+        it.go([1.0, 0.0, 0.0], None, 2.0);
+        assert!(it.tracked(|t| t.grounded && !t.swimming));
     }
 
     /// One that another machine moves stays where it is put, in the air too,

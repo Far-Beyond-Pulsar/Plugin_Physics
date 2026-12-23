@@ -88,8 +88,26 @@
           "type": "f32"
         },
         {
+          "name": "swimming",
+          "display_name": "Swimming",
+          "category": "Motion",
+          "type": "bool"
+        },
+        {
+          "name": "swims",
+          "display_name": "Swims",
+          "category": "Water",
+          "type": "bool"
+        },
+        {
           "name": "vertical_velocity",
           "display_name": "Vertical Velocity",
+          "category": "Motion",
+          "type": "f32"
+        },
+        {
+          "name": "water_depth",
+          "display_name": "Water Depth",
           "category": "Motion",
           "type": "f32"
         }
@@ -250,8 +268,41 @@
           }
         },
         {
+          "name": "get_swimming",
+          "display_name": "Get Swimming",
+          "category": "Motion",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_swims",
+          "display_name": "Get Swims",
+          "category": "Water",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
           "name": "get_vertical_velocity",
           "display_name": "Get Vertical_velocity",
+          "category": "Motion",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_water_depth",
+          "display_name": "Get Water_depth",
           "category": "Motion",
           "params": [],
           "return_type": "f32",
@@ -485,8 +536,56 @@
           }
         },
         {
+          "name": "set_swimming",
+          "display_name": "Set Swimming",
+          "category": "Motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_swims",
+          "display_name": "Set Swims",
+          "category": "Water",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
           "name": "set_vertical_velocity",
           "display_name": "Set Vertical_velocity",
+          "category": "Motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_water_depth",
+          "display_name": "Set Water_depth",
           "category": "Motion",
           "params": [
             {

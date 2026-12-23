@@ -32,6 +32,7 @@ mod components;
 mod editors;
 mod examples;
 mod file_types;
+mod floating;
 mod ground;
 mod groups;
 mod handle;

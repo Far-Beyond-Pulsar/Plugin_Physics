@@ -386,6 +386,20 @@ each near the simulation's own origin and apart from the others (`space.rs`).
 Bodies less than a kilometre apart are in one group. A level around its origin has
 one group and pays nothing.
 
+**Water.** Where water is comes from the engine's `pulsar_liquids`; physics names
+no kind of water. `floating.rs` cuts a shape into at most 64 cells, once. Those
+under the surface push up with the weight of the water they take the place of,
+each where it is, so a crate rights itself and a raft lists under a load. The
+water also slows what moves through it, along each of the body's own axes. Both
+are taken as they will be at the end of the step, so foam of a thousandth of the
+water's weight floats still too. Nothing far from water costs more than a look.
+What sleeps in water wakes when the water rises, falls or starts to flow.
+
+A character controller with `swims` on swims where 0.7 of its height is under,
+and rests with its head out. `water_depth` says how deep its feet are, `swimming`
+that it swims, and going up against something that is no more than 0.8 m over the
+water it climbs out onto it. The waves do not lift anything yet.
+
 **Lifecycle owns existence, journals own mutation.** The five simulated
 components (body, collider, joint, character controller, force field)
 implement `WorldActor` (`lifecycle.rs`) and register their table through

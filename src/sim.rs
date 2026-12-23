@@ -29,6 +29,7 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
+use crate::floating::Floating;
 use crate::ground::Ground;
 use crate::groups::Layers;
 use crate::loose::Loose;
@@ -117,6 +118,8 @@ pub struct Sim {
     pub ground: Ground,
     /// What other plugins have that moves without an object, near the bodies.
     pub loose: Loose,
+    /// The scene's waters, and what they carry.
+    pub floating: Floating,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
@@ -173,6 +176,7 @@ impl Default for Sim {
             walking: HashMap::new(),
             ground: Ground::default(),
             loose: Loose::default(),
+            floating: Floating::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
@@ -367,6 +371,13 @@ impl Sim {
         if let Some(on) = self.bodies.get_mut(body) {
             on.add_force(force, wakes);
             self.pushed.push(body);
+        }
+    }
+
+    /// Turns `body`, which is pushed already, with `torque` (N m) for one step.
+    pub fn twist(&mut self, body: RigidBodyHandle, torque: Vector) {
+        if let Some(on) = self.bodies.get_mut(body) {
+            on.add_torque(torque, false);
         }
     }
 
@@ -577,6 +588,7 @@ impl Sim {
             for handle in self.pushed.drain(..) {
                 if let Some(body) = self.bodies.get_mut(handle) {
                     body.reset_forces(false);
+                    body.reset_torques(false);
                 }
             }
             for behavior in behaviors {
@@ -589,6 +601,7 @@ impl Sim {
             ground.draw_along(&self.told.wells, &mut self.gravity.wells);
             self.ground = ground;
             let gravity = self.gravitate();
+            Floating::step(self, step_seconds);
             self.pipeline.step(
                 gravity,
                 &self.params,
