@@ -111,6 +111,11 @@ pub enum Shape {
         radius: f32,
         height: f32,
     },
+    /// Along Y, `height` from its base, which has the `radius`, up to its tip.
+    Cone {
+        radius: f32,
+        height: f32,
+    },
 }
 
 /// A shape somewhere.

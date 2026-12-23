@@ -19,15 +19,21 @@
 //! the row with zero velocity until the next run writes it again (at most one
 //! frame).
 //!
+//! A row has a centre and an axis but no rotation. A collider turned by right
+//! angles is one all the same; turned otherwise, its row is the box around it
+//! in the owner's space: nothing passes through the shape, and what is only
+//! near its edges is kept out too.
+//!
 //! Mesh and convex-hull colliders have no compact shape in the contract yet:
 //! they derive an inert row.
 
+use glam::{Mat3, Vec3};
 use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 use pulsar_scenedb_derive::SceneStore;
 
-pub use helio_frame_api::collision::{effects, CollisionSourceRow, COLLISION_SOURCES};
 use helio_frame_api::collision::{axis, shape};
+pub use helio_frame_api::collision::{effects, CollisionSourceRow, COLLISION_SOURCES};
 
 use super::{ColliderAxis, ColliderComponent, ColliderShape};
 
@@ -85,17 +91,9 @@ impl ColliderComponent {
         if effects == 0 {
             return CollisionSourceRow::default();
         }
-        let size = |v: f32| v.max(0.0);
-        let (kind, dims) = match self.shape {
-            ColliderShape::Box => (shape::BOX, self.half_extents.map(size)),
-            ColliderShape::Sphere => (shape::SPHERE, [size(self.radius), 0.0, 0.0]),
-            ColliderShape::Capsule => (shape::CAPSULE, [size(self.radius), size(self.height), 0.0]),
-            ColliderShape::Cylinder => (shape::CYLINDER, [size(self.radius), size(self.height), 0.0]),
-            ColliderShape::Cone => (shape::CONE, [size(self.radius), size(self.height), 0.0]),
-            // No compact form in the contract yet.
-            ColliderShape::ConvexHull | ColliderShape::TriangleMesh => {
-                return CollisionSourceRow::default();
-            }
+        // One with no compact form in the contract yet is none.
+        let Some((kind, axis, dims)) = self.source_shape() else {
+            return CollisionSourceRow::default();
         };
         CollisionSourceRow {
             effects,
@@ -103,16 +101,69 @@ impl ColliderComponent {
             // simulation's (`crate::groups`): no layer is claimed.
             layers: 0,
             kind,
-            axis: match self.axis {
-                ColliderAxis::X => axis::X,
-                ColliderAxis::Y => axis::Y,
-                ColliderAxis::Z => axis::Z,
-            },
+            axis,
             center: [self.center[0], self.center[1], self.center[2], 0.0],
             dims: [dims[0], dims[1], dims[2], 0.0],
             linear_velocity: [0.0; 4],
             angular_velocity: [0.0; 4],
         }
+    }
+
+    /// The row's kind, axis and dimensions.
+    fn source_shape(&self) -> Option<(u32, u32, [f32; 3])> {
+        let size = |v: f32| v.max(0.0);
+        let (radius, height) = (size(self.radius), size(self.height));
+        let kind = match self.shape {
+            ColliderShape::Box => shape::BOX,
+            ColliderShape::Sphere => shape::SPHERE,
+            ColliderShape::Capsule => shape::CAPSULE,
+            ColliderShape::Cylinder => shape::CYLINDER,
+            ColliderShape::Cone => shape::CONE,
+            ColliderShape::ConvexHull | ColliderShape::TriangleMesh => return None,
+        };
+        let own_axis = match self.axis {
+            ColliderAxis::X => axis::X,
+            ColliderAxis::Y => axis::Y,
+            ColliderAxis::Z => axis::Z,
+        };
+        let half = Vec3::from_array(self.half_extents.map(size));
+        let dims = match kind {
+            shape::BOX => half.to_array(),
+            shape::SPHERE => [radius, 0.0, 0.0],
+            _ => [radius, height, 0.0],
+        };
+        if kind == shape::SPHERE || self.rotation == [0.0; 3] {
+            return Some((kind, own_axis, dims));
+        }
+        let turn = self.description().turn();
+        if kind == shape::BOX {
+            // How far its corners reach along each of the owner's axes.
+            let turn = Mat3::from_quat(turn);
+            let reach = turn.x_axis.abs() * half.x
+                + turn.y_axis.abs() * half.y
+                + turn.z_axis.abs() * half.z;
+            return Some((kind, own_axis, reach.to_array()));
+        }
+        let along = turn * Vec3::Y;
+        for (i, axis) in [axis::X, axis::Y, axis::Z].into_iter().enumerate() {
+            // A cone that points backwards along an axis is no row's.
+            let straight = if kind == shape::CONE {
+                along[i]
+            } else {
+                along[i].abs()
+            };
+            if straight > 1.0 - 1.0e-6 {
+                return Some((kind, axis, dims));
+            }
+        }
+        let round = if kind == shape::CAPSULE {
+            Vec3::ONE
+        } else {
+            // A disc seen from the side.
+            (Vec3::ONE - along * along).max(Vec3::ZERO).map(f32::sqrt)
+        };
+        let reach = along.abs() * (height * 0.5) + round * radius;
+        Some((shape::BOX, axis::Y, reach.to_array()))
     }
 }
 
@@ -229,6 +280,63 @@ mod tests {
         assert_eq!(bytemuck::bytes_of(&mirrored), bytemuck::bytes_of(&row));
         assert_eq!(mirrored.kind, 3);
         assert_eq!(mirrored.linear_velocity, [11.0, 12.0, 13.0, 0.0]);
+    }
+
+    /// Right angles keep the shape; any other turn gives the box around it, no
+    /// larger than that.
+    #[test]
+    fn a_turned_shape_derives_a_row_that_holds_it() {
+        let near = |a: [f32; 4], b: [f32; 3]| {
+            let apart = (Vec3::new(a[0], a[1], a[2]) - Vec3::from_array(b)).abs();
+            assert!(apart.max_element() < 1.0e-4, "{a:?} {b:?}");
+        };
+        let mut collider = fluid_collider();
+        collider.center = [0.0, 1.0, 0.0];
+        collider.half_extents = [1.0, 2.0, 3.0];
+        collider.rotation = [0.0, 90.0, 0.0];
+        let row = collider.collision_source();
+        assert_eq!((row.kind, row.center), (shape::BOX, [0.0, 1.0, 0.0, 0.0]));
+        near(row.dims, [3.0, 2.0, 1.0]);
+        collider.rotation = [0.0, 45.0, 0.0];
+        let half = 4.0 * std::f32::consts::FRAC_1_SQRT_2;
+        near(collider.collision_source().dims, [half, 2.0, half]);
+
+        (collider.radius, collider.height) = (0.25, 2.0);
+        for (kind, word, round) in [
+            (ColliderShape::Capsule, shape::CAPSULE, 0.25),
+            (ColliderShape::Cylinder, shape::CYLINDER, 0.25 * 0.5),
+            (ColliderShape::Cone, shape::CONE, 0.25 * 0.5),
+        ] {
+            collider.shape = kind;
+            // Up to forwards.
+            collider.rotation = [90.0, 0.0, 0.0];
+            let row = collider.collision_source();
+            assert_eq!((row.kind, row.axis), (word, axis::Z));
+            near(row.dims, [0.25, 2.0, 0.0]);
+            // Over: a cone then points down, which only its box can say.
+            collider.rotation = [180.0, 0.0, 0.0];
+            let row = collider.collision_source();
+            if word == shape::CONE {
+                assert_eq!(row.kind, shape::BOX);
+                near(row.dims, [0.25, 1.0, 0.25]);
+            } else {
+                assert_eq!((row.kind, row.axis), (word, axis::Y));
+            }
+            // 60 degrees from upright.
+            collider.rotation = [60.0, 0.0, 0.0];
+            let row = collider.collision_source();
+            assert_eq!(row.kind, shape::BOX);
+            let cos = 0.75_f32.sqrt();
+            let side = if word == shape::CAPSULE {
+                0.25
+            } else {
+                0.25 * cos
+            };
+            near(row.dims, [0.25, 0.5 + side, cos + round]);
+        }
+
+        collider.shape = ColliderShape::Sphere;
+        assert_eq!(collider.collision_source().kind, shape::SPHERE);
     }
 
     #[test]

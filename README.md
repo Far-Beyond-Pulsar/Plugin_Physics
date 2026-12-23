@@ -41,7 +41,8 @@ ground, the events offered to scripts and, with the `editor` feature, the editor
 provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
 pushing the simulated scene (`physics_api::world`), driving bodies inside its
-steps (`physics_api::drive`), and the `.physasset`
+steps (`physics_api::drive`), the shape and place of a collider component without a
+simulation (`physics_api::collider`), and the `.physasset`
 skeletal physics schema (the animation plugin's editor draws rigs and checks
 bone edits against it).
 
@@ -89,8 +90,8 @@ One body per object: the first body component wins.
 ### ColliderComponent
 
 A collision shape: box, sphere, capsule, cylinder or cone, with `center`,
-`rotation` and `axis`. It attaches to the body on the same object, or stands as a static
-fixture when there is none. `is_trigger` makes it a sensor that reports
+`rotation` (degrees, about its centre) and `axis`. It attaches to the body on
+the same object, or stands as a static fixture when there is none. `is_trigger` makes it a sensor that reports
 overlaps instead of blocking. Colliders and bodies find each other in either
 order, and when a body is added or removed the collider re-attaches or stays
 where it was.

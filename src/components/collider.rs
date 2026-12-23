@@ -9,6 +9,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use engine_class_derive::{engine_class, world_component};
+use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use rapier3d::prelude::*;
@@ -112,9 +113,11 @@ pub struct ColliderComponent {
     /// Offset of the shape from the owner's origin, in the owner's space.
     #[property(category = "Shape")]
     pub center: [f32; 3],
-    /// How the shape is turned around its centre in the owner's space, in
-    /// degrees, applied as an object's rotation is. Fluids and particles see
-    /// the shape without it: a collision source has no rotation of its own.
+    /// How the shape is turned about its own centre in the owner's space, in
+    /// degrees about X, Y and Z, applied as a `Transform`'s rotation is: Z
+    /// first, then X, then Y. `center` is not turned by it. Fluids and particles
+    /// see a shape that is turned by other than right angles as the box around
+    /// it.
     #[property(step = 0.1, category = "Shape")]
     pub rotation: [f32; 3],
     /// Box: half the size along each axis.
@@ -282,24 +285,39 @@ impl ColliderComponent {
         h.finish()
     }
 
-    /// Rotation taking Rapier's Y-aligned capsule/cylinder/cone onto `axis`.
-    fn axis_rotation(axis: ColliderAxis) -> [f32; 3] {
-        match axis {
-            ColliderAxis::Y => [0.0, 0.0, 0.0],
-            ColliderAxis::X => [0.0, 0.0, -90.0],
-            ColliderAxis::Z => [90.0, 0.0, 0.0],
+    /// What others read of it (`physics_api::collider`).
+    pub fn description(&self) -> Description {
+        Description {
+            enabled: self.enabled,
+            shape: match self.shape {
+                ColliderShape::Box => Kind::Box,
+                ColliderShape::Sphere => Kind::Sphere,
+                ColliderShape::Capsule => Kind::Capsule,
+                ColliderShape::Cylinder => Kind::Cylinder,
+                ColliderShape::Cone => Kind::Cone,
+                ColliderShape::ConvexHull => Kind::ConvexHull,
+                ColliderShape::TriangleMesh => Kind::TriangleMesh,
+            },
+            center: self.center,
+            rotation: self.rotation,
+            half_extents: self.half_extents,
+            radius: self.radius,
+            height: self.height,
+            axis: match self.axis {
+                ColliderAxis::X => Axis::X,
+                ColliderAxis::Y => Axis::Y,
+                ColliderAxis::Z => Axis::Z,
+            },
+            mesh: self.mesh.0.clone(),
+            is_trigger: self.is_trigger,
         }
     }
 
     /// The collider's pose in its owner's space.
     fn local_pose(&self) -> Pose {
-        let along = match self.shape() {
-            ColliderShapeData::Capsule { axis, .. }
-            | ColliderShapeData::Cylinder { axis, .. }
-            | ColliderShapeData::Cone { axis, .. } => Self::axis_rotation(axis),
-            _ => [0.0; 3],
-        };
-        pose(self.center, self.rotation) * pose([0.0; 3], along)
+        let turn = self.description().turn();
+        let rotation = Rotation::from_xyzw(turn.x, turn.y, turn.z, turn.w);
+        Pose::from_parts(vector(self.center), rotation)
     }
 
     /// Whether the shape is made from the geometry of the object itself.
@@ -975,6 +993,56 @@ mod tests {
                 mesh: "meshes/rock.mesh".into()
             }
         );
+    }
+
+    /// Every kind is turned about its own centre, which stays where it is; and
+    /// others read of the saved class what the simulation makes of it.
+    #[test]
+    fn every_shape_is_turned_and_read_as_it_is_simulated() {
+        use physics_api::collider;
+        use ColliderShape::*;
+        for shape in [
+            Box,
+            Sphere,
+            Capsule,
+            Cylinder,
+            Cone,
+            ConvexHull,
+            TriangleMesh,
+        ] {
+            for axis in [ColliderAxis::X, ColliderAxis::Y, ColliderAxis::Z] {
+                let mut c = ColliderComponent::default();
+                (c.shape, c.axis) = (shape, axis);
+                (c.center, c.half_extents) = ([1.0, -2.0, 3.0], [0.1, 0.2, 0.3]);
+                (c.radius, c.height, c.is_trigger) = (0.4, 5.0, true);
+                let straight = c.local_pose();
+                let before = c.signature();
+                c.rotation = [20.0, -70.0, 35.0];
+                assert_ne!(c.signature(), before, "{shape:?}: a turn makes it again");
+                let turned = c.local_pose();
+                assert_eq!(array(turned.translation), c.center, "{shape:?}");
+                let upright = Pose::from_parts(Vector::ZERO, straight.rotation);
+                let expected = pose([0.0; 3], c.rotation) * upright;
+                let off = turned.rotation.angle_between(expected.rotation);
+                assert!(off < 1.0e-3, "{shape:?} {axis:?}: {off}");
+
+                let class = serde_json::to_value(&c).unwrap();
+                let read = collider::placed(&class).unwrap();
+                assert_eq!(Some(read), c.description().placed(), "{shape:?}");
+                assert_eq!(read.position.to_array(), c.center);
+                let rotation = Rotation::from_xyzw(
+                    read.rotation.x,
+                    read.rotation.y,
+                    read.rotation.z,
+                    read.rotation.w,
+                );
+                assert_eq!(rotation, turned.rotation, "{shape:?}");
+                assert!(read.trigger);
+            }
+        }
+        let class = serde_json::to_value(ColliderComponent::default()).unwrap();
+        let empty = serde_json::json!({});
+        assert_eq!(collider::placed(&class), collider::placed(&empty));
     }
 
     #[test]

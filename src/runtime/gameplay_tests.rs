@@ -888,11 +888,14 @@ fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
     assert_eq!(Arc::strong_count(&lifts), 1, "nobody holds it");
 }
 
-/// A level saved before a body could be given a centre of mass and inertia.
+/// A level saved before a body could be given a centre of mass and inertia,
+/// and a collider a rotation.
 #[test]
 fn a_level_without_a_balance_has_its_bodies_balanced_by_their_shape() {
     use engine_backend::scene::{RuntimeLevel, SceneWorldExt};
-    use physics_api::drive::{BodyDriver, BodyDriverHere, BodyState, Member, Step, StepPush, StepScene};
+    use physics_api::drive::{
+        BodyDriver, BodyDriverHere, BodyState, Member, Step, StepPush, StepScene,
+    };
 
     const SAVED: &str = r#"{
         "version": "2.1",
@@ -936,6 +939,8 @@ fn a_level_without_a_balance_has_its_bodies_balanced_by_their_shape() {
     let plank = level.world.entity_for("plank").unwrap();
     let bodies = attachments::enabled_components_of::<RigidBodyComponent>(&level.world, plank);
     let (_, body) = bodies[0];
+    let colliders = attachments::enabled_components_of::<ColliderComponent>(&level.world, plank);
+    assert_eq!(colliders[0].1.rotation, [0.0; 3]);
     assert!(!body.custom_center_of_mass);
     assert_eq!((body.center_of_mass, body.inertia), ([0.0; 3], [0.0; 3]));
 
@@ -979,7 +984,10 @@ fn a_turned_collider_is_where_it_is_turned_to() {
         })
     };
     let [x, z] = under(&level);
-    assert!(x.is_none() && close(z.unwrap(), 4.75, 1.0e-3), "{x:?} {z:?}");
+    assert!(
+        x.is_none() && close(z.unwrap(), 4.75, 1.0e-3),
+        "{x:?} {z:?}"
+    );
 
     level
         .world
@@ -988,5 +996,8 @@ fn a_turned_collider_is_where_it_is_turned_to() {
         .rotation = [0.0; 3];
     level.run(0.1);
     let [x, z] = under(&level);
-    assert!(z.is_none() && close(x.unwrap(), 4.75, 1.0e-3), "{x:?} {z:?}");
+    assert!(
+        z.is_none() && close(x.unwrap(), 4.75, 1.0e-3),
+        "{x:?} {z:?}"
+    );
 }

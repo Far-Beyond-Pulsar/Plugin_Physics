@@ -285,6 +285,7 @@ fn shape(shape: &Shape) -> Box<dyn RapierShape> {
         Shape::Cylinder { radius, height } => {
             Box::new(Cylinder::new(size(height * 0.5), size(radius)))
         }
+        Shape::Cone { radius, height } => Box::new(Cone::new(size(height * 0.5), size(radius))),
     }
 }
 
