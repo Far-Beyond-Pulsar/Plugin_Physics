@@ -36,7 +36,7 @@ use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
 use crate::settings::SimConfig;
-use crate::space::{Apart, Group, Space};
+use crate::space::{dress, Apart, Group, Space};
 use crate::surfaces::Surfaces;
 
 /// What a collider handle means to event translation and scene queries.
@@ -122,6 +122,8 @@ pub struct Sim {
     /// Where in the simulation each part of the world is.
     pub space: Space,
     /// The scene's gravity, as of the last submission.
+    told: Gravity,
+    /// It, with what pulls where the simulation has that by now.
     pub gravity: Gravity,
     /// The bodies the last step pushed ([`Sim::push`]).
     pushed: Vec<RigidBodyHandle>,
@@ -171,6 +173,7 @@ impl Default for Sim {
             states: HashMap::new(),
             accumulator: 0.0,
             space: Space::default(),
+            told: Gravity::default(),
             gravity: Gravity::default(),
             pushed: Vec::new(),
             collisions,
@@ -229,6 +232,12 @@ impl Sim {
         result
     }
 
+    /// The scene's gravity from now on.
+    pub fn pull(&mut self, gravity: Gravity) {
+        self.gravity = gravity.clone();
+        self.told = gravity;
+    }
+
     /// Note that `owner`'s body appeared or disappeared; behaviors that
     /// depend on it reconnect in `settle`.
     pub fn mark_dirty(&mut self, owner: Entity) {
@@ -253,9 +262,17 @@ impl Sim {
     pub fn put(&mut self, handle: RigidBodyHandle, at: &At) {
         if let Some(body) = self.bodies.get_mut(handle) {
             let group = Group::of(body.user_data);
-            self.space.moved(group, at.position);
-            body.set_position(self.space.pose(group, at), true);
+            let to = self.space.moved(group, at.position);
+            body.set_position(self.space.pose(to, at), true);
             self.colliders.touch_body(body);
+            if to != group {
+                body.user_data = to.tag(body.user_data);
+                for &collider in body.colliders() {
+                    if let Some(collider) = self.colliders.raw().get_mut(collider) {
+                        dress(collider, to);
+                    }
+                }
+            }
         }
     }
 
@@ -504,6 +521,10 @@ impl Sim {
         let dt = dt.clamp(0.0, 0.25);
         Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
+        ground.aim(self, self.accumulator + dt);
+        self.ground = ground;
+        Space::settle_moved(self);
+        let mut ground = std::mem::take(&mut self.ground);
         let ready = ground.ready(self, self.accumulator + dt);
         self.ground = ground;
         if !ready {
@@ -528,6 +549,10 @@ impl Sim {
                     before(self, &mut out);
                 }
             }
+            let mut ground = std::mem::take(&mut self.ground);
+            ground.step(self, step_seconds);
+            ground.draw_along(&self.told.wells, &mut self.gravity.wells);
+            self.ground = ground;
             let gravity = self.gravitate();
             self.pipeline.step(
                 gravity,

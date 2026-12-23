@@ -21,6 +21,7 @@ use glam::{DVec3, IVec3};
 use pulsar_solids::Region;
 use rapier3d::prelude::*;
 
+use crate::ground::is_ground;
 use crate::math::{metres, single, At};
 use crate::sim::Sim;
 
@@ -31,9 +32,10 @@ pub const NEAR: f64 = 1024.0;
 /// A thing larger than this many [`NEAR`] is compared with every other.
 const WIDE: i32 = 4;
 /// The groups' places in the simulation, m apart and this many along an axis,
-/// around its origin. More groups than that share them, which [`Apart`]
-/// allows.
-const SPACING: f64 = 4096.0;
+/// around its origin: close to it, since what goes fast is rounded in every
+/// step and creeps by that over ground that goes as fast. Groups that are
+/// larger, or more, share places, which [`Apart`] allows.
+const SPACING: f64 = 768.0;
 const ALONG: i32 = 5;
 /// Seconds between two looks at who moved near whom.
 const PERIOD: f32 = 0.25;
@@ -106,6 +108,8 @@ pub struct Space {
     cells: HashMap<IVec3, Group>,
     /// Something is where its group may be wrong.
     stirred: bool,
+    /// Something was given another group since they were last looked at.
+    changed: bool,
     since: f32,
 }
 
@@ -195,9 +199,13 @@ impl Space {
         }
     }
 
-    /// Something of `group` was moved to `at`.
-    pub fn moved(&mut self, group: Group, at: DVec3) {
-        self.stirred |= self.known(at) != Some(group);
+    /// The group of something of `group` that is moved to `at`, which may be
+    /// too far away for its own.
+    pub fn moved(&mut self, group: Group, at: DVec3) -> Group {
+        let to = self.group_at(at);
+        self.stirred |= to != group;
+        self.changed |= to != group;
+        to
     }
 
     /// Every group but home.
@@ -247,7 +255,8 @@ impl Space {
                 return false;
             };
             let group = Group::of(body.user_data);
-            self.known(self.world(group, body.translation())) != Some(group)
+            !is_ground(body.user_data)
+                && self.known(self.world(group, body.translation())) != Some(group)
         })
     }
 
@@ -261,6 +270,13 @@ impl Space {
             sim.space.since = 0.0;
         }
         now && regroup(sim)
+    }
+
+    /// As [`Self::settle`], now.
+    pub fn settle_moved(sim: &mut Sim) {
+        if std::mem::take(&mut sim.space.stirred) {
+            regroup(sim);
+        }
     }
 }
 
@@ -304,7 +320,12 @@ fn find(sim: &Sim) -> Vec<Found> {
         min: space.world(group, bounds.mins),
         max: space.world(group, bounds.maxs),
     };
-    let bodies = sim.bodies.iter().map(|(handle, body)| {
+    // The ground follows the bodies on it.
+    let bodies = sim
+        .bodies
+        .iter()
+        .filter(|(_, body)| !is_ground(body.user_data));
+    let bodies = bodies.map(|(handle, body)| {
         let group = Group::of(body.user_data);
         let colliders = body.colliders().iter();
         let bounds = colliders
@@ -321,8 +342,7 @@ fn find(sim: &Sim) -> Vec<Found> {
         }
     });
     let loose = sim.colliders.iter().filter_map(|(handle, collider)| {
-        // The ground follows the bodies on it.
-        if collider.parent().is_some() || crate::ground::is_ground(collider) {
+        if collider.parent().is_some() {
             return None;
         }
         let group = Group::of(collider.user_data);
@@ -450,7 +470,7 @@ fn regroup(sim: &mut Sim) -> bool {
         members.iter().for_each(|&index| groups[index] = group);
     }
 
-    let mut changed = false;
+    let mut changed = sim.space.changed;
     for (one, &group) in found.iter().zip(&groups) {
         let by = sim.space.shift(one.group) - next.shift(group);
         if one.group != group || by != DVec3::ZERO {
@@ -467,12 +487,12 @@ fn regroup(sim: &mut Sim) -> bool {
             .map(|(cell, index)| (cell, groups[index]))
             .collect();
     }
-    let last = std::mem::replace(&mut sim.space, next);
+    sim.space = next;
     sim.bodies
         .propagate_modified_body_positions_to_colliders(sim.colliders.raw());
     if changed {
         let mut ground = std::mem::take(&mut sim.ground);
-        ground.regroup(sim, &last);
+        ground.regroup(sim);
         sim.ground = ground;
     }
     changed
@@ -488,7 +508,7 @@ fn centred(shift: DVec3, group: Group, holds: &Region) -> DVec3 {
     let at = shift + group.middle();
     let far = (holds.max - at).abs().max((holds.min - at).abs());
     let least = (holds.max - holds.min) * 0.5;
-    if far.max_element() > 2.0 * NEAR && far.max_element() > 2.0 * least.max_element() {
+    if far.max_element() > 0.5 * NEAR && far.max_element() > 2.0 * least.max_element() {
         middle(holds) - group.middle()
     } else {
         shift
@@ -523,7 +543,7 @@ fn shift(sim: &mut Sim, item: Item, group: Group, by: DVec3) {
 }
 
 /// As [`shift`], for a collider without a body.
-pub fn shift_collider(sim: &mut Sim, handle: ColliderHandle, group: Group, by: DVec3) {
+fn shift_collider(sim: &mut Sim, handle: ColliderHandle, group: Group, by: DVec3) {
     if let Some(collider) = sim.colliders.get_mut(handle) {
         let pose = *collider.position();
         let translation = single(metres(pose.translation) + by);
@@ -581,7 +601,8 @@ mod tests {
     use pulsar_gravity::{Gravity, Well};
     use pulsar_scenedb::{Entity, World};
     use pulsar_solids::{
-        Block, BlockId, ColumnArea, PlacedSource, SolidColumns, SolidSource, Surface,
+        Block, BlockId, ColumnArea, Frame, PlacedSource, Placement, SolidColumns, SolidSource,
+        Surface,
     };
 
     use super::*;
@@ -615,8 +636,9 @@ mod tests {
         ColliderBuilder::cuboid(0.25, 0.25, 0.25)
     }
 
-    /// A round world's ground as a terrain gives it: blocks of triangles.
-    struct Round;
+    /// A round world's ground as a terrain gives it, blocks of triangles, and
+    /// where it is.
+    struct Round(Placement);
 
     /// Blocks along a face of the cube its surface is made from, and quads
     /// along a block.
@@ -634,7 +656,7 @@ mod tests {
                 1 => DVec3::new(b, side, a),
                 _ => DVec3::new(a, b, side),
             };
-            FAR + at.normalize() * f64::from(RADIUS)
+            at.normalize() * f64::from(RADIUS)
         }
     }
 
@@ -643,7 +665,18 @@ mod tests {
             true
         }
 
-        fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
+        fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+            1
+        }
+
+        fn frame(&self) -> Option<Frame> {
+            Some(Frame {
+                at: self.0,
+                object: Entity::DANGLING,
+            })
+        }
+
+        fn block_changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
             pulsar_solids::ChangeLog::default().since(cursor, out)
         }
 
@@ -677,30 +710,48 @@ mod tests {
         }
     }
 
-    /// A round world at [`FAR`] in a level without gravity of its own.
-    fn planet() -> Sim {
-        let mut sim = Sim::default();
-        sim.gravity = Gravity {
+    /// The round world is at `at`, in a level without gravity of its own.
+    fn show(sim: &mut Sim, at: Placement) {
+        sim.pull(Gravity {
             level: DVec3::ZERO,
             wells: vec![Well {
-                centre: FAR,
+                object: Entity::DANGLING,
+                centre: at.position,
                 radius: f64::from(RADIUS),
                 pull: 9.81,
                 reach: 4000.0,
             }],
-        };
-        let source = Arc::new(Round);
+        });
+        let source = Arc::new(Round(at));
         sim.ground
             .show(vec![("round", PlacedSource { id: 1, source })]);
+    }
+
+    fn planet() -> Sim {
+        let mut sim = Sim::default();
+        show(&mut sim, travel(0.0));
         sim
+    }
+
+    /// Where a round world that travels and turns is after `seconds`: its
+    /// ground goes at 300 m/s, and at up to 30 m/s around its middle.
+    fn travel(seconds: f64) -> Placement {
+        Placement {
+            position: FAR + DVec3::new(200.0, 100.0, -200.0) * seconds,
+            rotation: glam::DQuat::from_rotation_y(0.05 * seconds),
+        }
+    }
+
+    fn sides() -> impl Iterator<Item = DVec3> {
+        let sides = [DVec3::X, DVec3::Y, DVec3::Z];
+        sides.into_iter().flat_map(|side| [side, -side])
     }
 
     /// An f32 is exact to a quarter of a metre there.
     #[test]
     fn bodies_fall_to_a_planet_from_every_side_and_come_to_rest() {
         let mut sim = planet();
-        let sides = [DVec3::X, DVec3::Y, DVec3::Z];
-        let sides: Vec<_> = sides.into_iter().flat_map(|side| [side, -side]).collect();
+        let sides: Vec<_> = sides().collect();
         let cubes: Vec<_> = sides
             .iter()
             .map(|&side| {
@@ -721,6 +772,136 @@ mod tests {
             assert!((0.23..0.26).contains(&above), "{side}: {above}");
             assert!(sim.bodies[body].is_sleeping(), "{side}");
         }
+    }
+
+    /// What lies on a world that travels and turns stays where it lies, as it
+    /// lies, whatever the length of the frames.
+    #[test]
+    fn a_moving_planet_takes_along_what_lies_on_it() {
+        let mut sim = planet();
+        let cubes: Vec<_> = sides()
+            .map(|side| {
+                let at = FAR + side * (f64::from(RADIUS) + 0.5);
+                put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
+            })
+            .collect();
+        let mut time = 0.0;
+        let mut go = |sim: &mut Sim, seconds: f64| {
+            let end = time + seconds;
+            for frame in 0.. {
+                if time >= end {
+                    break;
+                }
+                let long = [0.006, 0.021, 0.013][frame % 3];
+                time += long;
+                show(sim, travel(time));
+                sim.run(Vec::new(), long as f32);
+            }
+        };
+        let ride = |sim: &Sim, body| sim.ground.ride(sim, body, sim.at(&sim.bodies[body]));
+        go(&mut sim, 3.0);
+        let before: Vec<_> = cubes
+            .iter()
+            .map(|&body| ride(&sim, body).unwrap())
+            .collect();
+        go(&mut sim, 5.0);
+        for ((&body, before), side) in cubes.iter().zip(before).zip(sides()) {
+            let now = ride(&sim, body).unwrap().at;
+            let above = now.position.length() - f64::from(RADIUS);
+            assert!((0.23..0.26).contains(&above), "{side}: {above}");
+            assert!(
+                now.position.normalize().dot(side) > 0.999,
+                "{side}: {now:?}"
+            );
+            let moved = now.position.distance(before.at.position);
+            // The solver's steps are straight and rounded, and the way is not:
+            // a few centimetres a second, on a world whose day is two minutes.
+            assert!(moved < 0.2, "{side}: it slid {moved} m");
+            let turned = now.rotation.angle_between(before.at.rotation);
+            assert!(turned < 0.02, "{side}: it turned {turned}");
+        }
+    }
+
+    /// What lies on a world that comes to a halt sleeps, until it goes on.
+    #[test]
+    fn what_lies_on_a_planet_sleeps_while_it_stands_still() {
+        let mut sim = planet();
+        let up = f64::from(RADIUS) + 0.25;
+        let body = RigidBodyBuilder::dynamic();
+        let body = put(&mut sim, FAR + DVec3::Y * up, body, cube());
+        let slowly = |step: i32| travel(f64::from(step) / 60.0 * 0.01);
+        let on =
+            |sim: &Sim, step: i32| slowly(step).to_local(at(sim, body)).distance(DVec3::Y * up);
+        for step in 0..60 {
+            show(&mut sim, slowly(step));
+            run(&mut sim, 1.0 / 59.0);
+        }
+        assert!(!sim.bodies[body].is_sleeping());
+        assert!(on(&sim, 59) < 0.1, "{}", on(&sim, 59));
+        run(&mut sim, 3.0);
+        assert!(sim.bodies[body].is_sleeping());
+        // Three metres a second it does not slide long.
+        assert!(on(&sim, 59) < 1.2, "{}", on(&sim, 59));
+        for step in 60..180 {
+            show(&mut sim, slowly(step));
+            run(&mut sim, 1.0 / 59.0);
+        }
+        assert!(!sim.bodies[body].is_sleeping());
+        let speed = f64::from(sim.bodies[body].linvel().length());
+        assert!((speed - 3.0).abs() < 0.05, "{speed}");
+        assert!(on(&sim, 179) < 2.4, "{}", on(&sim, 179));
+    }
+
+    /// On such a world a character stands, walks and jumps as on one that is
+    /// still.
+    #[test]
+    fn a_character_goes_with_a_moving_planet() {
+        use crate::components::character_tests::Walker;
+        let ways = [false, true].map(|moves| {
+            let mut sim = planet();
+            let side = DVec3::new(0.6, 0.0, 0.8);
+            let start = FAR + side * (f64::from(RADIUS) + 1.0);
+            let mut world = World::new();
+            let mut walker = Walker::new(&mut sim, &mut world, start);
+            let mut way = Vec::new();
+            for step in 0..600 {
+                let at = travel(if moves { f64::from(step) / 60.0 } else { 0.0 });
+                show(&mut sim, at);
+                if step == 300 {
+                    walker.jump(&mut sim, 6.0);
+                }
+                let speed = if step < 120 { 0.0 } else { 3.0 };
+                walker.go(&mut sim, -glam::Vec3::Z * speed);
+                let on = walker.ride.map(|ride| ride.at.position);
+                way.push(on.unwrap_or_else(|| at.to_local(walker.at)));
+            }
+            assert!(walker.grounded);
+            way
+        });
+        let highest = ways[1].iter().map(|p| p.length()).fold(0.0, f64::max);
+        assert!(highest > f64::from(RADIUS) + 2.5, "it jumped: {highest}");
+        for (step, (still, moving)) in ways[0].iter().zip(&ways[1]).enumerate() {
+            let apart = still.distance(*moving);
+            assert!(apart < 0.1, "step {step}: {apart} m, {still} {moving}");
+        }
+    }
+
+    /// A world put elsewhere takes along what is on it.
+    #[test]
+    fn a_planet_that_jumps_takes_along_what_is_on_it() {
+        let mut sim = planet();
+        let up = f64::from(RADIUS) + 0.25;
+        let body = RigidBodyBuilder::dynamic();
+        let body = put(&mut sim, FAR + DVec3::Y * up, body, cube());
+        run(&mut sim, 1.0);
+        let there = Placement {
+            position: -FAR,
+            rotation: glam::DQuat::from_rotation_x(1.0),
+        };
+        show(&mut sim, there);
+        run(&mut sim, 1.0);
+        let on = there.to_local(at(&sim, body));
+        assert!(on.distance(DVec3::Y * up) < 0.05, "{on}");
     }
 
     /// A pile ten thousand kilometres away stands as one at home does.
@@ -754,7 +935,7 @@ mod tests {
     #[test]
     fn bodies_that_come_near_meet_and_others_do_not() {
         let mut sim = Sim::default();
-        sim.gravity = Gravity::level(DVec3::ZERO);
+        sim.pull(Gravity::level(DVec3::ZERO));
         let still = |at| (at, RigidBodyBuilder::dynamic());
         // At the same place of two groups' space.
         let mut bodies = Vec::new();
@@ -789,7 +970,7 @@ mod tests {
     #[test]
     fn a_body_goes_on_as_it_was_across_the_world() {
         let mut sim = Sim::default();
-        sim.gravity = Gravity::level(DVec3::ZERO);
+        sim.pull(Gravity::level(DVec3::ZERO));
         let velocity = Vector::new(900.0, 300.0, -600.0);
         let body = RigidBodyBuilder::dynamic()
             .linvel(velocity)
@@ -856,6 +1037,22 @@ mod tests {
         assert_eq!(snapshot.raycast_all(&down, &Filter::default()).len(), 1);
         let home = snapshot.raycast_all(&Ray::new(from, -glam::Vec3::Y, 10.0), &Filter::default());
         assert_eq!(home.len(), 1);
+    }
+
+    /// Right above a seam of two blocks of ground too.
+    #[test]
+    fn a_character_stands_wherever_it_lands() {
+        use crate::components::character_tests::Walker;
+        for (x, y) in [(0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (4.7, 0.0), (2.0, 2.0)] {
+            let mut sim = planet();
+            let start = FAR + DVec3::new(x, y, f64::from(RADIUS) + 1.0);
+            let mut world = World::new();
+            let mut walker = Walker::new(&mut sim, &mut world, start);
+            for step in 0..120 {
+                walker.go(&mut sim, glam::Vec3::ZERO);
+                assert!(walker.grounded || step < 60, "at {x} {y}, step {step}");
+            }
+        }
     }
 
     /// A character walks around a planet and comes back to where it was,

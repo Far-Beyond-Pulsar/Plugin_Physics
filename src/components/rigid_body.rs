@@ -21,6 +21,7 @@ use crate::behavior::{
     read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
+use crate::ground::Ride;
 use crate::math::{array, euler_degrees_from_quat, near, vector, At};
 use crate::sim::Sim;
 use crate::space::Group;
@@ -298,9 +299,6 @@ fn apply(sim: &mut Sim, part: Part) {
                         body.set_next_kinematic_position(sim.space.pose(group, &target));
                     }
                     _ if row.moved => {
-                        let group = Group::of(body.user_data);
-                        sim.space.moved(group, target.position);
-                        body.set_position(sim.space.pose(group, &target), true);
                         body.set_linvel(vector(cfg.linear_velocity), true);
                         body.set_angvel(vector(cfg.angular_velocity), true);
                     }
@@ -316,6 +314,9 @@ fn apply(sim: &mut Sim, part: Part) {
                     }
                 }
                 sim.colliders.touch_body(body);
+                if row.moved && cfg.body_type != BodyType::Kinematic {
+                    sim.put(handle, &target);
+                }
                 tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
                 sim.set_total_mass(handle, cfg.mass);
                 continue;
@@ -358,17 +359,15 @@ struct BodyOut {
     rotation: [f32; 3],
     linear: [f32; 3],
     angular: [f32; 3],
+    ride: Option<Ride>,
 }
 
 fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
     let mut results = Vec::new();
     sim.with_state::<State, _>(|state, sim| {
         for (&instance, tracked) in &mut state.bodies {
-            let Some(body) = sim
-                .owner_body
-                .get(&tracked.owner)
-                .and_then(|&h| sim.bodies.get(h))
-            else {
+            let handle = sim.owner_body.get(&tracked.owner);
+            let Some((handle, body)) = handle.and_then(|&h| Some((h, sim.bodies.get(h)?))) else {
                 continue;
             };
             let owner = tracked.owner;
@@ -389,10 +388,12 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             let linear = array(body.linvel());
             let angular = array(body.angvel());
             tracked.velocity_token = (linear, angular);
+            let at = sim.at(body);
             results.push(BodyOut {
                 owner,
                 instance,
-                position: sim.at(body).position.to_array(),
+                position: at.position.to_array(),
+                ride: sim.ground.ride(sim, handle, at),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -417,6 +418,7 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
         if !written {
             continue;
         }
+        ctx.ride(body.owner, body.ride, true);
         if let Some(mut component) = world.get_mut::<RigidBodyComponent>(body.instance) {
             let mut changed = false;
             if component.linear_velocity != body.linear {
@@ -465,6 +467,7 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
             rotation: [0.0, step, 0.0],
             linear: [step, 0.0, 0.0],
             angular: [0.0, step, 0.0],
+            ride: None,
         })
         .collect();
     Box::new(results)

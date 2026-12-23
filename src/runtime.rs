@@ -63,13 +63,15 @@ use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
 use pulsar_settings::project::Watch;
+use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
-use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
+use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
 use crate::ground::Sources;
 use crate::groups::Layers;
 use crate::handle::Handle;
+use crate::math::euler_degrees_from_quat;
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
 use crate::queries::Snapshot;
@@ -165,6 +167,8 @@ struct Streams {
     self_writes: HashMap<Entity, TransformValue>,
     /// Writes from runs before this submission are stale for the object.
     fences: HashMap<Entity, u64>,
+    /// What is on ground that moves.
+    rides: HashMap<Entity, Riding>,
     scratch: Vec<ComponentChange>,
     /// Component writes the write-back made this frame, by behavior and
     /// instance (`WriteCtx::wrote_component`); consumed by the next
@@ -335,7 +339,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.ground.show(solids);
             }
             if let Some(gravity) = gravity {
-                sim.gravity = gravity;
+                sim.pull(gravity);
             }
             (sim.run(parts, dt), sim.snapshot())
         }));
@@ -515,6 +519,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     }
 
     show_solids(world, session);
+    let solids = pulsar_solids::sources(world);
 
     let PhysicsSession {
         shared,
@@ -537,6 +542,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
         }
+        go_along(world, streams, &solids, &moved);
     }
     let parts = {
         profiling::profile_scope!("Physics::Read");
@@ -545,7 +551,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(parts, pulsar_solids::sources(world), gravity, delta_seconds);
+    let seq = shared.submit(parts, solids, gravity, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
@@ -718,6 +724,7 @@ fn apply(
         let mut ctx = WriteCtx {
             stale: &stale,
             written: &mut streams.self_writes,
+            rides: &mut streams.rides,
             component_writes: &mut streams.self_component_writes,
         };
         write_back(world, batch, &mut ctx);
@@ -732,6 +739,42 @@ fn apply(
         physics_events::publish(events, ids, event);
     }
     events.report_contacts(PRODUCER, &finished.contacts);
+}
+
+/// Puts what is on moving ground where it is on it now: the simulation has
+/// both a little behind the scene.
+fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &HashSet<Entity>) {
+    if streams.rides.is_empty() {
+        return;
+    }
+    let frames: HashMap<Entity, Placement> = solids
+        .iter()
+        .filter_map(|(_, placed)| placed.source.frame())
+        .map(|frame| (frame.object, frame.at))
+        .collect();
+    let written = &mut streams.self_writes;
+    streams.rides.retain(|&owner, riding| {
+        let Some(ground) = frames.get(&riding.ride.ground) else {
+            return false;
+        };
+        if moved.contains(&owner) {
+            return false;
+        }
+        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
+            return false;
+        };
+        let at = ground.then(&riding.ride.at);
+        let mut value = transform.load();
+        value.position = at.position.to_array();
+        if riding.turns {
+            value.rotation = euler_degrees_from_quat(at.rotation.as_quat().to_array());
+        }
+        if value != transform.load() {
+            *transform.get_mut() = value;
+            written.insert(owner, value);
+        }
+        true
+    });
 }
 
 fn read_parts(
@@ -909,6 +952,58 @@ mod tests {
 
     fn y(world: &World, e: Entity) -> f64 {
         world.get::<Transform>(e).unwrap().load().position[1]
+    }
+
+    /// Between two results of the simulation, what is on moving ground goes
+    /// with it, and what someone moves is let go.
+    #[test]
+    fn what_rides_goes_where_its_ground_goes() {
+        use pulsar_solids::{ColumnArea, Frame, PlacedSource, Region, SolidColumns, SolidSource};
+        struct Moving(Frame);
+        impl SolidSource for Moving {
+            fn columns(&self, _: &ColumnArea, _: &mut SolidColumns) -> bool {
+                true
+            }
+            fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+                1
+            }
+            fn frame(&self) -> Option<Frame> {
+                Some(self.0)
+            }
+        }
+        let mut world = World::new();
+        let ground = object(&mut world, [0.0; 3]);
+        let [body, walker] = [0, 1].map(|_| object(&mut world, [0.0; 3]));
+        let mut streams = Streams::default();
+        for (owner, turns) in [(body, true), (walker, false)] {
+            let at = Placement {
+                position: glam::DVec3::Z,
+                ..Placement::IDENTITY
+            };
+            let ride = crate::ground::Ride { ground, at };
+            streams.rides.insert(owner, Riding { ride, turns });
+        }
+        let at = |x: f64, degrees: f64| {
+            let at = Placement {
+                position: glam::DVec3::new(x, 0.0, 0.0),
+                rotation: glam::DQuat::from_rotation_y(degrees.to_radians()),
+            };
+            let source = Arc::new(Moving(Frame { at, object: ground }));
+            vec![("moving", PlacedSource { id: 1, source })] as Sources
+        };
+        let load = |world: &World, e| world.get::<Transform>(e).unwrap().load();
+        go_along(&mut world, &mut streams, &at(1.0e7, 90.0), &HashSet::new());
+        for (owner, yaw) in [(body, 90.0), (walker, 0.0)] {
+            let value = load(&world, owner);
+            assert!((value.position[0] - (1.0e7 + 1.0)).abs() < 1.0e-6);
+            assert!((value.rotation[1] - yaw).abs() < 1.0e-3, "{value:?}");
+            assert_eq!(streams.self_writes.get(&owner), Some(&value));
+        }
+        let moved = HashSet::from([body]);
+        go_along(&mut world, &mut streams, &at(5.0, 0.0), &moved);
+        assert!(load(&world, body).position[0] > 1.0e6);
+        assert_eq!(load(&world, walker).position, [5.0, 0.0, 1.0]);
+        assert_eq!(streams.rides.len(), 1);
     }
 
     fn slab(world: &mut World) -> Entity {

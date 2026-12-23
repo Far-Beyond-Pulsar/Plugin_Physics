@@ -37,6 +37,7 @@ mod groups;
 mod handle;
 mod lifecycle;
 mod math;
+mod motion;
 mod natives;
 mod physics_events;
 mod problems;

@@ -488,8 +488,9 @@ fn place(sim: &mut Sim, t: &Tracked) {
             collider.set_position_wrt_parent(t.local);
         } else {
             let (group, at) = (Group::of(collider.user_data), t.at.then(&t.local));
-            sim.space.moved(group, at.position);
+            let group = sim.space.moved(group, at.position);
             collider.set_position(sim.space.pose(group, &at));
+            crate::space::dress(collider, group);
         }
     }
 }

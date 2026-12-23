@@ -1,6 +1,7 @@
 //! Conversions between SceneDB's `Transform` and Rapier's types.
 
 use glam::DVec3;
+use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::TransformValue;
 use rapier3d::prelude::{Pose, Rotation, Vector};
 
@@ -68,6 +69,24 @@ impl At {
             back * single(other.position - self.position),
             back * other.rotation,
         )
+    }
+}
+
+impl From<At> for Placement {
+    fn from(at: At) -> Self {
+        Self {
+            position: at.position,
+            rotation: at.rotation.as_dquat(),
+        }
+    }
+}
+
+impl From<Placement> for At {
+    fn from(at: Placement) -> Self {
+        Self {
+            position: at.position,
+            rotation: at.rotation.as_quat(),
+        }
     }
 }
 

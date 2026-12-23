@@ -142,6 +142,11 @@ there over a fraction of a second. While it has
 `pulsar_scene_model::motion::Mirrored` (another machine moves it) it stays where
 it is put, and only its size and `grounded` are its own.
 
+It stands along the up of where it is (below). Where that is not the level's,
+its object has `pulsar_scene_model::motion::Stance`, the turn from standing
+level; `desired_velocity` stays a velocity in the world. Ground that moves takes
+it along and turns it, in the air too while that ground's pull holds it.
+
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
@@ -349,10 +354,25 @@ world; the simulation follows them through SceneDB's change journals.
 **Ground of other plugins.** What else is solid in the scene (a voxel terrain)
 comes through the engine's `pulsar_solids` contract, so physics names no kind of
 ground (`ground.rs`). A source cuts its surface into blocks of triangles; only
-the blocks around dynamic bodies and characters are fixed colliders. A block
+the blocks around dynamic bodies and characters are colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
 loading, the run waits (at most 30 s), so nothing falls through.
+
+Blocks are in their source's own frame, and hang on a few bodies that are where
+the source is (`Frame`), so a planet moves without asking for a block again. It
+goes toward where the scene last had it at a steady speed (`motion.rs`), which
+rubs along what lies on it. Results for what is on moving ground say where on it
+(`Ride`), and the driver puts it there in every frame: the simulation is a little
+behind the scene, and the two must not part on screen. Ground put too far away to
+go there takes what is on it with it.
+
+**Gravity and space.** Which way is down is the engine's `pulsar_gravity`: the
+level's one direction, and what pulls toward its own centre. Rapier counts in
+`f32`, so what is more than 8 km from the level's origin is simulated in groups,
+each near the simulation's own origin and apart from the others (`space.rs`).
+Bodies less than a kilometre apart are in one group. A level around its origin has
+one group and pays nothing.
 
 **Lifecycle owns existence, journals own mutation.** The five simulated
 components (body, collider, joint, character controller, force field)
@@ -452,9 +472,11 @@ stops with the last component and with the session.
   character is near it, since only there it is a collider. What they hit there
   belongs to no object.
 - Object scale and parent transforms are ignored; bodies use the object's
-  own `Transform`.
-- A body's place is `f32`: 10 km from the world's origin it is good to a
-  millimetre, 1,000 km from it to 6 cm.
+  own `Transform`. So a still body is not part of a planet that moves.
+- On ground that goes at hundreds of metres a second, or turns once in a few
+  minutes, bodies creep by up to a few centimetres a second and never sleep.
+- A piloted character's stands are places in the world, so going back to one on
+  ground that has moved since puts it beside where it stood.
 - `push_dynamic_bodies` on the character controller is not implemented.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
@@ -469,6 +491,8 @@ stops with the last component and with the session.
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
+| `src/motion.rs` | How ground that moves goes through a run |
+| `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |

@@ -66,7 +66,7 @@ impl ColliderSolids {
     pub fn note(&self, sim: &Sim) {
         // The ground of other plugins (`crate::ground`) is theirs to tell.
         let fixed = |collider: &Collider| {
-            !crate::ground::is_ground(collider)
+            !crate::ground::is_ground(collider.user_data)
                 && collider.is_enabled()
                 && !collider.is_sensor()
                 && collider
