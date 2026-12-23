@@ -212,7 +212,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
     if let Some(t) = state.controllers.remove(&instance) {
-        sim.collider_info.remove(&t.collider);
+        sim.forget_info(t.collider);
         sim.colliders
             .remove(t.collider, &mut sim.islands, &mut sim.bodies, true);
         sim.remove_body(t.owner);

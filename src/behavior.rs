@@ -32,6 +32,7 @@
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
 
+use pulsar_events::contacts::ContactChange;
 use pulsar_scenedb::{component_id, Component, ComponentId, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner, Transform, TransformValue};
 
@@ -47,6 +48,8 @@ pub struct Output {
     /// At most one batch per behavior, for its `write_back`.
     pub batches: Vec<(&'static str, Part)>,
     pub events: Vec<PhysEvent>,
+    /// What started and stopped touching, for the engine's contact events.
+    pub contacts: Vec<ContactChange>,
 }
 
 /// One physics event: `owner` is the object whose component raised it,

@@ -307,7 +307,7 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity, release_pose: bool
         sim.impulse_joints.remove(joint, true);
     }
     for collider in rig.colliders.drain(..) {
-        sim.collider_info.remove(&collider);
+        sim.forget_info(collider);
         sim.colliders
             .remove(collider, &mut sim.islands, &mut sim.bodies, true);
     }

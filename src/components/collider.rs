@@ -21,8 +21,9 @@ use crate::behavior::{
 use crate::components::collider_geometry::{self, Geometry};
 use crate::declare_events;
 use crate::math::{array, pose, quat_from_euler_degrees, simulated, vector};
-use crate::sim::{ColliderInfo, Sim};
+use crate::sim::{ColliderInfo, Sim, SimContact};
 use crate::surfaces::Surface;
+use pulsar_events::contacts::ContactChange;
 
 pulsar_world_registry::asset_path_type! {
     /// The mesh a convex hull or triangle mesh collider is made from.
@@ -473,7 +474,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
     if let Some(t) = state.colliders.remove(&instance) {
-        sim.collider_info.remove(&t.handle);
+        sim.forget_info(t.handle);
         sim.colliders
             .remove(t.handle, &mut sim.islands, &mut sim.bodies, true);
     }
@@ -626,19 +627,58 @@ fn settle(sim: &mut Sim) {
     });
 }
 
-/// Turn Rapier's contact and sensor events into physics events.
+/// Turn Rapier's contact and sensor events into physics events, and into the
+/// contacts behind the engine's `BeginOverlap`, `EndOverlap` and `Hit`.
 fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
-    for event in sim.take_collisions() {
-        let (Some(a), Some(b)) = (
-            sim.collider_info.get(&event.collider1()).copied(),
-            sim.collider_info.get(&event.collider2()).copied(),
-        ) else {
+    for contact in sim.take_contacts() {
+        let (first, second) = match &contact {
+            SimContact::Event(event) => (event.collider1(), event.collider2()),
+            SimContact::Hit { a, b, .. } => (*a, *b),
+        };
+        let info = |handle: ColliderHandle| {
+            sim.collider_info
+                .get(&handle)
+                .or_else(|| sim.gone.get(&handle))
+                .copied()
+        };
+        let (Some(a), Some(b)) = (info(first), info(second)) else {
             continue;
         };
         if a.owner == b.owner {
             continue;
         }
+        let (owner_a, owner_b) = (a.owner.bits(), b.owner.bits());
+        let event = match contact {
+            SimContact::Hit { impact, .. } => {
+                out.contacts.push(ContactChange::Hit {
+                    a: owner_a,
+                    b: owner_b,
+                    impact,
+                });
+                continue;
+            }
+            SimContact::Event(event) => event,
+        };
         let started = event.started();
+        if a.sensor || b.sensor {
+            out.contacts.push(if started {
+                ContactChange::OverlapBegan {
+                    a: owner_a,
+                    b: owner_b,
+                }
+            } else {
+                ContactChange::OverlapEnded {
+                    a: owner_a,
+                    b: owner_b,
+                    removed: event.removed(),
+                }
+            });
+        } else if !started {
+            out.contacts.push(ContactChange::TouchEnded {
+                a: owner_a,
+                b: owner_b,
+            });
+        }
         if a.sensor || b.sensor {
             // The trigger's owner hears about whoever entered it.
             for (trigger, visitor) in [(a, b), (b, a)] {
@@ -666,6 +706,7 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             }
         }
     }
+    sim.gone.clear();
     if let Some(moved) = collect_velocities(sim) {
         out.batches.push((NAME, Box::new(moved)));
     }
