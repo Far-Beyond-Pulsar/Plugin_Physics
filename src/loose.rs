@@ -1,5 +1,6 @@
 //! Bodies of other plugins that are no objects (the rocks of an asteroid
-//! field), where something moves near them.
+//! field, the pieces that broke off a terrain), where something moves near
+//! them or they fall by themselves.
 //!
 //! They come from the engine's contract ([`pulsar_solids::loose`]), so physics
 //! names no kind of them. A body enters the simulation when something that
@@ -14,7 +15,7 @@ use std::sync::{Arc, Weak};
 
 use pulsar_scenedb::Entity;
 use pulsar_solids::loose::{
-    LooseBody, LooseId, LooseMoved, LooseSource, PlacedLoose, SolidCells, Weight,
+    LooseBody, LooseId, LooseMoved, PlacedLoose, SolidCells, Weight,
 };
 use pulsar_solids::Everything;
 use rapier3d::prelude::*;
@@ -75,6 +76,7 @@ fn moved(sim: &Sim, id: LooseId, body: &RigidBody, left: bool) -> LooseMoved {
         at: sim.at(body).into(),
         velocity: body.linvel(),
         spin: body.angvel(),
+        rests: body.is_sleeping(),
         left,
     }
 }
@@ -140,7 +142,7 @@ impl Loose {
         self.shapes.retain(|_, (cells, _)| cells.strong_count() > 0);
     }
 
-    /// The bodies near what moves.
+    /// The bodies near what moves, and those that fall.
     fn near(&self, sim: &Sim) -> HashSet<Key> {
         let own: HashMap<RigidBodyHandle, Key> = self
             .held
@@ -149,6 +151,10 @@ impl Loose {
             .collect();
         let mut near = HashSet::new();
         let mut found = Vec::new();
+        for (&component, source) in &self.sources {
+            source.placed.source.falling(&mut found);
+            near.extend(found.drain(..).map(|id| (component, id)));
+        }
         for (handle, body) in sim.bodies.iter() {
             if body.is_fixed() || !body.is_enabled() || is_ground(body.user_data) {
                 continue;
@@ -302,6 +308,7 @@ mod tests {
     use super::*;
     use crate::math::At;
     use glam::{DVec3, IVec3, Mat3, Vec3};
+    use pulsar_solids::loose::LooseSource;
     use pulsar_solids::{ChangeLog, Placement, Region};
     use std::sync::Mutex;
 
@@ -309,6 +316,7 @@ mod tests {
     struct Row(Mutex<State>);
 
     struct State {
+        falling: Vec<LooseId>,
         bodies: Vec<LooseBody>,
         inside: Vec<bool>,
         changes: ChangeLog<LooseId>,
@@ -343,6 +351,7 @@ mod tests {
                 cell: 0.5,
             };
             Arc::new(Self(Mutex::new(State {
+                falling: Vec::new(),
                 bodies: at.iter().map(body).collect(),
                 inside: vec![false; at.len()],
                 changes: ChangeLog::default(),
@@ -367,6 +376,10 @@ mod tests {
             }
         }
 
+        fn falling(&self, out: &mut Vec<LooseId>) {
+            out.extend(&self.0.lock().unwrap().falling);
+        }
+
         fn body(&self, id: LooseId) -> Option<LooseBody> {
             self.0.lock().unwrap().bodies.get(id.0 as usize).cloned()
         }
@@ -383,6 +396,9 @@ mod tests {
                 body.velocity = moved.velocity;
                 body.spin = moved.spin;
                 state.inside[moved.id.0 as usize] = !moved.left;
+                if moved.rests {
+                    state.falling.retain(|id| *id != moved.id);
+                }
             }
         }
     }
@@ -465,6 +481,32 @@ mod tests {
         run(&mut sim, STAYS_SECONDS + 0.1);
         assert_eq!((row.inside(), sim.loose.len()), (vec![false], 0));
         assert_eq!(row.x(0), 3.0, "only turned");
+    }
+
+    #[test]
+    fn what_falls_is_in_until_it_lies_still() {
+        let row = Row::new(&[0.0, 300.0]);
+        {
+            let state = &mut *row.0.lock().unwrap();
+            state.falling.push(LooseId(0));
+            state.bodies[0].gravity = 1.0;
+        }
+        let mut sim = Sim::default();
+        let floor = RigidBodyBuilder::fixed().build();
+        let floor = sim.insert_at(&At::upright([0.0, -5.0, 0.0]), floor);
+        sim.colliders.insert_with_parent(
+            ColliderBuilder::cuboid(5.0, 1.0, 5.0).build(),
+            floor,
+            &mut sim.bodies,
+        );
+        show(&mut sim, &row);
+        run(&mut sim, 0.2);
+        assert_eq!(row.inside(), [true, false], "nothing is near it");
+        // Down 3 m, and still for the time it takes to sleep and to leave.
+        run(&mut sim, 6.0);
+        assert_eq!(row.inside(), [false, false]);
+        let y = row.0.lock().unwrap().bodies[0].at.position.y;
+        assert!((y + 3.0).abs() < 0.02, "{y}");
     }
 
     #[test]

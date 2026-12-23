@@ -82,7 +82,7 @@ struct Held {
     collider: Option<ColliderHandle>,
     /// The bodies near it.
     bodies: HashSet<RigidBodyHandle>,
-    /// Its surface has been answered once.
+    /// Its surface has been answered once since the last of them came.
     known: bool,
 }
 
@@ -574,7 +574,11 @@ impl Ground {
                         }
                     });
                     held.bounds = bounds;
-                    held.bodies.insert(handle);
+                    // Ground that changed is not as it was for a body that
+                    // comes to it: it may be what broke off there.
+                    if held.bodies.insert(handle) && self.asked.contains(&key) {
+                        held.known = false;
+                    }
                 }
                 let blocks: Vec<_> = found.iter().map(|&(id, _)| id).collect();
                 let kept: HashSet<_> = blocks.iter().copied().collect();

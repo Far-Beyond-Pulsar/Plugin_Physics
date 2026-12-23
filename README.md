@@ -368,11 +368,13 @@ behind the scene, and the two must not part on screen. Ground put too far away t
 go there takes what is on it with it.
 
 **Bodies of other plugins.** What moves but is no object (the rocks of an
-asteroid field) comes through `pulsar_solids::loose` (`loose.rs`). A body enters
+asteroid field, what broke off a terrain) comes through `pulsar_solids::loose` (`loose.rs`). A body enters
 the simulation when something that moves comes near it, with a voxel collider
 made from its cells and shared by every body of its shape and size, and leaves a
 second after nothing is near. One that only turns moves nothing, so a field of
-thousands costs what is near a player or a rock that was hit. After each run its
+thousands costs what is near a player or a rock that was hit. What falls by itself is in
+until it lies still, in a level with no physics component too, and waits for the
+ground it broke off to be read again. After each run its
 source hears where it is; a query finds only those in the simulation.
 
 **Gravity and space.** Which way is down is the engine's `pulsar_gravity`: the

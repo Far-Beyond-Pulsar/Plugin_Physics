@@ -516,6 +516,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if scope.resource::<CarriedMembers>().is_some() && physics_enabled(scope) {
         session_of(scope);
     }
+    // What falls needs no physics component in the level.
+    if scope.resource::<PhysicsSession>().is_none() && physics_enabled(scope) && falls(world) {
+        session_of(scope);
+    }
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
         return;
     };
@@ -534,6 +538,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     }
 
     show_solids(world, session);
+    // In this order: what broke off the ground is told of once that is.
     let solids = pulsar_solids::sources(world);
     let loose = pulsar_solids::loose::sources(world);
 
@@ -571,6 +576,16 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
+}
+
+/// Whether something of another plugin falls by itself.
+fn falls(world: &World) -> bool {
+    let _ = pulsar_solids::sources(world);
+    let mut falling = Vec::new();
+    for placed in pulsar_solids::loose::sources(world) {
+        placed.source.falling(&mut falling);
+    }
+    !falling.is_empty()
 }
 
 /// Keeps the session's fixed colliders on one of its components, where other
