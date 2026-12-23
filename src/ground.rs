@@ -126,7 +126,7 @@ pub struct Ride {
     pub at: Placement,
 }
 
-fn grown(region: Region, by: f64) -> Region {
+pub(crate) fn grown(region: Region, by: f64) -> Region {
     Region {
         min: region.min - by,
         max: region.max + by,
@@ -141,15 +141,15 @@ fn joined(a: Region, b: Region) -> Region {
 }
 
 /// A body on its way.
-struct Mover {
+pub(crate) struct Mover {
     /// In the world.
-    bounds: Region,
-    velocity: DVec3,
+    pub bounds: Region,
+    pub velocity: DVec3,
 }
 
 impl Mover {
     /// `None` when `handle` collides with nothing.
-    fn of(sim: &Sim, handle: RigidBodyHandle) -> Option<Self> {
+    pub fn of(sim: &Sim, handle: RigidBodyHandle) -> Option<Self> {
         let body = sim.bodies.get(handle)?;
         let group = Group::of(body.user_data);
         let bounds = body
@@ -171,6 +171,18 @@ impl Mover {
             bounds,
             velocity: metres(velocity),
         })
+    }
+
+    /// Where it may be within `seconds`.
+    pub fn sweeps(&self, seconds: f32) -> Region {
+        let moves = self.velocity * f64::from(seconds);
+        joined(
+            self.bounds,
+            Region {
+                min: self.bounds.min + moves,
+                max: self.bounds.max + moves,
+            },
+        )
     }
 
     /// Where it may be on ground that goes by `motion` within `seconds`.

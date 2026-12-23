@@ -63,6 +63,7 @@ use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
 use pulsar_settings::project::Watch;
+use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
@@ -105,6 +106,8 @@ struct Inbox {
     config: Option<(SimConfig, String)>,
     /// What is solid in the scene, and its gravity, as of the last submission.
     solids: Option<Sources>,
+    /// Its bodies that are no objects.
+    loose: Option<Vec<PlacedLoose>>,
     gravity: Option<Gravity>,
     dt: f32,
     shutdown: bool,
@@ -139,13 +142,21 @@ struct Shared {
 
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
-    fn submit(&self, parts: Vec<(usize, Part)>, solids: Sources, gravity: Gravity, dt: f32) -> u64 {
+    fn submit(
+        &self,
+        parts: Vec<(usize, Part)>,
+        solids: Sources,
+        loose: Vec<PlacedLoose>,
+        gravity: Gravity,
+        dt: f32,
+    ) -> u64 {
         let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.pushes.extend(pushes);
             inbox.solids = Some(solids);
+            inbox.loose = Some(loose);
             inbox.gravity = Some(gravity);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
@@ -287,7 +298,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, solids, gravity, changed, dt, handled) = {
+        let (parts, pushes, solids, loose, gravity, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -309,6 +320,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.pushes),
                 inbox.solids.take(),
+                inbox.loose.take(),
                 inbox.gravity.take(),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
@@ -337,6 +349,9 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             profiling::profile_scope!("Physics::Frame");
             if let Some(solids) = solids {
                 sim.ground.show(solids);
+            }
+            if let Some(loose) = loose {
+                sim.loose.show(loose);
             }
             if let Some(gravity) = gravity {
                 sim.pull(gravity);
@@ -520,6 +535,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
 
     show_solids(world, session);
     let solids = pulsar_solids::sources(world);
+    let loose = pulsar_solids::loose::sources(world);
 
     let PhysicsSession {
         shared,
@@ -551,7 +567,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(parts, solids, gravity, delta_seconds);
+    let seq = shared.submit(parts, solids, loose, gravity, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }

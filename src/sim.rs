@@ -31,6 +31,7 @@ use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
 use crate::ground::Ground;
 use crate::groups::Layers;
+use crate::loose::Loose;
 use crate::math::{single, At};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
@@ -114,6 +115,8 @@ pub struct Sim {
     pub walking: HashMap<RigidBodyHandle, Vector>,
     /// What other plugins say is solid, near the bodies.
     pub ground: Ground,
+    /// What other plugins have that moves without an object, near the bodies.
+    pub loose: Loose,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
@@ -169,6 +172,7 @@ impl Default for Sim {
             publisher: Publisher::default(),
             walking: HashMap::new(),
             ground: Ground::default(),
+            loose: Loose::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
@@ -244,6 +248,13 @@ impl Sim {
         self.dirty.insert(owner);
     }
 
+    /// Insert a body that is no object's at `at`, which sleeps as the project
+    /// says.
+    pub fn insert_free(&mut self, at: &At, mut body: RigidBody) -> RigidBodyHandle {
+        apply_sleeping(self.config, &mut body);
+        self.insert_at(at, body)
+    }
+
     /// Insert `body` at `at`.
     pub fn insert_at(&mut self, at: &At, mut body: RigidBody) -> RigidBodyHandle {
         let group = self.space.group_at(at.position);
@@ -277,9 +288,8 @@ impl Sim {
     }
 
     /// Insert a body for `owner` at `at` and remember it.
-    pub fn insert_body(&mut self, owner: Entity, at: &At, mut body: RigidBody) -> RigidBodyHandle {
-        apply_sleeping(self.config, &mut body);
-        let handle = self.insert_at(at, body);
+    pub fn insert_body(&mut self, owner: Entity, at: &At, body: RigidBody) -> RigidBodyHandle {
+        let handle = self.insert_free(at, body);
         self.owner_body.insert(owner, handle);
         self.mark_dirty(owner);
         handle
@@ -398,6 +408,28 @@ impl Sim {
     pub fn remove_collider(&mut self, handle: ColliderHandle) {
         self.colliders
             .remove(handle, &mut self.islands, &mut self.bodies, true);
+    }
+
+    /// Wakes what touches `body`, which is about to change or go.
+    pub fn wake_around(&mut self, body: RigidBodyHandle) {
+        let own = self.bodies.get(body).map_or(&[][..], RigidBody::colliders);
+        let touching: Vec<_> = own
+            .iter()
+            .flat_map(|&own| {
+                self.narrow_phase
+                    .contact_pairs_with(own)
+                    .filter(|pair| pair.has_any_active_contact())
+                    .map(move |pair| {
+                        if pair.collider1 == own {
+                            pair.collider2
+                        } else {
+                            pair.collider1
+                        }
+                    })
+            })
+            .filter_map(|collider| self.colliders.get(collider)?.parent())
+            .collect();
+        self.wake(touching.into_iter());
     }
 
     /// Wake `bodies`.
@@ -523,6 +555,9 @@ impl Sim {
         let mut ground = std::mem::take(&mut self.ground);
         ground.aim(self, self.accumulator + dt);
         self.ground = ground;
+        let mut loose = std::mem::take(&mut self.loose);
+        loose.follow(self, dt);
+        self.loose = loose;
         Space::settle_moved(self);
         let mut ground = std::mem::take(&mut self.ground);
         let ready = ground.ready(self, self.accumulator + dt);
@@ -582,6 +617,7 @@ impl Sim {
                     after(self, seconds, &mut out);
                 }
             }
+            self.loose.report(self);
         }
         out
     }

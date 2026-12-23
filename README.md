@@ -367,6 +367,14 @@ rubs along what lies on it. Results for what is on moving ground say where on it
 behind the scene, and the two must not part on screen. Ground put too far away to
 go there takes what is on it with it.
 
+**Bodies of other plugins.** What moves but is no object (the rocks of an
+asteroid field) comes through `pulsar_solids::loose` (`loose.rs`). A body enters
+the simulation when something that moves comes near it, with a voxel collider
+made from its cells and shared by every body of its shape and size, and leaves a
+second after nothing is near. One that only turns moves nothing, so a field of
+thousands costs what is near a player or a rock that was hit. After each run its
+source hears where it is; a query finds only those in the simulation.
+
 **Gravity and space.** Which way is down is the engine's `pulsar_gravity`: the
 level's one direction, and what pulls toward its own centre. Rapier counts in
 `f32`, so what is more than 8 km from the level's origin is simulated in groups,
@@ -491,6 +499,7 @@ stops with the last component and with the session.
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
+| `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/motion.rs` | How ground that moves goes through a run |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |

@@ -1,0 +1,495 @@
+//! Bodies of other plugins that are no objects (the rocks of an asteroid
+//! field), where something moves near them.
+//!
+//! They come from the engine's contract ([`pulsar_solids::loose`]), so physics
+//! names no kind of them. A body enters the simulation when something that
+//! moves comes near it and leaves it a while after nothing does. One that only
+//! turns, or goes as its source said it would, moves nothing: a rock that was
+//! hit takes in the rocks it flies towards, and those stay as they are until
+//! it hits them.
+
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Weak};
+
+use pulsar_scenedb::Entity;
+use pulsar_solids::loose::{
+    LooseBody, LooseId, LooseMoved, LooseSource, PlacedLoose, SolidCells, Weight,
+};
+use pulsar_solids::Everything;
+use rapier3d::prelude::*;
+
+use crate::assets::material::SurfaceType;
+use crate::ground::{grown, is_ground, Mover};
+use crate::groups::DEFAULT_LAYER;
+use crate::sim::{ColliderInfo, Sim};
+
+/// The seconds of its motion for which what a body may meet is taken in, and
+/// the metres around it beyond that.
+const AHEAD_SECONDS: f32 = 0.5;
+const AROUND: f64 = 2.0;
+/// Seconds a body stays with nothing near it.
+const STAYS_SECONDS: f32 = 1.0;
+/// Metres a second off what its source said, up to which a body moves nothing.
+const STILL: f32 = 0.05;
+
+/// A component's bodies.
+struct Source {
+    placed: PlacedLoose,
+    cursor: u64,
+}
+
+struct Held {
+    body: RigidBodyHandle,
+    /// The velocity its source said.
+    said: Vector,
+    /// Seconds since something was near it.
+    alone: f32,
+}
+
+type Key = (Entity, LooseId);
+
+/// The loose bodies in a session's simulation.
+#[derive(Default)]
+pub struct Loose {
+    sources: HashMap<Entity, Source>,
+    held: HashMap<Key, Held>,
+    /// The colliders made from cells that are still shared, by the cells'
+    /// address and the size of one.
+    shapes: HashMap<(usize, u32), (Weak<SolidCells>, SharedShape)>,
+}
+
+fn goes_elsewhere(sim: &Sim, held: &Held) -> bool {
+    sim.bodies
+        .get(held.body)
+        .is_some_and(|body| !body.is_sleeping() && body.linvel().distance(held.said) > STILL)
+}
+
+fn weight(weight: &Weight) -> MassProperties {
+    MassProperties::with_inertia_matrix(weight.centre, weight.mass, weight.inertia)
+}
+
+fn moved(sim: &Sim, id: LooseId, body: &RigidBody, left: bool) -> LooseMoved {
+    LooseMoved {
+        id,
+        at: sim.at(body).into(),
+        velocity: body.linvel(),
+        spin: body.angvel(),
+        left,
+    }
+}
+
+impl Loose {
+    /// The scene's sources now.
+    pub fn show(&mut self, sources: Vec<PlacedLoose>) {
+        let there: HashSet<Entity> = sources.iter().map(|placed| placed.component).collect();
+        self.sources
+            .retain(|component, _| there.contains(component));
+        for placed in sources {
+            match self.sources.entry(placed.component) {
+                Entry::Occupied(mut known) => {
+                    let known = known.get_mut();
+                    if !Arc::ptr_eq(&known.placed.source, &placed.source) {
+                        known.cursor = 0;
+                    }
+                    known.placed = placed;
+                }
+                Entry::Vacant(new) => {
+                    new.insert(Source { placed, cursor: 0 });
+                }
+            }
+        }
+    }
+
+    /// Bodies in the simulation.
+    #[cfg(test)]
+    pub fn len(&self) -> usize {
+        self.held.len()
+    }
+
+    /// Takes in what is near what moves, and lets go of what was alone for a
+    /// while, before a run of `seconds`.
+    pub fn follow(&mut self, sim: &mut Sim, seconds: f32) {
+        if self.sources.is_empty() && self.held.is_empty() {
+            return;
+        }
+        profiling::profile_scope!("Physics::Loose");
+        self.hear_changes(sim);
+
+        let near = self.near(sim);
+        for held in self.held.values_mut() {
+            held.alone += seconds;
+        }
+        for key in near {
+            if let Some(held) = self.held.get_mut(&key) {
+                held.alone = 0.0;
+            } else {
+                self.take_in(sim, key);
+            }
+        }
+
+        let alone: Vec<Key> = self
+            .held
+            .iter()
+            .filter(|(_, held)| held.alone > STAYS_SECONDS)
+            .map(|(key, _)| *key)
+            .collect();
+        for key in alone {
+            self.let_go(sim, key);
+        }
+        self.shapes.retain(|_, (cells, _)| cells.strong_count() > 0);
+    }
+
+    /// The bodies near what moves.
+    fn near(&self, sim: &Sim) -> HashSet<Key> {
+        let own: HashMap<RigidBodyHandle, Key> = self
+            .held
+            .iter()
+            .map(|(key, held)| (held.body, *key))
+            .collect();
+        let mut near = HashSet::new();
+        let mut found = Vec::new();
+        for (handle, body) in sim.bodies.iter() {
+            if body.is_fixed() || !body.is_enabled() || is_ground(body.user_data) {
+                continue;
+            }
+            if let Some(key) = own.get(&handle) {
+                if !goes_elsewhere(sim, &self.held[key]) {
+                    continue;
+                }
+                near.insert(*key);
+            }
+            let Some(mover) = Mover::of(sim, handle) else {
+                continue;
+            };
+            let region = grown(mover.sweeps(AHEAD_SECONDS), AROUND);
+            for (&component, source) in &self.sources {
+                source.placed.source.near(&region, &mut found);
+                near.extend(found.drain(..).map(|id| (component, id)));
+            }
+        }
+        near
+    }
+
+    /// Reads again what changed.
+    fn hear_changes(&mut self, sim: &mut Sim) {
+        let mut changed = Vec::new();
+        let mut again: HashSet<Key> = self
+            .held
+            .keys()
+            .filter(|(component, _)| !self.sources.contains_key(component))
+            .copied()
+            .collect();
+        for (&component, source) in &mut self.sources {
+            source.cursor = source.placed.source.changes(source.cursor, &mut changed);
+            if changed.contains(&LooseId::EVERYTHING) {
+                again.extend(self.held.keys().filter(|key| key.0 == component));
+            } else {
+                again.extend(changed.iter().map(|&id| (component, id)));
+            }
+            changed.clear();
+        }
+        for key in again {
+            if let Some(held) = self.held.remove(&key) {
+                sim.wake_around(held.body);
+                take_out(sim, held.body);
+                self.take_in(sim, key);
+            }
+        }
+    }
+
+    fn take_in(&mut self, sim: &mut Sim, key: Key) {
+        let Some(placed) = self.sources.get(&key.0).map(|source| &source.placed) else {
+            return;
+        };
+        let Some(loose) = placed.source.body(key.1) else {
+            return;
+        };
+        let info = ColliderInfo {
+            instance: placed.component,
+            owner: placed.object,
+            sensor: false,
+            surface: SurfaceType::Default,
+        };
+        let Some(shape) = self.shape(&loose) else {
+            return;
+        };
+        let body = RigidBodyBuilder::dynamic()
+            .linvel(loose.velocity)
+            .angvel(loose.spin)
+            .gravity_scale(loose.gravity)
+            .linear_damping(loose.damping[0])
+            .angular_damping(loose.damping[1])
+            .build();
+        let body = sim.insert_free(&loose.at.into(), body);
+        let collider = ColliderBuilder::new(shape)
+            .mass_properties(weight(&loose.weight))
+            .collision_groups(sim.layers.groups(DEFAULT_LAYER))
+            .active_events(ActiveEvents::COLLISION_EVENTS);
+        let collider = sim
+            .colliders
+            .insert_with_parent(collider.build(), body, &mut sim.bodies);
+        sim.collider_info.insert(collider, info);
+        self.held.insert(
+            key,
+            Held {
+                body,
+                said: loose.velocity,
+                alone: 0.0,
+            },
+        );
+    }
+
+    /// None when it has no cells.
+    fn shape(&mut self, body: &LooseBody) -> Option<SharedShape> {
+        if body.cells.cells.is_empty() {
+            return None;
+        }
+        let key = (Arc::as_ptr(&body.cells).addr(), body.cell.to_bits());
+        let (_, shape) = self.shapes.entry(key).or_insert_with(|| {
+            let shape = SharedShape::voxels(Vector::splat(body.cell), &body.cells.cells);
+            (Arc::downgrade(&body.cells), shape)
+        });
+        Some(shape.clone())
+    }
+
+    fn let_go(&mut self, sim: &mut Sim, key: Key) {
+        let Some(held) = self.held.remove(&key) else {
+            return;
+        };
+        if let (Some(source), Some(body)) = (self.sources.get(&key.0), sim.bodies.get(held.body)) {
+            let last = moved(sim, key.1, body, true);
+            source.placed.source.moved(&[last]);
+        }
+        take_out(sim, held.body);
+    }
+
+    /// Tells the sources where a run left their bodies.
+    pub fn report(&self, sim: &Sim) {
+        let mut reports: HashMap<Entity, Vec<LooseMoved>> = HashMap::new();
+        for (key, held) in &self.held {
+            if let Some(body) = sim.bodies.get(held.body) {
+                let report = moved(sim, key.1, body, false);
+                reports.entry(key.0).or_default().push(report);
+            }
+        }
+        for (component, report) in reports {
+            if let Some(source) = self.sources.get(&component) {
+                source.placed.source.moved(&report);
+            }
+        }
+    }
+}
+
+/// Removes `body` and what is known of its collider.
+fn take_out(sim: &mut Sim, handle: RigidBodyHandle) {
+    let colliders: Vec<_> = sim
+        .bodies
+        .get(handle)
+        .map(|body| body.colliders().to_vec())
+        .unwrap_or_default();
+    if let Some(body) = sim.bodies.get(handle) {
+        sim.colliders.touch_body(body);
+    }
+    for collider in colliders {
+        sim.forget_info(collider);
+    }
+    sim.remove(handle);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::At;
+    use glam::{DVec3, IVec3, Mat3, Vec3};
+    use pulsar_solids::{ChangeLog, Placement, Region};
+    use std::sync::Mutex;
+
+    /// Cubes of 2 m in cells of half a metre, in a row along x.
+    struct Row(Mutex<State>);
+
+    struct State {
+        bodies: Vec<LooseBody>,
+        inside: Vec<bool>,
+        changes: ChangeLog<LooseId>,
+    }
+
+    fn cube(cells: i32) -> Arc<SolidCells> {
+        let along = || -cells..cells;
+        let cells = along()
+            .flat_map(|x| along().flat_map(move |y| along().map(move |z| IVec3::new(x, y, z))))
+            .collect();
+        Arc::new(SolidCells { cells })
+    }
+
+    impl Row {
+        fn new(at: &[f64]) -> Arc<Self> {
+            let cells = cube(2);
+            let body = |&x: &f64| LooseBody {
+                at: Placement {
+                    position: DVec3::new(x, 0.0, 0.0),
+                    ..Placement::IDENTITY
+                },
+                velocity: Vec3::ZERO,
+                spin: Vec3::ZERO,
+                gravity: 0.0,
+                damping: [0.0; 2],
+                weight: Weight {
+                    mass: 8.0,
+                    centre: Vec3::ZERO,
+                    inertia: Mat3::from_diagonal(Vec3::splat(8.0 * 4.0 / 6.0)),
+                },
+                cells: cells.clone(),
+                cell: 0.5,
+            };
+            Arc::new(Self(Mutex::new(State {
+                bodies: at.iter().map(body).collect(),
+                inside: vec![false; at.len()],
+                changes: ChangeLog::default(),
+            })))
+        }
+
+        fn x(&self, of: usize) -> f64 {
+            self.0.lock().unwrap().bodies[of].at.position.x
+        }
+
+        fn inside(&self) -> Vec<bool> {
+            self.0.lock().unwrap().inside.clone()
+        }
+    }
+
+    impl LooseSource for Row {
+        fn near(&self, region: &Region, out: &mut Vec<LooseId>) {
+            for (id, body) in (0..).zip(&self.0.lock().unwrap().bodies) {
+                if Region::around(body.at.position, DVec3::splat(1.0)).meets(region) {
+                    out.push(LooseId(id));
+                }
+            }
+        }
+
+        fn body(&self, id: LooseId) -> Option<LooseBody> {
+            self.0.lock().unwrap().bodies.get(id.0 as usize).cloned()
+        }
+
+        fn changes(&self, cursor: u64, out: &mut Vec<LooseId>) -> u64 {
+            self.0.lock().unwrap().changes.since(cursor, out)
+        }
+
+        fn moved(&self, bodies: &[LooseMoved]) {
+            let state = &mut *self.0.lock().unwrap();
+            for moved in bodies {
+                let body = &mut state.bodies[moved.id.0 as usize];
+                body.at = moved.at;
+                body.velocity = moved.velocity;
+                body.spin = moved.spin;
+                state.inside[moved.id.0 as usize] = !moved.left;
+            }
+        }
+    }
+
+    fn show(sim: &mut Sim, row: &Arc<Row>) {
+        let component = Entity::from_bits(77);
+        sim.loose.show(vec![PlacedLoose {
+            component,
+            object: Entity::from_bits(78),
+            source: row.clone(),
+        }]);
+    }
+
+    fn ball(sim: &mut Sim, x: f64, speed: f32) -> RigidBodyHandle {
+        let body = RigidBodyBuilder::dynamic()
+            .linvel(Vector::new(speed, 0.0, 0.0))
+            .gravity_scale(0.0)
+            .build();
+        let body = sim.insert_at(&At::upright([x, 0.3, 0.2]), body);
+        let collider = ColliderBuilder::ball(0.5).mass(8.0).build();
+        sim.colliders
+            .insert_with_parent(collider, body, &mut sim.bodies);
+        body
+    }
+
+    fn run(sim: &mut Sim, seconds: f32) {
+        for _ in 0..(seconds * 60.0).round() as usize {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn what_is_hit_moves_and_the_rest_stays_out() {
+        let row = Row::new(&[10.0, 16.0, 300.0]);
+        let mut sim = Sim::default();
+        show(&mut sim, &row);
+        run(&mut sim, 0.1);
+        assert_eq!(sim.loose.len(), 0, "nothing moves");
+
+        let ball = ball(&mut sim, 0.0, 6.0);
+        run(&mut sim, 0.5);
+        assert_eq!(sim.loose.len(), 0, "still far");
+        run(&mut sim, 0.7);
+        assert_eq!(row.inside(), [true, false, false]);
+        assert_eq!(row.x(0), 10.0, "not hit yet");
+        // Momentum goes on through the row: the second is hit by the first.
+        run(&mut sim, 4.0);
+        assert!(
+            row.x(0) > 11.0 && row.x(1) > 17.0,
+            "{} {}",
+            row.x(0),
+            row.x(1)
+        );
+        assert_eq!(row.x(2), 300.0);
+        assert!(!row.inside()[2]);
+        let momentum = sim.bodies[ball].linvel().x
+            + row
+                .0
+                .lock()
+                .unwrap()
+                .bodies
+                .iter()
+                .map(|b| b.velocity.x)
+                .sum::<f32>();
+        assert!((momentum - 6.0).abs() < 0.05, "{momentum}");
+    }
+
+    #[test]
+    fn what_is_alone_leaves_and_is_the_same_when_it_comes_back() {
+        let row = Row::new(&[3.0]);
+        row.0.lock().unwrap().bodies[0].spin = Vec3::new(0.0, 0.5, 0.0);
+        let mut sim = Sim::default();
+        show(&mut sim, &row);
+        let ball = ball(&mut sim, 0.0, 0.0);
+        run(&mut sim, 1.0);
+        assert_eq!(row.inside(), [true]);
+        let turned = row.0.lock().unwrap().bodies[0].at.rotation;
+        assert!((turned.to_scaled_axis().y - 0.5).abs() < 0.02, "{turned:?}");
+        sim.put(ball, &At::upright([-50.0, 0.0, 0.0]));
+        run(&mut sim, STAYS_SECONDS + 0.1);
+        assert_eq!((row.inside(), sim.loose.len()), (vec![false], 0));
+        assert_eq!(row.x(0), 3.0, "only turned");
+    }
+
+    #[test]
+    fn a_body_that_changes_is_read_again() {
+        let row = Row::new(&[3.0]);
+        let mut sim = Sim::default();
+        show(&mut sim, &row);
+        // Towards its upper half, which is dug away.
+        ball(&mut sim, 0.0, 0.0);
+        run(&mut sim, 0.1);
+        let mass = |sim: &Sim| {
+            let held = sim.loose.held.values().next().unwrap();
+            sim.bodies[held.body].mass()
+        };
+        assert_eq!(mass(&sim), 8.0);
+        {
+            let state = &mut *row.0.lock().unwrap();
+            state.bodies[0].cells = cube(1);
+            state.bodies[0].weight.mass = 1.0;
+            state.changes.push(LooseId(0));
+        }
+        run(&mut sim, 0.1);
+        assert_eq!((sim.loose.len(), mass(&sim)), (1, 1.0));
+        sim.loose.show(Vec::new());
+        run(&mut sim, 0.1);
+        assert_eq!((sim.loose.len(), sim.collider_info.len()), (0, 0));
+    }
+}
