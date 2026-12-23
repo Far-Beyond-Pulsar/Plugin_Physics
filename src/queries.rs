@@ -23,7 +23,7 @@ use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
 use rapier3d::parry::query::{DefaultQueryDispatcher, QueryDispatcher, Ray as LocalRay, RayCast};
 use rapier3d::parry::shape::{
-    Ball, Capsule, CompositeShape, CompositeShapeRef, Cuboid, Cylinder, Shape as RapierShape,
+    Ball, Capsule, CompositeShape, CompositeShapeRef, Cone, Cuboid, Cylinder, Shape as RapierShape,
     TypedCompositeShape,
 };
 use rapier3d::prelude::{Aabb, ColliderHandle, Pose, Rotation, SharedShape, Vector};
