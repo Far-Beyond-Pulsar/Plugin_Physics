@@ -242,6 +242,10 @@ Physics.Surface.Rubber: Goma
 Physics.Surface.Ice: Hielo
 Physics.Surface.Cloth: Tela
 Physics.Surface.Flesh: Carne
+Physics.Surface.Asphalt: Asfalto
+Physics.Surface.Gravel: Grava
+Physics.Surface.Mud: Barro
+Physics.Surface.Snow: Nieve
 Physics.Combine.Average: Promedio
 Physics.Combine.Min: Mínimo
 Physics.Combine.Multiply: Multiplicar

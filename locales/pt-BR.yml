@@ -242,6 +242,10 @@ Physics.Surface.Rubber: Borracha
 Physics.Surface.Ice: Gelo
 Physics.Surface.Cloth: Tecido
 Physics.Surface.Flesh: Carne
+Physics.Surface.Asphalt: Asfalto
+Physics.Surface.Gravel: Cascalho
+Physics.Surface.Mud: Lama
+Physics.Surface.Snow: Neve
 Physics.Combine.Average: Média
 Physics.Combine.Min: Mínimo
 Physics.Combine.Multiply: Multiplicar

@@ -13,6 +13,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 - [The editors](#the-editors)
 - [Events](#events)
 - [Asking and pushing the scene](#asking-and-pushing-the-scene)
+- [Driving bodies step by step](#driving-bodies-step-by-step)
 - [How it works](#how-it-works)
 - [Adding or changing a component](#adding-or-changing-a-component)
 - [Threading, profiling and timing](#threading-profiling-and-timing)
@@ -39,7 +40,8 @@ water hitbox rows, the simulation's component tick, its still colliders as solid
 ground, the events offered to scripts and, with the `editor` feature, the editor
 provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
-pushing the simulated scene (`physics_api::world`), and the `.physasset`
+pushing the simulated scene (`physics_api::world`), driving bodies inside its
+steps (`physics_api::drive`), and the `.physasset`
 skeletal physics schema (the animation plugin's editor draws rigs and checks
 bone edits against it).
 
@@ -75,6 +77,8 @@ Makes an object move under the simulation.
 |---|---|
 | `body_type` | `Dynamic` (forces, gravity, collisions), `Kinematic` (follows the object's `Transform`, pushes dynamic bodies) or `Static` (never moves) |
 | `mass` | Total mass in kg, whatever the colliders are made of; `0` derives it from the colliders' density (their material's, else 1 kg/m³) |
+| `center_of_mass` | Where the body balances, in metres from the object's origin along its axes; used while `custom_center_of_mass` is on, else the colliders decide |
+| `inertia` | How hard it is to turn about each of the object's axes, in kg m²; `0` on an axis takes the colliders', scaled to `mass` |
 | `gravity_scale`, `linear_damping`, `angular_damping` | Per-body tuning |
 | `can_sleep`, `continuous_collision` | Resting and anti-tunnelling |
 | `lock_position_*`, `lock_rotation_*` | Per-axis constraints |
@@ -172,7 +176,7 @@ The editors add a few optional fields, all ignored by older readers:
 
 | Asset | Field | Meaning |
 |---|---|---|
-| `.physmat` | `surface` | What the material is made of (`concrete`, `wood`, `metal`, `ice`...), for the systems that react to surfaces |
+| `.physmat` | `surface` | What the material is made of (`concrete`, `wood`, `ice`, `asphalt`, `gravel`, `mud`, `snow`...), for the systems that react to surfaces |
 | `.physmat` | `description` | Free-form notes |
 | `.physlayers` | `layers[].color` | `#rrggbb` swatch for the editor and debug draw |
 | `.physlayers` | `layers[].description` | Free-form notes |
@@ -303,6 +307,28 @@ The simulation keeps three and brings the one nobody reads up to date with the
 colliders the last runs touched, so the cost follows what moved and not the size
 of the level, and a level at rest makes none.
 
+## Driving bodies step by step
+
+A push from the game thread is a frame old and the same for all of a frame's
+steps: too late for a stiff spring, a tire or a hull in water. A plugin that
+needs more implements `physics_api::drive::BodyDriver` and places it in the
+scene with `BodyDriverHere`, on an entity of its own. The simulation then asks
+it before every fixed step, on its own thread:
+
+- `members`, once a frame: the bodies it drives and how far around each it looks
+  for ground (at most 100 m), so that ground is solid there.
+- `step`, once a step: it reads bodies and casts rays and shapes in the scene as
+  the last step left it (`StepScene`), and answers with impulses (`StepPush`).
+  They are applied together when every driver has answered, after the force
+  fields, in the order of the drivers' names.
+
+An impulse with `wake: false` lets a body that is only held up come to rest, and
+does nothing to one that rests. A body that follows its object (`Kinematic`, a
+character) reports the velocity of the coming step. A driver that panics restarts
+the simulation, as anything in a step does. `drivers.rs` does all this; without a
+driver a step does none of it. With one, the colliders the last step moved are
+brought up to date for its rays before each step rather than once a run.
+
 ## How it works
 
 SceneDB is the source of truth. Components are never copied into a second
@@ -409,7 +435,7 @@ that attach to them, colliders before the joints that connect bodies.
   not depend on the frame rate.
 - The `Physics::*` scopes appear in the editor's flamegraph (a DLL build's
   `export_plugin!` shares the editor's profiler with this library): `Tick`, `Moves`, `Apply`,
-  `Read` on the game thread; `Frame`, `Reconcile`, `Step`, `Collect`,
+  `Read` on the game thread; `Frame`, `Reconcile`, `Step`, `Drive`, `Collect`,
   `Publish` on the simulation thread. Plugins built before profiler sharing
   keep a private (never read) profiler.
 
@@ -466,6 +492,7 @@ stops with the last component and with the session.
 | `src/physics_events.rs` | The `physics` event namespace |
 | `src/queries.rs` | Rays, sweeps and overlaps, and the snapshots they are answered from |
 | `src/pushes.rs` | Impulses, forces and blasts, applied at the start of a run |
+| `src/drivers.rs` | Other plugins' drivers (`physics_api::drive`), asked before each step |
 | `src/handle.rs` | `physics_api::world::Physics` for a session: the last snapshot, the queue of pushes |
 | `src/natives.rs` | The `physics::` functions of scripts and Blueprints |
 | `src/groups.rs`, `src/surfaces.rs` | The project's layers and materials as the simulation uses them |

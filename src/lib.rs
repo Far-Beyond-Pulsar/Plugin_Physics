@@ -28,6 +28,7 @@ mod behavior;
 mod cadence;
 mod colliders;
 mod components;
+mod drivers;
 #[cfg(feature = "editor")]
 mod editors;
 mod examples;

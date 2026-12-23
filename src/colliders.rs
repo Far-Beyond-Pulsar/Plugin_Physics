@@ -6,7 +6,7 @@
 //! change is noted here as it is made. A `ColliderSet` is only reached for
 //! reading; the methods that change it are these.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ops::Deref;
 
 use rapier3d::prelude::*;
@@ -20,6 +20,8 @@ pub struct Colliders {
     /// Bodies that gained, lost or had a collider changed since
     /// [`Self::take_reshaped`].
     reshaped: HashSet<RigidBodyHandle>,
+    /// The density of colliders that weigh nothing for now ([`Self::lift`]).
+    lifted: HashMap<ColliderHandle, f32>,
 }
 
 impl Deref for Colliders {
@@ -50,6 +52,7 @@ impl Colliders {
     }
 
     pub fn get_mut(&mut self, handle: ColliderHandle) -> Option<&mut Collider> {
+        self.put_back(handle);
         let collider = self.set.get_mut(handle)?;
         self.touched.insert(handle);
         self.reshaped.extend(collider.parent());
@@ -63,6 +66,7 @@ impl Colliders {
         bodies: &mut RigidBodySet,
     ) {
         self.note(handle);
+        self.put_back(handle);
         self.set.set_parent(handle, body, bodies);
         self.reshaped.extend(body);
     }
@@ -75,7 +79,44 @@ impl Colliders {
         wake: bool,
     ) -> Option<Collider> {
         self.note(handle);
+        self.lifted.remove(&handle);
         self.set.remove(handle, islands, bodies, wake)
+    }
+
+    /// Make `colliders`, all on one body, weigh nothing on it until one of
+    /// them is changed. What the enabled ones weighed together, in the body's
+    /// axes.
+    pub fn lift(&mut self, colliders: &[ColliderHandle]) -> MassProperties {
+        self.lower(colliders);
+        let mut total = MassProperties::default();
+        for &handle in colliders {
+            let Some(collider) = self.set.get_mut(handle) else {
+                continue;
+            };
+            if collider.is_enabled() {
+                let on_body = collider.position_wrt_parent().copied().unwrap_or_default();
+                total += collider.mass_properties().transform_by(&on_body);
+            }
+            self.lifted.insert(handle, collider.density());
+            collider.set_density(0.0);
+        }
+        total
+    }
+
+    /// `colliders` weigh what they are made of.
+    pub fn lower(&mut self, colliders: &[ColliderHandle]) {
+        for &handle in colliders {
+            self.put_back(handle);
+        }
+    }
+
+    /// `handle` has its own density again.
+    fn put_back(&mut self, handle: ColliderHandle) {
+        if let Some(density) = self.lifted.remove(&handle) {
+            if let Some(collider) = self.set.get_mut(handle) {
+                collider.set_density(density);
+            }
+        }
     }
 
     fn note(&mut self, handle: ColliderHandle) {

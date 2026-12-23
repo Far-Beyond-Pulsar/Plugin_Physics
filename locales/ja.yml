@@ -242,6 +242,10 @@ Physics.Surface.Rubber: ゴム
 Physics.Surface.Ice: 氷
 Physics.Surface.Cloth: 布
 Physics.Surface.Flesh: 肉
+Physics.Surface.Asphalt: アスファルト
+Physics.Surface.Gravel: 砂利
+Physics.Surface.Mud: 泥
+Physics.Surface.Snow: 雪
 Physics.Combine.Average: 平均
 Physics.Combine.Min: 最小
 Physics.Combine.Multiply: 乗算

@@ -55,6 +55,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
+use physics_api::drive::BodyDriver;
 use physics_api::world::PhysicsHere;
 use pulsar_events::contacts::ContactChange;
 use pulsar_events::EventHub;
@@ -102,6 +103,8 @@ struct Inbox {
     config: Option<(SimConfig, String)>,
     /// What is solid in the scene, as of the last submission.
     solids: Option<Sources>,
+    /// Who else pushes bodies, as of the last submission.
+    drivers: Option<Vec<Arc<dyn BodyDriver>>>,
     dt: f32,
     shutdown: bool,
 }
@@ -135,13 +138,20 @@ struct Shared {
 
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
-    fn submit(&self, parts: Vec<(usize, Part)>, solids: Sources, dt: f32) -> u64 {
+    fn submit(
+        &self,
+        parts: Vec<(usize, Part)>,
+        solids: Sources,
+        drivers: Vec<Arc<dyn BodyDriver>>,
+        dt: f32,
+    ) -> u64 {
         let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.pushes.extend(pushes);
             inbox.solids = Some(solids);
+            inbox.drivers = Some(drivers);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
         };
@@ -285,7 +295,7 @@ fn simulation_thread(
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, solids, changed, dt, handled) = {
+        let (parts, pushes, solids, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -307,6 +317,7 @@ fn simulation_thread(
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.pushes),
                 inbox.solids.take(),
+                inbox.drivers.take(),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
@@ -334,6 +345,9 @@ fn simulation_thread(
             profiling::profile_scope!("Physics::Frame");
             if let Some(solids) = solids {
                 sim.ground.show(solids);
+            }
+            if let Some(drivers) = drivers {
+                sim.drivers = drivers;
             }
             (sim.run(parts, dt), sim.snapshot())
         }));
@@ -563,7 +577,12 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(parts, pulsar_solids::sources(world), delta_seconds);
+    let seq = shared.submit(
+        parts,
+        pulsar_solids::sources(world),
+        physics_api::drive::drivers(world),
+        delta_seconds,
+    );
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }

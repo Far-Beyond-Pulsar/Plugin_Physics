@@ -242,6 +242,10 @@ Physics.Surface.Rubber: 橡胶
 Physics.Surface.Ice: 冰
 Physics.Surface.Cloth: 布料
 Physics.Surface.Flesh: 肉体
+Physics.Surface.Asphalt: 沥青
+Physics.Surface.Gravel: 砾石
+Physics.Surface.Mud: 泥
+Physics.Surface.Snow: 雪
 Physics.Combine.Average: 平均
 Physics.Combine.Min: 最小值
 Physics.Combine.Multiply: 相乘

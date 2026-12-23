@@ -201,9 +201,11 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
         }
         let mut forces: Vec<(RigidBodyHandle, [f32; 3])> = Vec::new();
         let mut inside = HashSet::new();
-        let fields: Vec<_> = state
-            .fields
-            .values()
+        // Forces add up in the same order in every run.
+        let mut rows: Vec<_> = state.fields.values().collect();
+        rows.sort_by_key(|field| field.instance.bits());
+        let fields: Vec<_> = rows
+            .into_iter()
             .map(|field| {
                 let layers = sim.layers.mask(&field.cfg.affected_layer, |name| {
                     sim.problems.layer(name, sim.layers.on());
@@ -211,8 +213,9 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
                 (field, layers)
             })
             .collect();
-        let owners: Vec<(Entity, RigidBodyHandle)> =
+        let mut owners: Vec<(Entity, RigidBodyHandle)> =
             sim.owner_body.iter().map(|(o, h)| (*o, *h)).collect();
+        owners.sort_by_key(|(owner, _)| owner.bits());
         for (owner, handle) in owners {
             let Some(body) = sim.bodies.get(handle) else {
                 continue;
@@ -329,5 +332,54 @@ mod tests {
         assert!((f.falloff_at(2.5) - 0.25).abs() < 1e-6);
         f.falloff = FalloffMode::Constant;
         assert_eq!(f.falloff_at(5.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+    use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder};
+
+    /// Many fields on one body add up to the same bits in every run.
+    #[test]
+    fn overlapping_fields_push_the_same_in_every_run() {
+        let pushed = || {
+            let mut world = World::new();
+            let mut sim = Sim::with_gravity([0.0; 3]);
+            let body = RigidBodyBuilder::dynamic().translation(vector([0.3, 0.2, 0.1]));
+            let body = sim.insert_body(world.spawn(), body.build());
+            sim.colliders
+                .insert_with_parent(ColliderBuilder::ball(0.5), body, &mut sim.bodies);
+            let row = |index: usize| {
+                let mut cfg = ForceFieldComponent::default();
+                cfg.kind = ForceFieldKind::Radial;
+                cfg.strength = 1.7 + index as f32 * 0.37;
+                let instance = world.spawn();
+                let mut transform =
+                    pulsar_world_registry::pulsar_scene_model::TransformValue::default();
+                transform.position = [f64::from(index as u32).sin(), 0.1, 0.7];
+                Row {
+                    instance,
+                    owner: instance,
+                    transform,
+                    moved: true,
+                    cfg,
+                }
+            };
+            let rows = Rows {
+                replace: true,
+                upsert: (0..40).map(row).collect(),
+                remove: Vec::new(),
+            };
+            apply(&mut sim, Box::new(rows));
+            for _ in 0..20 {
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            array(sim.bodies[body].translation()).map(f32::to_bits)
+        };
+        let first = pushed();
+        for _ in 0..5 {
+            assert_eq!(pushed(), first);
+        }
     }
 }

@@ -129,10 +129,14 @@ pub enum SurfaceType {
     Ice,
     Cloth,
     Flesh,
+    Asphalt,
+    Gravel,
+    Mud,
+    Snow,
 }
 
 impl SurfaceType {
-    pub const ALL: [SurfaceType; 14] = [
+    pub const ALL: [SurfaceType; 18] = [
         SurfaceType::Default,
         SurfaceType::Concrete,
         SurfaceType::Stone,
@@ -147,6 +151,10 @@ impl SurfaceType {
         SurfaceType::Ice,
         SurfaceType::Cloth,
         SurfaceType::Flesh,
+        SurfaceType::Asphalt,
+        SurfaceType::Gravel,
+        SurfaceType::Mud,
+        SurfaceType::Snow,
     ];
 
     pub fn id(self) -> &'static str {
@@ -165,6 +173,10 @@ impl SurfaceType {
             SurfaceType::Ice => "ice",
             SurfaceType::Cloth => "cloth",
             SurfaceType::Flesh => "flesh",
+            SurfaceType::Asphalt => "asphalt",
+            SurfaceType::Gravel => "gravel",
+            SurfaceType::Mud => "mud",
+            SurfaceType::Snow => "snow",
         }
     }
 
@@ -189,6 +201,10 @@ impl SurfaceType {
             SurfaceType::Ice => "Ice",
             SurfaceType::Cloth => "Cloth",
             SurfaceType::Flesh => "Flesh",
+            SurfaceType::Asphalt => "Asphalt",
+            SurfaceType::Gravel => "Gravel",
+            SurfaceType::Mud => "Mud",
+            SurfaceType::Snow => "Snow",
         }
     }
 
@@ -209,6 +225,10 @@ impl SurfaceType {
             SurfaceType::Ice => [0xb6, 0xe8, 0xf7],
             SurfaceType::Cloth => [0xc9, 0x8f, 0xd6],
             SurfaceType::Flesh => [0xe4, 0x9b, 0x8c],
+            SurfaceType::Asphalt => [0x4d, 0x50, 0x57],
+            SurfaceType::Gravel => [0x8f, 0x8a, 0x80],
+            SurfaceType::Mud => [0x5c, 0x47, 0x33],
+            SurfaceType::Snow => [0xee, 0xf3, 0xf8],
         }
     }
 }

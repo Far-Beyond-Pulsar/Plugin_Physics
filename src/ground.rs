@@ -88,8 +88,8 @@ fn grown(region: Region, by: f64) -> Region {
     }
 }
 
-/// Where `handle` may be within `seconds`; `None` when it collides with
-/// nothing.
+/// Where `handle`, or what its driver asks of the ground, may be within
+/// `seconds`; `None` when it collides with nothing and nobody drives it.
 fn reach(sim: &Sim, handle: RigidBodyHandle, seconds: f32) -> Option<Region> {
     let body = sim.bodies.get(handle)?;
     let mut reach: Option<Region> = None;
@@ -103,6 +103,14 @@ fn reach(sim: &Sim, handle: RigidBodyHandle, seconds: f32) -> Option<Region> {
         }
         let bounds = collider.compute_aabb();
         let (min, max) = (world(bounds.mins), world(bounds.maxs));
+        reach = Some(reach.map_or(Region { min, max }, |r| Region {
+            min: r.min.min(min),
+            max: r.max.max(max),
+        }));
+    }
+    if let Some(&around) = sim.reaches.get(&handle) {
+        let (at, around) = (world(body.translation()), f64::from(around));
+        let (min, max) = (at - around, at + around);
         reach = Some(reach.map_or(Region { min, max }, |r| Region {
             min: r.min.min(min),
             max: r.max.max(max),
@@ -657,5 +665,46 @@ mod tests {
             (speed.x - 4.0).abs() < 0.05 && speed.y.abs() < 0.05,
             "{speed}"
         );
+    }
+
+    /// Ground is made as far around a body as its driver looks for it.
+    #[test]
+    fn a_driven_body_has_ground_within_its_drivers_reach() {
+        use physics_api::drive::{BodyDriver, Member, Step, StepPush, StepScene};
+        use physics_api::world::{Filter, Ray};
+
+        struct Looks(Entity, Mutex<Vec<bool>>);
+        impl BodyDriver for Looks {
+            fn name(&self) -> &'static str {
+                "looks"
+            }
+            fn members(&self, out: &mut Vec<Member>) {
+                let (object, reach) = (self.0, 6.0);
+                out.push(Member { object, reach });
+            }
+            fn step(&self, _: &Step, scene: &dyn StepScene, _: &mut Vec<StepPush>) {
+                let ray = Ray::new(DVec3::new(1.0, 5.0, 1.0), Vec3::NEG_Y, 6.0);
+                let filter = Filter {
+                    ignore: &[self.0],
+                    ..Filter::default()
+                };
+                let found = scene.raycast(&ray, &filter).is_some();
+                self.1.lock().unwrap().push(found);
+            }
+        }
+
+        let (_floor, mut sim) = scene();
+        sim.gravity = [0.0; 3];
+        let ball = ColliderBuilder::ball(0.25);
+        body(&mut sim, [1.0, 5.0, 1.0], [0.0; 3], ball);
+        run(&mut sim, 0.1);
+        assert_eq!(sim.ground.colliders(), 0, "nobody looks that far");
+
+        let looks = Arc::new(Looks(Entity::DANGLING, Mutex::default()));
+        sim.drivers = vec![looks.clone()];
+        run(&mut sim, 0.1);
+        assert!(sim.ground.colliders() > 0);
+        let found = looks.1.lock().unwrap();
+        assert!(!found.is_empty() && found.iter().all(|&found| found));
     }
 }

@@ -242,6 +242,10 @@ Physics.Surface.Rubber: Rubber
 Physics.Surface.Ice: Ice
 Physics.Surface.Cloth: Cloth
 Physics.Surface.Flesh: Flesh
+Physics.Surface.Asphalt: Asphalt
+Physics.Surface.Gravel: Gravel
+Physics.Surface.Mud: Mud
+Physics.Surface.Snow: Snow
 Physics.Combine.Average: Average
 Physics.Combine.Min: Minimum
 Physics.Combine.Multiply: Multiply

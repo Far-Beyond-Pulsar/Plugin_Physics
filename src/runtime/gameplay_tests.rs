@@ -827,3 +827,63 @@ fn scripts_ask_and_push() {
         level.velocity(body)
     );
 }
+
+// ── Drivers ─────────────────────────────────────────────────────────────────
+
+/// A driver placed in the scene drives while it is there. One that panics
+/// takes the simulation down as anything in a step does: it starts again.
+#[test]
+fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
+    use physics_api::drive::{BodyDriver, BodyDriverHere, Member, Step, StepPush, StepScene};
+
+    struct Lifts {
+        object: Entity,
+        panics: std::sync::atomic::AtomicBool,
+        steps: Mutex<Vec<u64>>,
+    }
+    impl BodyDriver for Lifts {
+        fn name(&self) -> &'static str {
+            "test.lifts"
+        }
+        fn members(&self, out: &mut Vec<Member>) {
+            let object = self.object;
+            out.push(Member { object, reach: 1.0 });
+        }
+        fn step(&self, step: &Step, scene: &dyn StepScene, out: &mut Vec<StepPush>) {
+            lock(&self.steps).push(step.index);
+            if self.panics.swap(false, Ordering::Relaxed) {
+                panic!("a driver's bug");
+            }
+            if let Some(body) = scene.body(self.object) {
+                let lift = Vec3::Y * 6.0 * body.mass * step.seconds;
+                out.push(StepPush::on(self.object, lift));
+            }
+        }
+    }
+
+    let mut level = Level::new();
+    let (object, body) = level.floating([0.0; 3], 3.0);
+    let lifts = Arc::new(Lifts {
+        object,
+        panics: false.into(),
+        steps: Mutex::default(),
+    });
+    let mine = level.world.spawn();
+    level.world.insert(mine, BodyDriverHere(lifts.clone()));
+    level.run(0.5);
+    let steps = std::mem::take(&mut *lock(&lifts.steps));
+    assert!(steps.iter().copied().eq(0..steps.len() as u64), "{steps:?}");
+    let speed = level.velocity(body).y;
+    let expected = 6.0 * steps.len() as f32 * FRAME;
+    assert!(close(speed, expected, 0.02), "{speed} {expected}");
+
+    lifts.panics.store(true, Ordering::Relaxed);
+    level.run(0.1);
+    let steps = std::mem::take(&mut *lock(&lifts.steps));
+    assert!(steps[0] > 0 && steps[1] == 0, "{steps:?}");
+
+    drop(level.world.remove::<BodyDriverHere>(mine));
+    level.run(0.1);
+    assert_eq!(*lock(&lifts.steps), [0; 0]);
+    assert_eq!(Arc::strong_count(&lifts), 1, "nobody holds it");
+}

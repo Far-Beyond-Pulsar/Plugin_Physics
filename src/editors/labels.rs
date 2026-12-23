@@ -21,6 +21,10 @@ pub fn surface(surface: SurfaceType) -> String {
         SurfaceType::Ice => "Physics.Surface.Ice",
         SurfaceType::Cloth => "Physics.Surface.Cloth",
         SurfaceType::Flesh => "Physics.Surface.Flesh",
+        SurfaceType::Asphalt => "Physics.Surface.Asphalt",
+        SurfaceType::Gravel => "Physics.Surface.Gravel",
+        SurfaceType::Mud => "Physics.Surface.Mud",
+        SurfaceType::Snow => "Physics.Surface.Snow",
     };
     rust_i18n::t!(key).to_string()
 }

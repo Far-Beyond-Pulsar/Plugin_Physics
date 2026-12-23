@@ -242,6 +242,10 @@ Physics.Surface.Rubber: Caoutchouc
 Physics.Surface.Ice: Glace
 Physics.Surface.Cloth: Tissu
 Physics.Surface.Flesh: Chair
+Physics.Surface.Asphalt: Asphalte
+Physics.Surface.Gravel: Gravier
+Physics.Surface.Mud: Boue
+Physics.Surface.Snow: Neige
 Physics.Combine.Average: Moyenne
 Physics.Combine.Min: Minimum
 Physics.Combine.Multiply: Multiplier
