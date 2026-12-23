@@ -572,7 +572,12 @@ fn show_solids(world: &mut World, session: &PhysicsSession) {
         Some((entity, false)) => drop(world.remove::<SolidsHere>(entity)),
         None => {}
     }
-    if let Some(member) = session.members.iter().copied().find(|&member| world.is_alive(member)) {
+    if let Some(member) = session
+        .members
+        .iter()
+        .copied()
+        .find(|&member| world.is_alive(member))
+    {
         world.insert(member, SolidsHere(solids.clone()));
     }
 }
@@ -960,9 +965,15 @@ mod tests {
             out
         };
         let top = |world: &World| {
-            let area = ColumnArea { min: [0.0; 2], cell: 1.0, size: [1; 2] };
+            let area = ColumnArea {
+                min: [0.0; 2],
+                cell: 1.0,
+                size: [1; 2],
+            };
             let (mut solids, mut top) = (SolidColumns::default(), None);
-            let [here] = &sources(world)[..] else { panic!("one source") };
+            let [here] = &sources(world)[..] else {
+                panic!("one source")
+            };
             assert!(here.source.columns(&area, &mut solids));
             solids.open(1, |spans| top = spans.first().map(|span| span[0]));
             top
@@ -973,7 +984,11 @@ mod tests {
         run(&mut world, &mut state, &hub, 0.1);
         assert_eq!(top(&world), Some(0.5));
 
-        world.get_mut::<Transform>(ground).unwrap().get_mut().position[1] = 2.0;
+        world
+            .get_mut::<Transform>(ground)
+            .unwrap()
+            .get_mut()
+            .position[1] = 2.0;
         run(&mut world, &mut state, &hub, 0.1);
         assert_eq!(top(&world), Some(2.5));
 

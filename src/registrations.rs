@@ -101,11 +101,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     });
 
     // An edited material or layer table reaches a running simulation.
-    p.add(engine_backend::scene::game_hooks::AssetChangedRegistration {
-        origin: p.origin(),
-        name: "physics.files",
-        on_changed: crate::project_files::asset_changed,
-    });
+    p.add(
+        engine_backend::scene::game_hooks::AssetChangedRegistration {
+            origin: p.origin(),
+            name: "physics.files",
+            on_changed: crate::project_files::asset_changed,
+        },
+    );
 
     // The `physics::` functions of scripts and Blueprints.
     p.add(pulsar_world_registry::ScriptFunctionsRegistration {
@@ -163,7 +165,9 @@ fn build_rows(p: &mut pulsar_plugins::PluginBuilder) {
         origin: p.origin(),
         name: "physics.collision_sources",
         register_columns: |store, device| {
-            crate::components::collision_source::ColliderSourceRow::register_gpu_columns_growable(store, 64, device);
+            crate::components::collision_source::ColliderSourceRow::register_gpu_columns_growable(
+                store, 64, device,
+            );
         },
         derivation: None,
     });
