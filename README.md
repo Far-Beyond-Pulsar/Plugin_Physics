@@ -493,6 +493,7 @@ stops with the last component and with the session.
 | `src/queries.rs` | Rays, sweeps and overlaps, and the snapshots they are answered from |
 | `src/pushes.rs` | Impulses, forces and blasts, applied at the start of a run |
 | `src/drivers.rs` | Other plugins' drivers (`physics_api::drive`), asked before each step |
+| `src/step_bench.rs` | Ignored benchmarks: a step with thousands of bodies, and what drivers add |
 | `src/handle.rs` | `physics_api::world::Physics` for a session: the last snapshot, the queue of pushes |
 | `src/natives.rs` | The `physics::` functions of scripts and Blueprints |
 | `src/groups.rs`, `src/surfaces.rs` | The project's layers and materials as the simulation uses them |

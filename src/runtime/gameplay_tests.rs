@@ -887,3 +887,69 @@ fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
     assert_eq!(*lock(&lifts.steps), [0; 0]);
     assert_eq!(Arc::strong_count(&lifts), 1, "nobody holds it");
 }
+
+/// A level saved before a body could be given a centre of mass and inertia.
+#[test]
+fn a_level_without_a_balance_has_its_bodies_balanced_by_their_shape() {
+    use engine_backend::scene::{RuntimeLevel, SceneWorldExt};
+    use physics_api::drive::{BodyDriver, BodyDriverHere, BodyState, Member, Step, StepPush, StepScene};
+
+    const SAVED: &str = r#"{
+        "version": "2.1",
+        "objects": [{
+            "id": "plank", "name": "Plank", "object_type": "Empty",
+            "transform": {"position": [3.0, 1.0, -2.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]},
+            "parent": null, "visible": true, "locked": false, "props": {},
+            "component_instances": [
+                {"index": 0, "class_name": "ColliderComponent", "data": {
+                    "shape": "Box", "half_extents": [1.0, 0.5, 0.25], "center": [0.5, 0.0, 0.0]
+                }},
+                {"index": 1, "class_name": "RigidBodyComponent", "data": {
+                    "enabled": true, "body_type": "Dynamic", "mass": 6.0, "gravity_scale": 0.0,
+                    "can_sleep": true, "continuous_collision": false,
+                    "linear_damping": 0.0, "angular_damping": 0.0,
+                    "lock_position_x": false, "lock_position_y": false, "lock_position_z": false,
+                    "lock_rotation_x": false, "lock_rotation_y": false, "lock_rotation_z": false,
+                    "linear_velocity": [0.0, 0.0, 0.0], "angular_velocity": [0.0, 0.0, 0.0]
+                }}
+            ]
+        }],
+        "components": {},
+        "metadata": {}
+    }"#;
+
+    struct Looks(Entity, Mutex<Option<BodyState>>);
+    impl BodyDriver for Looks {
+        fn name(&self) -> &'static str {
+            "test.looks"
+        }
+        fn members(&self, _: &mut Vec<Member>) {}
+        fn step(&self, _: &Step, scene: &dyn StepScene, _: &mut Vec<StepPush>) {
+            *lock(&self.1) = scene.body(self.0);
+        }
+    }
+
+    let path = files().join("before_balance.level");
+    std::fs::write(&path, SAVED).unwrap();
+    let mut level = Level::new();
+    RuntimeLevel::load_into(&path, &mut level.world).unwrap();
+    let plank = level.world.entity_for("plank").unwrap();
+    let bodies = attachments::enabled_components_of::<RigidBodyComponent>(&level.world, plank);
+    let (_, body) = bodies[0];
+    assert!(!body.custom_center_of_mass);
+    assert_eq!((body.center_of_mass, body.inertia), ([0.0; 3], [0.0; 3]));
+
+    let looks = Arc::new(Looks(plank, Mutex::default()));
+    let mine = level.world.spawn();
+    level.world.insert(mine, BodyDriverHere(looks.clone()));
+    level.run(0.1);
+    let state = lock(&looks.1).expect("the plank is simulated");
+    assert!(close(state.mass, 6.0, 1.0e-3), "{}", state.mass);
+    // Where the collider is, not the object.
+    let center = (state.center_of_mass - DVec3::new(3.5, 1.0, -2.0)).length();
+    assert!(center < 1.0e-3, "{}", state.center_of_mass);
+    // m/3 (b² + c²) of the half extents.
+    let inertia = Vec3::new(0.625, 2.125, 2.5);
+    let turns = state.inverse_inertia * inertia;
+    assert!((turns - Vec3::ONE).length() < 1.0e-2, "{turns}");
+}

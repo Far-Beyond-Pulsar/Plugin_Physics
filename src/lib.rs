@@ -49,6 +49,8 @@ mod runtime;
 mod settings;
 mod sim;
 pub mod solids;
+#[cfg(test)]
+mod step_bench;
 mod surfaces;
 pub use components::*;
 #[cfg(feature = "editor")]
