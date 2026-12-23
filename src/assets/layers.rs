@@ -9,6 +9,7 @@
 //! A layer's position is its bit in the 32-bit group masks, so reordering
 //! layers renumbers them: there are at most [`MAX_LAYERS`].
 
+use pulsar_findings::Message;
 use serde_json::{json, Map, Value};
 
 use super::{auto_color, hex_color, parse_hex_color, Asset, Issue, Severity};
@@ -453,10 +454,7 @@ impl CollisionLayers {
                 Issue::new(
                     Severity::Error,
                     "layers",
-                    format!(
-                        "{} layers, but the engine's collision groups hold {MAX_LAYERS}: the rest are ignored",
-                        self.layers.len()
-                    ),
+                    Message::new("Physics.Issue.TooManyLayers", "%{count} layers, but the engine's collision groups hold %{max}: the rest are ignored").with("count", self.layers.len()).with("max", MAX_LAYERS),
                 )
                 .with_fix(LayerFix::TrimToLimit),
             );
@@ -471,8 +469,12 @@ impl CollisionLayers {
 
             if layer.name.trim().is_empty() {
                 out.push(
-                    Issue::new(Severity::Error, subject.clone(), "A layer has no name")
-                        .with_fix(LayerFix::Rename { index: i }),
+                    Issue::new(
+                        Severity::Error,
+                        subject.clone(),
+                        Message::new("Physics.Issue.NoName", "A layer has no name"),
+                    )
+                    .with_fix(LayerFix::Rename { index: i }),
                 );
             } else if self.layers[..i]
                 .iter()
@@ -482,7 +484,11 @@ impl CollisionLayers {
                     Issue::new(
                         Severity::Error,
                         subject.clone(),
-                        format!("The name \"{}\" is used by another layer", layer.name),
+                        Message::new(
+                            "Physics.Issue.NameUsed",
+                            "The name \"%{name}\" is used by another layer",
+                        )
+                        .with("name", &layer.name),
                     )
                     .with_fix(LayerFix::Rename { index: i }),
                 );
@@ -501,7 +507,11 @@ impl CollisionLayers {
                         Issue::new(
                             Severity::Warning,
                             subject.clone(),
-                            format!("Collides with \"{entry}\", which doesn't exist"),
+                            Message::new(
+                                "Physics.Issue.UnknownLayer",
+                                "Collides with \"%{name}\", which doesn't exist",
+                            )
+                            .with("name", entry),
                         )
                         .with_fix(LayerFix::RemoveDanglingReference {
                             layer: layer.name.clone(),
@@ -515,7 +525,10 @@ impl CollisionLayers {
                     Issue::new(
                         Severity::Info,
                         subject.clone(),
-                        "Lists the same layer more than once",
+                        Message::new(
+                            "Physics.Issue.Repeated",
+                            "Lists the same layer more than once",
+                        ),
                     )
                     .with_fix(LayerFix::Deduplicate {
                         layer: layer.name.clone(),
@@ -527,7 +540,10 @@ impl CollisionLayers {
                 out.push(Issue::new(
                     Severity::Info,
                     subject,
-                    "Collides with nothing: objects on this layer pass through everything",
+                    Message::new(
+                        "Physics.Issue.CollidesWithNothing",
+                        "Collides with nothing: objects on this layer pass through everything",
+                    ),
                 ));
             }
         }
@@ -541,9 +557,7 @@ impl CollisionLayers {
                         Issue::new(
                             Severity::Warning,
                             a.clone(),
-                            format!(
-                                "\"{lister}\" lists \"{other}\" but \"{other}\" doesn't list it back, so they don't collide"
-                            ),
+                            Message::new("Physics.Issue.OneSided", "\"%{lister}\" lists \"%{other}\" but \"%{other}\" doesn't list it back, so they don't collide").with("lister", lister).with("other", other),
                         )
                         .with_fix(LayerFix::SymmetrizePair { a, b, collide: false }),
                     );
@@ -556,7 +570,10 @@ impl CollisionLayers {
                 Issue::new(
                     Severity::Warning,
                     "Default",
-                    "No \"Default\" layer: objects without a layer have nowhere to go",
+                    Message::new(
+                        "Physics.Issue.NoDefaultLayer",
+                        "No \"Default\" layer: objects without a layer have nowhere to go",
+                    ),
                 )
                 .with_fix(LayerFix::AddDefaultLayer),
             );

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use pulsar_findings::{Action, Category, Finding, SettingsWindow, Severity};
+use pulsar_findings::{Action, Category, Finding, Message, SettingsWindow, Severity};
 
 const SOURCE: &str = "Physics";
 
@@ -22,8 +22,16 @@ impl Problems {
     pub fn table(&mut self, path: &str, error: &str) {
         self.add(
             "layers".to_owned(),
-            format!("The collision layers `{path}` cannot be read"),
-            format!("Everything collides with everything until they can: {error}."),
+            Message::new(
+                "Physics.Problem.TableTitle",
+                "The collision layers `%{path}` cannot be read",
+            )
+            .with("path", path),
+            Message::new(
+                "Physics.Problem.TableDetail",
+                "Everything collides with everything until they can: %{error}.",
+            )
+            .with("error", error),
             true,
         );
     }
@@ -31,16 +39,18 @@ impl Problems {
     /// An object names layer `name`, which means nothing.
     pub fn layer(&mut self, name: &str, table: bool) {
         let detail = if table {
-            "The project's collision layers have no such layer, so what names it is treated as \
-             `Default`. Correct the name, or add the layer to the table."
+            Message::new("Physics.Problem.LayerDetail", "The project's collision layers have no such layer, so what names it is treated as `Default`. Correct the name, or add the layer to the table.")
         } else {
-            "The project has no collision layers, so everything collides with everything. Make a \
-             .physlayers file and choose it as Collision Layers in the project's physics settings."
+            Message::new("Physics.Problem.LayerDetailNoTable", "The project has no collision layers, so everything collides with everything. Make a .physlayers file and choose it as Collision Layers in the project's physics settings.")
         };
         self.add(
             format!("layer/{name}"),
-            format!("The collision layer `{name}` does not exist"),
-            detail.to_owned(),
+            Message::new(
+                "Physics.Problem.LayerTitle",
+                "The collision layer `%{name}` does not exist",
+            )
+            .with("name", name),
+            detail,
             true,
         );
     }
@@ -49,22 +59,30 @@ impl Problems {
     pub fn material(&mut self, path: &str, error: &str) {
         self.add(
             format!("material/{path}"),
-            format!("The physics material `{path}` cannot be read"),
-            format!("Colliders made of it have the engine's defaults: {error}."),
+            Message::new(
+                "Physics.Problem.MaterialTitle",
+                "The physics material `%{path}` cannot be read",
+            )
+            .with("path", path),
+            Message::new(
+                "Physics.Problem.MaterialDetail",
+                "Colliders made of it have the engine's defaults: %{error}.",
+            )
+            .with("error", error),
             false,
         );
     }
 
-    fn add(&mut self, key: String, title: String, detail: String, settings: bool) {
+    fn add(&mut self, key: String, title: Message, detail: Message, settings: bool) {
         if self.found.contains_key(&key) {
             return;
         }
-        tracing::warn!("{title}. {detail}");
-        let mut finding =
-            Finding::new(key.clone(), Category::Project, Severity::Warning, title).detail(detail);
+        tracing::warn!("{}. {}", title.english(), detail.english());
+        let mut finding = Finding::said(key.clone(), Category::Project, Severity::Warning, title)
+            .detail_said(detail);
         if settings {
-            finding = finding.action(
-                "Open Physics settings",
+            finding = finding.action_said(
+                Message::new("Physics.Problem.OpenSettings", "Open Physics settings"),
                 Action::OpenSettings {
                     window: SettingsWindow::Project,
                     page: Some("Collision".into()),
@@ -86,6 +104,11 @@ impl Problems {
         if std::mem::take(&mut self.changed) {
             pulsar_findings::publish(SOURCE, self.found.values().cloned().collect());
         }
+    }
+
+    #[cfg(test)]
+    pub fn findings(&self) -> impl Iterator<Item = &Finding> {
+        self.found.values()
     }
 
     #[cfg(test)]

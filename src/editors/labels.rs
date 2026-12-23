@@ -69,6 +69,11 @@ pub fn layer_fix(fix: &LayerFix) -> String {
     rust_i18n::t!(key).to_string()
 }
 
+/// A sentence of the asset models (an issue's), in the current language.
+pub fn said(message: &pulsar_findings::Message) -> String {
+    message.shown(&|key| rust_i18n::t!(key).into_owned())
+}
+
 /// A translation key: the inspector keeps it and translates while drawing.
 pub fn rename_error_key(error: RenameError) -> &'static str {
     match error {
@@ -129,4 +134,54 @@ pub fn new_document(kind: &str) -> String {
         other => return format!("New {other}"),
     };
     rust_i18n::t!(key).to_string()
+}
+
+#[cfg(test)]
+mod said_tests {
+    use crate::assets::layers::{CollisionLayers, Layer};
+    use crate::assets::material::PhysicsMaterial;
+    use crate::assets::Issue;
+    use pulsar_findings::Message;
+
+    /// The English file holds the text the code has, and the other
+    /// languages translate it.
+    fn check(message: &Message) {
+        assert_eq!(rust_i18n::t!(message.key, locale = "en"), message.template);
+        assert_ne!(rust_i18n::t!(message.key, locale = "ja"), message.template);
+    }
+
+    #[test]
+    fn the_issues_of_broken_assets_are_translated() {
+        let mut layers = CollisionLayers::default();
+        layers.layers.push(Layer::new("A"));
+        layers.layers.push(Layer::new("A"));
+        layers.layers.push(Layer::new(""));
+        layers.layers[0].collides_with.push("Ghost".into());
+        let mut material = PhysicsMaterial::default();
+        material.friction = -1.0;
+        material.density = 0.0;
+        fn texts<F>(issues: Vec<Issue<F>>) -> Vec<Message> {
+            issues.into_iter().map(|issue| issue.text).collect()
+        }
+        let mut all = texts(layers.validate());
+        all.extend(texts(material.validate()));
+        assert!(all.len() > 3);
+        all.iter().for_each(check);
+    }
+
+    #[test]
+    fn the_findings_of_a_running_level_are_translated() {
+        let mut problems = crate::problems::Problems::default();
+        problems.table("a.physlayers", "bad");
+        problems.layer("Water", true);
+        problems.layer("Fire", false);
+        problems.material("a.physmat", "bad");
+        for finding in problems.findings() {
+            check(finding.title_message.as_ref().unwrap());
+            check(finding.detail_message.as_ref().unwrap());
+            for button in &finding.actions {
+                check(button.label_message.as_ref().unwrap());
+            }
+        }
+    }
 }

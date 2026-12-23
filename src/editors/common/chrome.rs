@@ -244,7 +244,7 @@ pub fn issue_row<F: Clone + 'static>(
                     div()
                         .text_xs()
                         .text_color(theme.foreground.opacity(0.85))
-                        .child(issue.message.clone()),
+                        .child(crate::editors::labels::said(&issue.text)),
                 ),
         )
         .children(fixes.into_iter().enumerate().map(|(n, (label, fix))| {

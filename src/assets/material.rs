@@ -11,6 +11,7 @@
 //! are closed-form, so the editor can show them live without running a
 //! simulation.
 
+use pulsar_findings::Message;
 use serde_json::{json, Map, Value};
 
 use super::{Asset, Issue, Severity};
@@ -297,7 +298,10 @@ impl PhysicsMaterial {
                 Issue::new(
                     Severity::Error,
                     "friction",
-                    "Friction must be a number that is 0 or more",
+                    Message::new(
+                        "Physics.Issue.BadFriction",
+                        "Friction must be a number that is 0 or more",
+                    ),
                 )
                 .with_fix(MaterialFix::ClampFriction),
             );
@@ -305,7 +309,7 @@ impl PhysicsMaterial {
             push(Issue::new(
                 Severity::Warning,
                 "friction",
-                "Unusually high: real surface pairs rarely exceed 1.5, and bodies will stick to it",
+                Message::new("Physics.Issue.HighFriction", "Unusually high: real surface pairs rarely exceed 1.5, and bodies will stick to it"),
             ));
         }
 
@@ -314,7 +318,10 @@ impl PhysicsMaterial {
                 Issue::new(
                     Severity::Error,
                     "restitution",
-                    "Restitution must be a number that is 0 or more",
+                    Message::new(
+                        "Physics.Issue.BadRestitution",
+                        "Restitution must be a number that is 0 or more",
+                    ),
                 )
                 .with_fix(MaterialFix::ClampRestitution),
             );
@@ -323,7 +330,10 @@ impl PhysicsMaterial {
                 Issue::new(
                     Severity::Warning,
                     "restitution",
-                    "Above 1 adds energy on every bounce: bodies will fly higher each time",
+                    Message::new(
+                        "Physics.Issue.RestitutionAboveOne",
+                        "Above 1 adds energy on every bounce: bodies will fly higher each time",
+                    ),
                 )
                 .with_fix(MaterialFix::ClampRestitution),
             );
@@ -331,20 +341,30 @@ impl PhysicsMaterial {
             push(Issue::new(
                 Severity::Info,
                 "restitution",
-                "Almost perfectly elastic: a body bounces for a very long time",
+                Message::new(
+                    "Physics.Issue.NearlyElastic",
+                    "Almost perfectly elastic: a body bounces for a very long time",
+                ),
             ));
         }
 
         if !self.density.is_finite() || self.density <= 0.0 {
             push(
-                Issue::new(Severity::Error, "density", "Density must be greater than 0")
-                    .with_fix(MaterialFix::ResetDensity),
+                Issue::new(
+                    Severity::Error,
+                    "density",
+                    Message::new("Physics.Issue.BadDensity", "Density must be greater than 0"),
+                )
+                .with_fix(MaterialFix::ResetDensity),
             );
         } else if self.density > 25_000.0 {
             push(Issue::new(
                 Severity::Warning,
                 "density",
-                "Denser than any real material (osmium is about 22,600 kg/m³)",
+                Message::new(
+                    "Physics.Issue.HighDensity",
+                    "Denser than any real material (osmium is about 22,600 kg/m³)",
+                ),
             ));
         }
 
@@ -352,24 +372,27 @@ impl PhysicsMaterial {
             push(Issue::new(
                 Severity::Info,
                 "friction_combine",
-                "Multiply with zero friction: every contact with this material is frictionless",
+                Message::new(
+                    "Physics.Issue.Frictionless",
+                    "Multiply with zero friction: every contact with this material is frictionless",
+                ),
             ));
         }
         if self.restitution_combine == CombineRule::Multiply && self.restitution == 0.0 {
             push(Issue::new(
                 Severity::Info,
                 "restitution_combine",
-                "Multiply with zero restitution: nothing bounces off this material",
+                Message::new(
+                    "Physics.Issue.NoBounce",
+                    "Multiply with zero restitution: nothing bounces off this material",
+                ),
             ));
         }
         if self.version > SCHEMA_VERSION {
             push(Issue::new(
                 Severity::Warning,
                 "version",
-                format!(
-                    "Written by a newer version of the plugin (format {}); unknown fields are kept",
-                    self.version
-                ),
+                Message::new("Physics.Issue.NewerVersion", "Written by a newer version of the plugin (format %{version}); unknown fields are kept").with("version", self.version),
             ));
         }
         out

@@ -12,6 +12,7 @@ pub mod layers;
 pub mod material;
 pub mod rig;
 
+use pulsar_findings::Message;
 use serde::{Deserialize, Serialize};
 
 /// How serious a validation finding is.
@@ -41,17 +42,20 @@ pub struct Issue<F> {
     pub severity: Severity,
     /// Which part of the asset it concerns, for grouping and highlighting.
     pub subject: String,
+    /// In English; an editor translates [`Self::text`].
     pub message: String,
+    pub text: Message,
     /// A one-click repair, when there is an obvious one.
     pub fix: Option<F>,
 }
 
 impl<F> Issue<F> {
-    pub fn new(severity: Severity, subject: impl Into<String>, message: impl Into<String>) -> Self {
+    pub fn new(severity: Severity, subject: impl Into<String>, text: Message) -> Self {
         Self {
             severity,
             subject: subject.into(),
-            message: message.into(),
+            message: text.english(),
+            text,
             fix: None,
         }
     }
