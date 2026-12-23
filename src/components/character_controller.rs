@@ -239,6 +239,10 @@ struct Tracked {
     swimming: bool,
     /// The kinematic body it stood on after its last move.
     platform: Option<RigidBodyHandle>,
+    /// Where it was then, in the world: put elsewhere, it stands there no more.
+    stood: DVec3,
+    /// How fast what it jumped or fell off took it along, m/s.
+    drift: Vector,
     pilot: Option<Pilot>,
     /// Another machine moves it ([`Mirrored`]), this fast.
     mirrored: Option<[f32; 3]>,
@@ -570,7 +574,9 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
             sim.walking.insert(body, up * row.cfg.vertical_velocity);
             let capsule = row.cfg.capsule();
             let feet = capsule.height * 0.5;
-            let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet))).build();
+            let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet)))
+                .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                .build();
             let handle = sim
                 .colliders
                 .insert_with_parent(collider, body, &mut sim.bodies);
@@ -597,6 +603,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 water_depth: 0.0,
                 swimming: false,
                 platform: None,
+                stood: DVec3::ZERO,
+                drift: Vector::ZERO,
                 pilot: None,
                 mirrored: None,
                 cfg: row.cfg,
@@ -747,35 +755,58 @@ fn push(
     }
 }
 
-/// Note where the platforms are before they move.
+/// Where in the world `body` is on its way to: where it was put, if it was.
+fn place(sim: &Sim, body: RigidBodyHandle) -> Option<DVec3> {
+    let at = sim.bodies.get(body)?.next_position().translation;
+    Some(sim.space.world(group_of(sim, body), at))
+}
+
+/// Note where the platforms are before they move, and weigh on them: a raft
+/// goes down under who stands on it, on that side.
 fn before_step(sim: &mut Sim, _out: &mut Output) {
+    sim.stands.clear();
     sim.with_state::<State, _>(|state, sim| {
-        for platform in state.controllers.values().filter_map(|t| t.platform) {
-            if let Some(body) = sim.bodies.get(platform) {
-                state
-                    .platform_starts
-                    .entry(platform)
-                    .or_insert(*body.position());
+        for t in state.controllers.values_mut() {
+            let handle = sim.owner_body.get(&t.owner).copied();
+            t.platform = t.platform.filter(|_| {
+                let at = handle.and_then(|handle| place(sim, handle));
+                at.is_some_and(|at| at.distance(t.stood) < 0.01)
+            });
+            let Some((platform, body)) = t.platform.and_then(|at| Some((at, sim.bodies.get(at)?)))
+            else {
+                continue;
+            };
+            state
+                .platform_starts
+                .entry(platform)
+                .or_insert(*body.position());
+            let stands = handle.and_then(|handle| Some((handle, sim.bodies.get(handle)?)));
+            if let Some((handle, on)) = stands.filter(|_| body.is_dynamic()) {
+                let at = on.position().translation;
+                let weight = pull(sim, group_of(sim, handle), at) * t.cfg.gravity_scale;
+                let feet = at - t.up() * t.feet;
+                sim.push_at(platform, weight * t.cfg.mass, feet);
+                sim.stands.insert(handle, platform);
             }
         }
     });
 }
 
-/// How far the platform under the point `feet` took it in this run's steps,
-/// less what the controller's own move adds for it.
+/// How far the platform under the point `feet` took it in this run's steps, and
+/// how much of that the controller's own move adds.
 ///
-/// Rapier carries a character by the platform's velocity now. A platform
+/// Rapier carries a character by a kinematic platform's velocity now. One
 /// moved by its transform reaches its target in the first step of a run and is
 /// still in the rest, so after two steps or more that velocity is zero.
-fn carry(sim: &Sim, platform: RigidBodyHandle, start: &Pose, feet: Vector, seconds: f32) -> Vector {
-    let Some(body) = sim.bodies.get(platform) else {
-        return Vector::ZERO;
+fn carry(body: &RigidBody, start: &Pose, feet: Vector, seconds: f32) -> (Vector, Vector) {
+    let at = start.inverse_transform_point(feet);
+    let moved = body.position().transform_point(at) - feet;
+    let added = if body.is_kinematic() {
+        body.velocity_at_point(feet) * seconds
+    } else {
+        Vector::ZERO
     };
-    let moved = body
-        .position()
-        .transform_point(start.inverse_transform_point(feet))
-        - feet;
-    moved - body.velocity_at_point(feet) * seconds
+    (moved, added)
 }
 
 /// Take a controller at `position` along with the ground that moves under it,
@@ -793,7 +824,7 @@ fn go_along(sim: &Sim, t: &mut Tracked, handle: RigidBodyHandle, position: &mut 
     by
 }
 
-/// The kinematic body right under a capsule standing at `position`.
+/// The body that moves right under a capsule standing at `position`.
 fn platform_under(
     sim: &Sim,
     t: &Tracked,
@@ -818,8 +849,7 @@ fn platform_under(
         },
     )?;
     let platform = sim.colliders.get(under)?.parent()?;
-    let kind = sim.bodies.get(platform)?.body_type();
-    (kind == RigidBodyType::KinematicPositionBased).then_some(platform)
+    (!sim.bodies.get(platform)?.is_fixed()).then_some(platform)
 }
 
 /// One controller's results.
@@ -1111,13 +1141,13 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             };
             let was_grounded = t.grounded;
             let feet = position.translation - t.up() * t.feet;
-            let carried = t
-                .platform
-                .and_then(|platform| {
-                    let start = state.platform_starts.get(&platform)?;
-                    Some(carry(sim, platform, start, feet, seconds))
-                })
-                .unwrap_or(Vector::ZERO);
+            let ridden = t.platform.and_then(|platform| {
+                let start = state.platform_starts.get(&platform)?;
+                Some(carry(sim.bodies.get(platform)?, start, feet, seconds))
+            });
+            // Off it, it goes on as fast as that went, until it lands.
+            let (ridden, added) = ridden.unwrap_or((t.drift * seconds, Vector::ZERO));
+            let carried = ridden - added;
             let mut offset = Vector::ZERO;
             let (moved, velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
                 let (moved, stood) =
@@ -1162,6 +1192,12 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             } else {
                 None
             };
+            t.drift = if t.grounded || t.swimming {
+                Vector::ZERO
+            } else {
+                ridden.reject_from_normalized(t.up()) / seconds
+            };
+            t.stood = sim.space.world(group_of(sim, handle), moved.translation);
             if let Some(body) = sim.bodies.get_mut(handle) {
                 body.set_next_kinematic_position(moved);
             }
@@ -1601,6 +1637,84 @@ mod tests {
         let mut it = Swimmer::new([0.0, 0.95, 0.0], walks);
         it.go([1.0, 0.0, 0.0], None, 2.0);
         assert!(it.tracked(|t| t.grounded && !t.swimming));
+    }
+
+    /// Someone on the bow of a fast raft does not press it under.
+    #[test]
+    fn a_raft_stays_level_under_a_rider_at_speed() {
+        let mut it = Swimmer::new([-10.0, 5.6, 1.8], Default::default());
+        let raft = RigidBodyBuilder::dynamic().build();
+        let raft = it.sim.insert_free(&At::upright([-10.0, 4.2, 0.0]), raft);
+        let planks = ColliderBuilder::cuboid(1.6, 0.35, 2.6).mass(2200.0);
+        it.sim
+            .colliders
+            .insert_with_parent(planks, raft, &mut it.sim.bodies);
+        it.go([0.0; 3], None, 3.0);
+        for step in 0..900 {
+            it.sim.bodies[raft].apply_impulse(Vector::Z * 5000.0 / 60.0, true);
+            it.go([0.0; 3], None, 1.0 / 60.0 + 1.0e-3);
+            let bow = (*it.sim.bodies[raft].rotation() * Vector::Z).y;
+            assert!(bow.abs() < 0.01, "after {step} steps the bow is at {bow}");
+        }
+        let raft = &it.sim.bodies[raft];
+        assert!(raft.linvel().z > 4.5, "it is fast: {}", raft.linvel());
+        assert!(it.tracked(|t| t.grounded && t.platform.is_some()));
+    }
+
+    /// On a raft that sails it goes along, and does in a jump as well; the raft
+    /// lies deeper under it, on the side where it stands.
+    #[test]
+    fn a_controller_sails_on_a_raft() {
+        let mut it = Swimmer::new([-10.8, 5.4, 0.0], Default::default());
+        let raft = RigidBodyBuilder::dynamic().build();
+        let raft = it.sim.insert_free(&At::upright([-10.0, 4.0, 0.0]), raft);
+        let planks = ColliderBuilder::cuboid(1.5, 0.2, 1.5).density(500.0);
+        it.sim
+            .colliders
+            .insert_with_parent(planks, raft, &mut it.sim.bodies);
+        it.go([0.0; 3], None, 5.0);
+        assert!(it.tracked(|t| t.grounded && t.platform.is_some()));
+        // The planks are half under, and 80 kg on 9 m² take them deeper.
+        let lies = |it: &Swimmer| *it.sim.bodies[raft].position();
+        let deep = 4.0 - lies(&it).translation.y;
+        assert!((deep - 0.08 / 9.0).abs() < 0.005, "{deep}");
+        let west = lies(&it).transform_point(Vector::X * -1.5).y;
+        let east = lies(&it).transform_point(Vector::X * 1.5).y;
+        assert!(
+            east - west > 0.02,
+            "lists to where it stands: {west} {east}"
+        );
+
+        // Along z, past the quay.
+        let place = |it: &Swimmer| {
+            let body = it.sim.owner_body[&it.owner];
+            it.sim.bodies[body].translation().z - lies(it).translation.z
+        };
+        let before = place(&it);
+        let sail = |it: &mut Swimmer, jump: Option<f32>| {
+            for step in 0..60 {
+                it.sim.bodies[raft].set_linvel(Vector::Z * 4.0, true);
+                it.go([0.0; 3], jump.filter(|_| step == 0), 1.0 / 60.0 + 1.0e-3);
+            }
+        };
+        sail(&mut it, None);
+        assert!(lies(&it).translation.z > 3.0, "it sails");
+        assert!((place(&it) - before).abs() < 0.1, "{}", place(&it));
+        sail(&mut it, Some(3.0));
+        assert!((place(&it) - before).abs() < 0.3, "{}", place(&it));
+        assert!(it.tracked(|t| t.grounded && t.platform.is_some()));
+
+        // Put far away from it while it turns, the raft has no hold on it.
+        it.sim.bodies[raft].set_angvel(Vector::new(0.0, 1.0, 0.3), true);
+        let body = it.sim.owner_body[&it.owner];
+        let there = Vector::new(0.0, 30.0, -400.0);
+        it.sim.bodies[body].set_position(Pose::from_translation(there), true);
+        it.go([0.0; 3], None, 0.5);
+        let is = it.sim.bodies[body].translation();
+        assert!(
+            (is.x - there.x).abs() + (is.z - there.z).abs() < 0.01,
+            "{is}"
+        );
     }
 
     /// One that another machine moves stays where it is put, in the air too,

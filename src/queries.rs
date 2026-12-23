@@ -169,12 +169,12 @@ impl Snapshot {
 
     /// The groups a line through the world may meet something of, and where
     /// along it each starts.
-    fn along<'a>(
-        &'a self,
+    fn along(
+        &self,
         from: DVec3,
         direction: Vec3,
         length: f32,
-    ) -> impl Iterator<Item = (&'a Shown, DVec3, f32)> {
+    ) -> impl Iterator<Item = (&Shown, DVec3, f32)> {
         let direction = direction.as_dvec3();
         self.places.iter().filter_map(move |place| {
             let start = enters(&place.within, from, direction, f64::from(length))?;

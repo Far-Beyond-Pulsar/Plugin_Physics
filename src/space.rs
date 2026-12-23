@@ -556,11 +556,10 @@ fn shift_collider(sim: &mut Sim, handle: ColliderHandle, group: Group, by: DVec3
 pub fn dress(collider: &mut Collider, group: Group) {
     collider.user_data = group.tag(collider.user_data);
     // Those at home ask nobody whom they may touch.
-    collider.set_active_hooks(if group == Group::HOME {
-        ActiveHooks::empty()
-    } else {
-        ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR
-    });
+    let asks = ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR;
+    let mut hooks = collider.active_hooks();
+    hooks.set(asks, group != Group::HOME);
+    collider.set_active_hooks(hooks);
 }
 
 /// Whether `collider` is in `group`.
@@ -568,10 +567,16 @@ pub fn is_in(collider: &Collider, group: Group) -> bool {
     Group::of(collider.user_data) == group
 }
 
-/// Things of two groups do not touch.
-pub struct Apart;
+/// What each character stands on, of what its weight moves.
+pub type Stands = HashMap<RigidBodyHandle, RigidBodyHandle>;
 
-impl Apart {
+/// Who touches whom: things of two groups do not, and a character does not
+/// press on what it stands on. That has its weight already, and a body that
+/// moves by position presses as hard as it takes to go where it goes: a raft's
+/// bow would dive under it.
+pub struct Hooks<'a>(pub &'a Stands);
+
+impl Hooks<'_> {
     fn together(context: &PairFilterContext) -> bool {
         let group = |handle| {
             context
@@ -583,13 +588,23 @@ impl Apart {
     }
 }
 
-impl PhysicsHooks for Apart {
+impl PhysicsHooks for Hooks<'_> {
     fn filter_contact_pair(&self, context: &PairFilterContext) -> Option<SolverFlags> {
         Self::together(context).then_some(SolverFlags::COMPUTE_IMPULSES)
     }
 
     fn filter_intersection_pair(&self, context: &PairFilterContext) -> bool {
         Self::together(context)
+    }
+
+    /// Asked for characters only.
+    fn modify_solver_contacts(&self, context: &mut ContactModificationContext) {
+        let (Some(one), Some(other)) = (context.rigid_body1, context.rigid_body2) else {
+            return;
+        };
+        if self.0.get(&one) == Some(&other) || self.0.get(&other) == Some(&one) {
+            context.solver_contacts.clear();
+        }
     }
 }
 

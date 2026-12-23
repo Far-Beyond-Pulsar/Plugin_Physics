@@ -38,7 +38,7 @@ use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
 use crate::settings::SimConfig;
-use crate::space::{dress, Apart, Group, Space};
+use crate::space::{dress, Group, Hooks, Space, Stands};
 use crate::surfaces::Surfaces;
 
 /// What a collider handle means to event translation and scene queries.
@@ -114,6 +114,8 @@ pub struct Sim {
     publisher: Publisher,
     /// The velocity of each character's body, which moves by position.
     pub walking: HashMap<RigidBodyHandle, Vector>,
+    /// The moving body under each character that weighs on one.
+    pub stands: Stands,
     /// What other plugins say is solid, near the bodies.
     pub ground: Ground,
     /// What other plugins have that moves without an object, near the bodies.
@@ -174,6 +176,7 @@ impl Default for Sim {
             pushes: Vec::new(),
             publisher: Publisher::default(),
             walking: HashMap::new(),
+            stands: Stands::new(),
             ground: Ground::default(),
             loose: Loose::default(),
             floating: Floating::default(),
@@ -370,6 +373,14 @@ impl Sim {
     pub fn push(&mut self, body: RigidBodyHandle, force: Vector, wakes: bool) {
         if let Some(on) = self.bodies.get_mut(body) {
             on.add_force(force, wakes);
+            self.pushed.push(body);
+        }
+    }
+
+    /// [`Self::push`] at `point`, which wakes nothing.
+    pub fn push_at(&mut self, body: RigidBodyHandle, force: Vector, point: Vector) {
+        if let Some(on) = self.bodies.get_mut(body) {
+            on.add_force_at_point(force, point, false);
             self.pushed.push(body);
         }
     }
@@ -613,7 +624,7 @@ impl Sim {
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
-                &Apart,
+                &Hooks(&self.stands),
                 &self.collector,
             );
             self.collect_contacts();

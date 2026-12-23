@@ -395,6 +395,11 @@ are taken as they will be at the end of the step, so foam of a thousandth of the
 water's weight floats still too. Nothing far from water costs more than a look.
 What sleeps in water wakes when the water rises, falls or starts to flow.
 
+A character controller goes along with whatever moves under it, a raft or a crate as
+much as a lift, and keeps that speed when it jumps off. On a dynamic body it weighs
+its `mass`, where it stands, and does not press on it otherwise: a body that moves by
+position presses as hard as it takes (`space::Hooks`).
+
 A character controller with `swims` on swims where 0.7 of its height is under,
 and rests with its head out. `water_depth` says how deep its feet are, `swimming`
 that it swims, and going up against something that is no more than 0.8 m over the
