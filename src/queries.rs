@@ -31,6 +31,7 @@ use rapier3d::prelude::{Aabb, ColliderHandle, Pose, Rotation, SharedShape, Vecto
 use crate::assets::material::SurfaceType;
 use crate::math::{array, simulated, vector};
 use crate::sim::Sim;
+use crate::sweep::Sweeps;
 
 /// How far a collider moves before its place in the tree does, metres.
 const MARGIN: f32 = 0.05;
@@ -212,7 +213,7 @@ impl Snapshot {
         let shape = shape(&swept.shape);
         let view = View { of: self, filter };
         let (leaf, hit) = CompositeShapeRef(&view).cast_shape(
-            &DefaultQueryDispatcher,
+            &Sweeps,
             &pose,
             vector(direction.to_array()),
             &*shape,

@@ -52,6 +52,7 @@ pub mod solids;
 #[cfg(test)]
 mod step_bench;
 mod surfaces;
+mod sweep;
 pub use components::*;
 #[cfg(feature = "editor")]
 pub use editors::{
