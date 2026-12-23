@@ -578,6 +578,12 @@
           "type": "f32"
         },
         {
+          "name": "rotation",
+          "display_name": "Rotation",
+          "category": "Shape",
+          "type": "[f32; 3]"
+        },
+        {
           "name": "shape",
           "display_name": "Shape",
           "category": "Shape",
@@ -712,6 +718,17 @@
           "category": "Shape",
           "params": [],
           "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_rotation",
+          "display_name": "Get Rotation",
+          "category": "Shape",
+          "params": [],
+          "return_type": "[f32; 3]",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -912,6 +929,22 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_rotation",
+          "display_name": "Set Rotation",
+          "category": "Shape",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
             }
           ],
           "return_type": null,
@@ -1838,8 +1871,20 @@
           "type": "bool"
         },
         {
+          "name": "center_of_mass",
+          "display_name": "Center Of Mass",
+          "category": "Body",
+          "type": "[f32; 3]"
+        },
+        {
           "name": "continuous_collision",
           "display_name": "Continuous Collision",
+          "category": "Body",
+          "type": "bool"
+        },
+        {
+          "name": "custom_center_of_mass",
+          "display_name": "Custom Center Of Mass",
           "category": "Body",
           "type": "bool"
         },
@@ -1854,6 +1899,12 @@
           "display_name": "Gravity Scale",
           "category": "Body",
           "type": "f32"
+        },
+        {
+          "name": "inertia",
+          "display_name": "Inertia",
+          "category": "Body",
+          "type": "[f32; 3]"
         },
         {
           "name": "linear_damping",
@@ -1956,8 +2007,30 @@
           }
         },
         {
+          "name": "get_center_of_mass",
+          "display_name": "Get Center_of_mass",
+          "category": "Body",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
           "name": "get_continuous_collision",
           "display_name": "Get Continuous_collision",
+          "category": "Body",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_custom_center_of_mass",
+          "display_name": "Get Custom_center_of_mass",
           "category": "Body",
           "params": [],
           "return_type": "bool",
@@ -1983,6 +2056,17 @@
           "category": "Body",
           "params": [],
           "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_inertia",
+          "display_name": "Get Inertia",
+          "category": "Body",
+          "params": [],
+          "return_type": "[f32; 3]",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -2152,8 +2236,40 @@
           }
         },
         {
+          "name": "set_center_of_mass",
+          "display_name": "Set Center_of_mass",
+          "category": "Body",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
           "name": "set_continuous_collision",
           "display_name": "Set Continuous_collision",
+          "category": "Body",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_custom_center_of_mass",
+          "display_name": "Set Custom_center_of_mass",
           "category": "Body",
           "params": [
             {
@@ -2191,6 +2307,22 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_inertia",
+          "display_name": "Set Inertia",
+          "category": "Body",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
             }
           ],
           "return_type": null,

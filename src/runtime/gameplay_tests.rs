@@ -840,6 +840,7 @@ fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
         object: Entity,
         panics: std::sync::atomic::AtomicBool,
         steps: Mutex<Vec<u64>>,
+        speeds: Mutex<Vec<f32>>,
     }
     impl BodyDriver for Lifts {
         fn name(&self) -> &'static str {
@@ -855,6 +856,7 @@ fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
                 panic!("a driver's bug");
             }
             if let Some(body) = scene.body(self.object) {
+                lock(&self.speeds).push(body.linear.y);
                 let lift = Vec3::Y * 6.0 * body.mass * step.seconds;
                 out.push(StepPush::on(self.object, lift));
             }
@@ -867,15 +869,27 @@ fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
         object,
         panics: false.into(),
         steps: Mutex::default(),
+        speeds: Mutex::default(),
     });
     let mine = level.world.spawn();
     level.world.insert(mine, BodyDriverHere(lifts.clone()));
     level.run(0.5);
     let steps = std::mem::take(&mut *lock(&lifts.steps));
     assert!(steps.iter().copied().eq(0..steps.len() as u64), "{steps:?}");
-    let speed = level.velocity(body).y;
-    let expected = 6.0 * steps.len() as f32 * FRAME;
-    assert!(close(speed, expected, 0.02), "{speed} {expected}");
+    // Each step finds what every push before it did, the first one's too.
+    let speeds = std::mem::take(&mut *lock(&lifts.speeds));
+    assert_eq!(speeds.len(), steps.len());
+    for (step, &speed) in speeds.iter().enumerate() {
+        let expected = 6.0 * step as f32 * FRAME;
+        assert!(close(speed, expected, 0.02), "{step}: {speed} {expected}");
+    }
+    // The world has the last run's result a frame later.
+    let shown = level.velocity(body).y;
+    let last = *speeds.last().unwrap();
+    assert!(
+        (last - 0.02..last + 0.12).contains(&shown),
+        "{shown} {last}"
+    );
 
     lifts.panics.store(true, Ordering::Relaxed);
     level.run(0.1);

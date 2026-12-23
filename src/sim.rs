@@ -682,15 +682,16 @@ mod settings_tests {
             assert!(own.0 > 10.0 && own.1.y > 0.9, "{own:?}");
 
             let center = [0.1, 0.4, -0.2];
+            let yaw = own.2[1] * 5.0;
             let told = Weight {
                 mass: own.0 * 2.0,
                 center: Some(center),
-                inertia: [0.0, 700.0, 0.0],
+                inertia: [0.0, yaw, 0.0],
             };
             let (mass, com, inertia) = weighed(&mut sim, told);
             assert!(near(mass, own.0 * 2.0), "{mass}");
             assert!((com - vector(center)).length() < 1.0e-4, "{com}");
-            assert!(near(inertia[1], 700.0), "{inertia:?}");
+            assert!(near(inertia[1], yaw), "{inertia:?}");
             assert!(near(inertia[0], own.2[0] * 2.0), "{inertia:?} {own:?}");
 
             // A collider of twice the density, under a body told its centre only.
