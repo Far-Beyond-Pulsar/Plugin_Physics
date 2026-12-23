@@ -70,7 +70,8 @@ pulsar_reflection = { workspace = true }
 pulsar_scenedb = { workspace = true }
 pulsar_world_registry = { workspace = true }
 pulsar_events = { workspace = true }
-# Fixed colliders are solid ground for other plugins (`crate::solids`).
+# Fixed colliders are solid ground for other plugins (`crate::solids`), and
+# theirs for bodies (`crate::ground`).
 pulsar_solids = { workspace = true }
 # The `project.physics` settings.
 pulsar_settings = { workspace = true }

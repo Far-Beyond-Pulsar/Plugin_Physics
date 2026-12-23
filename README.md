@@ -338,6 +338,14 @@ world; the simulation follows them through SceneDB's change journals.
   and every edit replaces those copies. Deleting the whole simulation loses
   nothing: one full re-read rebuilds it.
 
+**Ground of other plugins.** What else is solid in the scene (a voxel terrain)
+comes through the engine's `pulsar_solids` contract, so physics names no kind of
+ground (`ground.rs`). A source cuts its surface into blocks of triangles; only
+the blocks around dynamic bodies and characters are fixed colliders. A block
+that changes (a dig) keeps its collider until the new surface is known, then the
+bodies near it wake. When a body is about to touch a block that is still
+loading, the run waits (at most 30 s), so nothing falls through.
+
 **Lifecycle owns existence, journals own mutation.** The five simulated
 components (body, collider, joint, character controller, force field)
 implement `WorldActor` (`lifecycle.rs`) and register their table through
@@ -432,8 +440,13 @@ stops with the last component and with the session.
   (`helio_frame_api::collision`), which no effect filters by.
 - Script vectors are 32-bit, so a script's query is exact to about a millimetre
   ten kilometres from the origin; Rust's are 64-bit, but the simulation is not.
+- Rays, sweeps and overlaps meet other plugins' ground only where a body or a
+  character is near it, since only there it is a collider. What they hit there
+  belongs to no object.
 - Object scale and parent transforms are ignored; bodies use the object's
   own `Transform`.
+- A body's place is `f32`: 10 km from the world's origin it is good to a
+  millimetre, 1,000 km from it to 6 cm.
 - `push_dynamic_bodies` on the character controller is not implemented.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
@@ -447,6 +460,7 @@ stops with the last component and with the session.
 | `src/components/*.rs` | Each component, its behavior and its events |
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
+| `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |
