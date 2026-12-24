@@ -10,7 +10,7 @@ use pulsar_scenedb::Entity;
 use rapier3d::prelude::*;
 
 use crate::groups::Layers;
-use crate::math::{array, vector};
+use crate::math::{array, single, vector};
 use crate::queries::Snapshot;
 use crate::sim::Sim;
 use crate::space::{Group, Space};
@@ -33,10 +33,8 @@ pub fn gather(sim: &mut Sim) {
         let Some(&handle) = sim.owner_body.get(&object) else {
             continue;
         };
-        if reach > 0.0 {
-            let known = sim.reaches.entry(handle).or_insert(0.0);
-            *known = known.max(reach.min(MAX_REACH));
-        }
+        let known = sim.reaches.entry(handle).or_insert(0.0);
+        *known = known.max(reach.min(MAX_REACH));
     }
 }
 
@@ -70,6 +68,7 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
     for push in pushes {
         apply(sim, &push);
     }
+    fall_first(sim, seconds);
     // One that comes to rest in this step moves in it.
     sim.touch_awake();
 }
@@ -101,6 +100,30 @@ fn apply(sim: &mut Sim, push: &StepPush) {
         None => body.apply_impulse(impulse, push.wake),
     }
     body.apply_torque_impulse(vector(push.twist.to_array()), push.wake);
+}
+
+/// Gives the driven bodies this step's gravity at once, as they got their
+/// pushes. The solver gives it bit by bit while they move: what a driver holds
+/// up exactly then rose first and fell back, and a car parked on a hill crept
+/// up it.
+fn fall_first(sim: &mut Sim, seconds: f32) {
+    let driven: Vec<_> = sim.reaches.keys().copied().collect();
+    for handle in driven {
+        let Some(body) = sim.bodies.get(handle) else {
+            continue;
+        };
+        if !body.is_dynamic() || body.is_sleeping() {
+            continue;
+        }
+        let at = sim
+            .space
+            .world(Group::of(body.user_data), body.center_of_mass());
+        let weight = single(sim.gravity.at(at)) * (body.mass() * body.gravity_scale());
+        sim.push(handle, -weight, false);
+        if let Some(body) = sim.bodies.get_mut(handle) {
+            body.apply_impulse(weight * seconds, false);
+        }
+    }
 }
 
 /// The simulation between two steps.

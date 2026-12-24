@@ -8,6 +8,12 @@
 //! the part the sweep can reach, and more: its cut edges are never met. Far
 //! from the shape's origin it goes wrong the same way, so that part is met
 //! around the sweep.
+//!
+//! A cylinder that lands on its side meets a face along a line, and Parry says
+//! one of the line's ends, whichever is lower by what f32 leaves. A car's
+//! weight then jumped from one edge of its tyres to the other in every step:
+//! it rocked, crept down a slope with its brakes on, and never slept. So the
+//! point is the line's middle, and goes to an end as the cylinder tips.
 
 use rapier3d::parry::query::details::{
     cast_shapes_composite_shape_shape, cast_shapes_heightfield_shape, NonlinearRigidMotion,
@@ -16,11 +22,15 @@ use rapier3d::parry::query::details::{
 use rapier3d::parry::query::{
     ClosestPoints, Contact, DefaultQueryDispatcher, QueryDispatcher, ShapeCastHit, Unsupported,
 };
-use rapier3d::parry::shape::{Cuboid, Shape, Triangle};
+use rapier3d::parry::shape::{Cuboid, Cylinder, Shape, Triangle};
 use rapier3d::prelude::{Pose, Vector};
 
 /// A shape is large from this many times the sweep's size on.
 const LARGE: f32 = 32.0;
+
+/// How far a cylinder on its side tips (the sine) until only its end touches:
+/// a millimetre under a tyre 20 cm wide.
+const TIPPED: f32 = 0.01;
 
 /// Parry's own answers, but for sweeps of a shape against a much larger one.
 pub(crate) struct Sweeps;
@@ -121,6 +131,49 @@ impl Reach {
     }
 }
 
+/// How far from a face's normal (its sine) f32 may leave what is met there.
+const SAME: f32 = 0.03;
+
+/// The normal of the side of `face` that was met with `normal`; `None` when
+/// that was an edge or a corner.
+fn side_met(face: &dyn Shape, normal: Vector) -> Option<Vector> {
+    let side = if let Some(triangle) = face.as_triangle() {
+        let side = triangle.normal()?;
+        side * side.dot(normal).signum()
+    } else {
+        let size = normal.abs();
+        let most = size.max_element();
+        Vector::select(
+            size.cmpeq(Vector::splat(most)),
+            normal.signum(),
+            Vector::ZERO,
+        )
+    };
+    (side.cross(normal).length() < SAME && side.dot(normal) > 0.0).then_some(side)
+}
+
+/// Where and with which normal the side of a `cylinder` weighs on the `face`
+/// it met; `None` when it came otherwise. `pose` is the cylinder's when it did.
+fn weighs(
+    face: &dyn Shape,
+    cylinder: &Cylinder,
+    pose: &Pose,
+    hit: &ShapeCastHit,
+) -> Option<(Vector, Vector)> {
+    let normal = side_met(face, hit.normal1)?;
+    let axis = pose.rotation * Vector::Y;
+    let tipped = axis.dot(normal);
+    if tipped.is_nan() || tipped.abs() >= TIPPED {
+        return None;
+    }
+    let down = (axis * tipped - normal).normalize_or_zero();
+    let along = axis * (-cylinder.half_height * tipped / TIPPED);
+    let middle = pose.translation + down * cylinder.radius + along;
+    let on_face = middle - normal * (middle - hit.witness1).dot(normal);
+    // The line may go past the face's end.
+    Some((face.project_local_point(on_face, true).point, normal))
+}
+
 impl QueryDispatcher for Sweeps {
     fn cast_shapes(
         &self,
@@ -137,13 +190,19 @@ impl QueryDispatcher for Sweeps {
             pose.translation -= center;
             let hit = DefaultQueryDispatcher.cast_shapes(&pose, local_vel12, part, g2, options)?;
             Ok(hit.map(|mut hit| {
+                if let Some(cylinder) = g2.as_cylinder() {
+                    pose.translation += local_vel12 * hit.time_of_impact;
+                    if let Some((point, normal)) = weighs(part, cylinder, &pose, &hit) {
+                        (hit.witness1, hit.normal1) = (point, normal);
+                    }
+                }
                 hit.witness1 += center;
                 hit
             }))
         };
         if let Some(cuboid) = g1.as_cuboid() {
             match reach().cuboid(cuboid) {
-                Part::Whole => {}
+                Part::Whole => return cast(cuboid, Vector::ZERO),
                 Part::Some((center, part)) => return cast(&part, center),
                 Part::Nothing => return Ok(None),
             }
@@ -289,6 +348,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A tyre standing on boxes and meshes weighs on its middle, on the lower
+    /// edge once it leans, and on what is under it at a kerb.
+    #[test]
+    fn a_wheel_stands_on_its_middle() {
+        let slab = Cuboid::new(at(4.0, 0.5, 4.0));
+        let corners = [(-4.0, -4.0), (4.0, -4.0), (4.0, 4.0), (-4.0, 4.0)];
+        let corners = corners.map(|(x, z)| at(x, 0.5, z)).to_vec();
+        let mesh = TriMesh::new(corners, vec![[0, 2, 1], [0, 3, 2]]).unwrap();
+        let large = Cuboid::new(at(1000.0, 0.5, 1000.0));
+        let grounds: [(&str, &dyn Shape); 3] = [("box", &slab), ("mesh", &mesh), ("large", &large)];
+        let stands = |ground: &dyn Shape, x: f32, lean: f32| {
+            let turn = Rotation::from_rotation_z(lean - std::f32::consts::FRAC_PI_2);
+            let hit = Sweeps.cast_shapes(
+                &Pose::from_parts(at(x, 1.1, 1.0), turn),
+                at(0.0, -1.0, 0.0),
+                ground,
+                &Cylinder::new(0.1, 0.31),
+                ShapeCastOptions::with_max_time_of_impact(0.6),
+            );
+            let hit = hit.unwrap().expect("ground");
+            assert!((hit.time_of_impact - 0.29).abs() < 0.02, "{hit:?}");
+            assert!((hit.witness1.y - 0.5).abs() < 2.0e-3, "{hit:?}");
+            assert!((hit.witness1.z - 1.0).abs() < 5.0e-2, "{hit:?}");
+            hit.witness1.x - x
+        };
+        for (name, ground) in grounds {
+            // Its weight moves with the lean, and never jumps.
+            let mut last = stands(ground, 0.0, -0.03);
+            assert!((last.abs() - 0.1).abs() < 0.012, "{name}: {last}");
+            let first = last;
+            for i in -29..=30 {
+                let next = stands(ground, 0.0, i as f32 * 0.001);
+                assert!((next - last).abs() < 0.015, "{name}, {i}: {last} {next}");
+                last = next;
+                if i == 0 {
+                    assert!(next.abs() < 2.0e-3, "{name}: {next}");
+                }
+            }
+            assert!((first + last).abs() < 0.024, "{name}: {first} {last}");
+        }
+        // Half of it past the edge.
+        let kerb = stands(&slab, 4.05, 0.0);
+        assert!((-0.1..=-0.045).contains(&kerb), "{kerb}");
     }
 
     /// Beside a large face there is nothing to find, and its true edge is met.

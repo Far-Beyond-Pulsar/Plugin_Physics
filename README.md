@@ -335,6 +335,10 @@ it before every fixed step, on its own thread:
   the last step left it (`StepScene`), and answers with impulses (`StepPush`).
   They are applied together when every driver has answered, after the force
   fields, in the order of the drivers' names.
+  A driven body gets the step's gravity at once, with them: what a driver holds
+  up stands still. (`Step::gravity` is the level's; a planet's pull is not in it.)
+- A cylinder swept onto a face it lies along says the middle of what it touches,
+  and an end only once it tips.
 
 An impulse with `wake: false` lets a body that is only held up come to rest, and
 does nothing to one that rests. A body that follows its object (`Kinematic`, a
