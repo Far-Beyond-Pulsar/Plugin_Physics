@@ -29,7 +29,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 | Editors | A Physics Material editor and a Collision Layers editor, one per asset type |
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
 | Events | Eleven events in Gamma's `physics` namespace, hookable from scripts |
-| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them |
+| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them. The ones on a body that moves (a door, a lift) it gives apart, as boxes, while someone asks |
 | Queries and pushes | Rays, sweeps, overlaps, impulses, forces and blasts, for Rust, scripts and Blueprints |
 | Profiler | `Physics::*` scopes in the editor's flamegraph |
 
@@ -470,7 +470,7 @@ stops with the last component and with the session.
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
-| `src/solids.rs` | The still colliders as solid ground for the rest of the engine (`pulsar_solids`) |
+| `src/solids.rs` | The still colliders as solid ground for the rest of the engine, and the moving ones as boxes (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |
 | `src/queries.rs` | Rays, sweeps and overlaps, and the snapshots they are answered from |
 | `src/pushes.rs` | Impulses, forces and blasts, applied at the start of a run |

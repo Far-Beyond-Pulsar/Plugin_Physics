@@ -126,7 +126,7 @@ struct Shared {
     handle: Arc<Handle>,
     /// (bodies, colliders, joints) after the last run.
     counts: Mutex<(usize, usize, usize)>,
-    /// The fixed colliders, for other plugins.
+    /// The solid colliders, for other plugins.
     solids: Arc<ColliderSolids>,
     submitted: AtomicU64,
     processed: Mutex<u64>,
@@ -346,6 +346,7 @@ fn simulation_thread(
                 if told {
                     shared.solids.note(&sim);
                 }
+                shared.solids.note_movers(&sim);
             }
             Err(_) => {
                 tracing::error!(
