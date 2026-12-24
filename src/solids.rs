@@ -172,7 +172,7 @@ impl ColliderSolids {
 /// Whether it is in anything's way, and this plugin's to tell of: the ground
 /// of others (`crate::ground`) is theirs.
 fn is_solid(collider: &Collider) -> bool {
-    collider.user_data != crate::ground::GROUND && collider.is_enabled() && !collider.is_sensor()
+    !crate::ground::is_ground(collider) && collider.is_enabled() && !collider.is_sensor()
 }
 
 /// The surface type a collider's material names. The default one says
@@ -461,6 +461,7 @@ pub fn sources(world: &World, out: &mut Vec<PlacedSource>) {
             .next()
             .map(|(_, here)| PlacedSource {
                 id: 0,
+                of: None,
                 source: here.0.clone(),
             }),
     );
@@ -644,7 +645,7 @@ mod tests {
     /// Ground that another plugin tells of is not told of twice.
     #[test]
     fn other_plugins_ground_is_not_a_collider_of_this_one() {
-        let ground = ColliderBuilder::cuboid(2.0, 0.5, 2.0).user_data(crate::ground::GROUND);
+        let ground = ColliderBuilder::cuboid(2.0, 0.5, 2.0).user_data(1);
         close(&open(&noted(vec![ground.build()]), 0.5, 0.5), &[]);
     }
 

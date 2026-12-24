@@ -18,6 +18,7 @@ use std::sync::Arc;
 use glam::{DVec3, Vec3};
 use physics_api::world::{Bulk, Filter, Found, Hit, LayerMask, Placed, Ray, Shape};
 use pulsar_scenedb::Entity;
+use pulsar_solids::SolidSource;
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
@@ -46,6 +47,9 @@ struct Slot {
     component: Option<Entity>,
     layers: u32,
     surface: SurfaceType,
+    /// What it is a block of, when it is ground: that says what each place of
+    /// it is made of.
+    ground: Option<Arc<dyn SolidSource>>,
     trigger: bool,
     dynamic: bool,
 }
@@ -74,6 +78,7 @@ impl Slot {
             component: info.map(|info| info.instance),
             layers: collider.collision_groups().memberships.bits(),
             surface: info.map_or(SurfaceType::Default, |info| info.surface),
+            ground: sim.ground.source_of(collider).cloned(),
             trigger: collider.is_sensor(),
             dynamic: body.is_some_and(|body| body.is_dynamic()),
         };
@@ -89,6 +94,15 @@ impl Slot {
         }
     }
 
+    /// [`Self::found`], hit at `point`, where `out` faces out of it.
+    fn found_at(&self, point: DVec3, out: Vec3) -> Found {
+        let mut found = self.found();
+        if let Some(ground) = &self.ground {
+            found.surface = surface_of(&**ground, point, out);
+        }
+        found
+    }
+
     fn passes(&self, filter: &Filter) -> bool {
         self.layers & filter.layers.0 != 0
             && (filter.triggers || !self.trigger)
@@ -96,6 +110,14 @@ impl Slot {
             && !self
                 .object
                 .is_some_and(|object| filter.ignore.contains(&object))
+    }
+}
+
+/// What `ground` is made of at `point`: the default one where it does not say.
+pub fn surface_of(ground: &dyn SolidSource, point: DVec3, out: Vec3) -> &'static str {
+    match ground.surface_at(point, out) {
+        pulsar_solids::UNNAMED => SurfaceType::Default.id(),
+        surface => surface,
     }
 }
 
@@ -242,10 +264,12 @@ impl Snapshot {
             ShapeCastOptions::with_max_time_of_impact(length),
         )?;
         let normal = Vec3::from_array(array(hit.normal1));
+        let normal = facing(normal, hit.time_of_impact, direction);
+        let point = DVec3::from_array(array(hit.witness1).map(f64::from));
         Some(Hit {
-            found: self.slot(leaf)?.found(),
-            point: DVec3::from_array(array(hit.witness1).map(f64::from)),
-            normal: facing(normal, hit.time_of_impact, direction),
+            found: self.slot(leaf)?.found_at(point, normal),
+            point,
+            normal,
             distance: hit.time_of_impact,
         })
     }
@@ -341,11 +365,13 @@ fn facing(normal: Vec3, distance: f32, direction: Vec3) -> Vec3 {
 }
 
 fn ray_hit(slot: &Slot, ray: &Ray, direction: Vec3, distance: f32, normal: Vector) -> Hit {
+    // From the f64 origin, so a point near it is as exact as it is.
+    let point = ray.origin + direction.as_dvec3() * f64::from(distance);
+    let normal = facing(Vec3::from_array(array(normal)), distance, direction);
     Hit {
-        found: slot.found(),
-        // From the f64 origin, so a point near it is as exact as it is.
-        point: ray.origin + direction.as_dvec3() * f64::from(distance),
-        normal: facing(Vec3::from_array(array(normal)), distance, direction),
+        found: slot.found_at(point, normal),
+        point,
+        normal,
         distance,
     }
 }

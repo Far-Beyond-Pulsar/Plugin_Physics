@@ -144,14 +144,14 @@ impl Placed {
 /// A collider that was found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Found {
-    /// The object it belongs to; `None` for solid things that are no object
-    /// (a terrain).
+    /// The object it belongs to; `None` for solid things that are nobody's.
     pub object: Option<Entity>,
     /// Its component, a [`Found::object`]'s.
     pub component: Option<Entity>,
     /// The layers it is on.
     pub layers: LayerMask,
-    /// The surface its physics material names (`metal`), or `default`.
+    /// The surface its physics material names (`metal`), or what a terrain is
+    /// made of where it was hit; `default` when nobody says.
     pub surface: &'static str,
 }
 
