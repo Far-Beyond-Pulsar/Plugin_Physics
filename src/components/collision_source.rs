@@ -26,8 +26,8 @@ use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 use pulsar_scenedb_derive::SceneStore;
 
-pub use helio_frame_api::collision::{effects, CollisionSourceRow, COLLISION_SOURCES};
 use helio_frame_api::collision::{axis, shape};
+pub use helio_frame_api::collision::{effects, CollisionSourceRow, COLLISION_SOURCES};
 
 use super::{ColliderAxis, ColliderComponent, ColliderShape};
 
@@ -90,7 +90,9 @@ impl ColliderComponent {
             ColliderShape::Box => (shape::BOX, self.half_extents.map(size)),
             ColliderShape::Sphere => (shape::SPHERE, [size(self.radius), 0.0, 0.0]),
             ColliderShape::Capsule => (shape::CAPSULE, [size(self.radius), size(self.height), 0.0]),
-            ColliderShape::Cylinder => (shape::CYLINDER, [size(self.radius), size(self.height), 0.0]),
+            ColliderShape::Cylinder => {
+                (shape::CYLINDER, [size(self.radius), size(self.height), 0.0])
+            }
             ColliderShape::Cone => (shape::CONE, [size(self.radius), size(self.height), 0.0]),
             // No compact form in the contract yet.
             ColliderShape::ConvexHull | ColliderShape::TriangleMesh => {

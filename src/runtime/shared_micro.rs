@@ -21,7 +21,11 @@ struct Xf {
 unsafe impl SharedPlain for Xf {}
 
 fn value(i: usize, pass: usize) -> Xf {
-    Xf { position: [pass as f64, i as f64, 0.0], rotation: [0.0; 3], scale: [1.0; 3] }
+    Xf {
+        position: [pass as f64, i as f64, 0.0],
+        rotation: [0.0; 3],
+        scale: [1.0; 3],
+    }
 }
 
 fn world(n: usize) -> (World, Vec<Entity>) {
@@ -62,7 +66,15 @@ fn run(n: usize, passes: usize, mut pass: impl FnMut(usize) -> bool) -> (f64, us
 #[ignore = "benchmark"]
 fn shared_write_paths() {
     println!("ns per body per pass (write, then drain the journal), median of 9 passes; 'ovf' = passes whose drain reported Overflowed");
-    println!("{:>7} | {:>22} | {:>22} | {:>22} | {:>22} | {:>22}", "bodies", "get_mut, plain cursor", "view slot, plain", "view slot, coalesced", "write_many, coalesced", "4 threads, coalesced");
+    println!(
+        "{:>7} | {:>22} | {:>22} | {:>22} | {:>22} | {:>22}",
+        "bodies",
+        "get_mut, plain cursor",
+        "view slot, plain",
+        "view slot, coalesced",
+        "write_many, coalesced",
+        "4 threads, coalesced"
+    );
     for n in [1_000usize, 10_000, 100_000] {
         let cell = |(ns, ovf): (f64, usize)| format!("{ns:>8.1} (ovf {ovf})");
 
@@ -118,7 +130,11 @@ fn shared_write_paths() {
             let shared = SharedWorld::new(w);
             let mut out = Vec::new();
             run(n, 9, |p| {
-                let items: Vec<(Entity, Xf)> = ids.iter().enumerate().map(|(i, &e)| (e, value(i, p))).collect();
+                let items: Vec<(Entity, Xf)> = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &e)| (e, value(i, p)))
+                    .collect();
                 shared.write_many::<SharedCell<Xf>>(&items);
                 out.clear();
                 shared.exclusive().read_changes(&mut cursor, &mut out) == ChangeRead::Overflowed
@@ -131,7 +147,11 @@ fn shared_write_paths() {
             let shared = SharedWorld::new(w);
             let mut out = Vec::new();
             run(n, 9, |p| {
-                let items: Vec<(Entity, Xf)> = ids.iter().enumerate().map(|(i, &e)| (e, value(i, p))).collect();
+                let items: Vec<(Entity, Xf)> = ids
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &e)| (e, value(i, p)))
+                    .collect();
                 std::thread::scope(|s| {
                     for part in items.chunks(items.len().div_ceil(4)) {
                         let shared = &shared;
@@ -142,6 +162,13 @@ fn shared_write_paths() {
                 shared.exclusive().read_changes(&mut cursor, &mut out) == ChangeRead::Overflowed
             })
         };
-        println!("{n:>7} | {:>22} | {:>22} | {:>22} | {:>22} | {:>22}", cell(a), cell(b), cell(c), cell(d), cell(e));
+        println!(
+            "{n:>7} | {:>22} | {:>22} | {:>22} | {:>22} | {:>22}",
+            cell(a),
+            cell(b),
+            cell(c),
+            cell(d),
+            cell(e)
+        );
     }
 }

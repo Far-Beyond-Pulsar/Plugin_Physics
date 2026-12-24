@@ -357,7 +357,8 @@ ground (`ground.rs`). A source cuts its surface into blocks of triangles; only
 the blocks around dynamic bodies and characters are colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
-loading, the run waits (at most 30 s), so nothing falls through.
+loading, or a source that is still being made will be there
+(`SolidSource::coming`), the run waits (at most 30 s), so nothing falls through.
 
 Blocks are in their source's own frame, and hang on a few bodies that are where
 the source is (`Frame`), so a planet moves without asking for a block again. It

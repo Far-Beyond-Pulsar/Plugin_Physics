@@ -10,7 +10,7 @@
 //! end of them; a sleeping body keeps its own. A block that changes keeps its
 //! collider until the new surface is known, then the bodies near it wake. A
 //! body never falls through ground that is still loading: the run waits
-//! ([`Ground::ready`]).
+//! ([`Ground::ready`]), as it does where a source is still being made.
 //!
 //! # Ground that moves
 //!
@@ -467,7 +467,8 @@ impl Ground {
             }
             used
         });
-        if self.asked.is_empty() || !self.lacks(sim, seconds) {
+        let known = self.asked.is_empty() || !self.lacks(sim, seconds);
+        if known && !self.awaits(sim, seconds) {
             self.waited = 0.0;
             return true;
         }
@@ -694,6 +695,21 @@ impl Ground {
         });
     }
 
+    /// Whether a body may be, within `seconds`, where a source still being
+    /// made will be.
+    fn awaits(&self, sim: &Sim, seconds: f32) -> bool {
+        self.sources
+            .values()
+            .filter_map(|source| source.source.coming())
+            .any(|place| {
+                sim.bodies
+                    .iter()
+                    .filter(|&(handle, _)| needs_ground(sim, handle))
+                    .filter_map(|(handle, _)| Mover::of(sim, handle))
+                    .any(|mover| mover.sweeps(seconds).meets(&place))
+            })
+    }
+
     /// Whether a body may touch, within `seconds`, a block not known yet.
     fn lacks(&self, sim: &Sim, seconds: f32) -> bool {
         self.asked
@@ -912,6 +928,8 @@ mod tests {
 
     struct FloorState {
         at: Placement,
+        /// Where it will be, while there is none of it.
+        coming: Option<Region>,
         loading: bool,
         holes: HashSet<[i32; 2]>,
         changes: ChangeLog,
@@ -922,6 +940,7 @@ mod tests {
         fn default() -> Self {
             Self {
                 at: Placement::IDENTITY,
+                coming: None,
                 loading: false,
                 holes: HashSet::new(),
                 changes: ChangeLog::default(),
@@ -956,10 +975,15 @@ mod tests {
         }
 
         fn frame(&self) -> Option<Frame> {
-            Some(Frame {
-                at: self.0.lock().unwrap().at,
+            let state = self.0.lock().unwrap();
+            state.coming.is_none().then_some(Frame {
+                at: state.at,
                 object: Entity::DANGLING,
             })
+        }
+
+        fn coming(&self) -> Option<Region> {
+            self.0.lock().unwrap().coming
         }
 
         fn block_changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
@@ -1131,6 +1155,33 @@ mod tests {
             .expect("ground");
         assert!((hit.distance - 500.0).abs() < 0.01, "{hit:?}");
         assert!(hit.normal.distance(-Vec3::X) < 1.0e-3, "{hit:?}");
+    }
+
+    /// Nothing falls where ground is still being made; elsewhere it does.
+    #[test]
+    fn a_body_waits_for_ground_that_is_being_made() {
+        let floor = Arc::new(Floor::default());
+        let place = Region::around(DVec3::ZERO, DVec3::splat(50.0));
+        floor.0.lock().unwrap().coming = Some(place);
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let cube = || ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        let there = body(&mut sim, [1.0, 2.0, 1.0], [0.0; 3], cube());
+        run(&mut sim, 1.0);
+        assert_eq!(at(&sim, there).y, 2.0);
+
+        floor.0.lock().unwrap().coming = None;
+        show(&mut sim, &floor);
+        run(&mut sim, 2.0);
+        assert!((at(&sim, there).y - 0.25).abs() < 0.02);
+
+        // Far from where another one comes, bodies move.
+        floor.0.lock().unwrap().coming = Some(place);
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let away = body(&mut sim, [90.0, 2.0, 1.0], [0.0; 3], cube());
+        run(&mut sim, 0.5);
+        assert!(at(&sim, away).y < 1.5);
     }
 
     /// A body comes to rest on ground made only around it, which stays while
