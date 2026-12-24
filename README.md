@@ -288,6 +288,9 @@ if let Some(hit) = physics.raycast(&ray, &filter) {
 }
 ```
 
+`physics.bulk(object)` says how large an object's solid colliders are together, and
+how low they reach.
+
 Scripts and Blueprints have the same under **Physics**:
 
 | Function | Answers or does |

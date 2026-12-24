@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};
 
 use glam::Vec3;
-use physics_api::world::{Blast, Filter, Found, Hit, LayerMask, Physics, Placed, Push, Ray};
+use physics_api::world::{Blast, Bulk, Filter, Found, Hit, LayerMask, Physics, Placed, Push, Ray};
+use pulsar_scenedb::Entity;
 
 use crate::groups::Layers;
 use crate::pushes::{Asked, Pushed};
@@ -90,6 +91,10 @@ impl Physics for Handle {
 
     fn overlaps(&self, shape: &Placed, filter: &Filter) -> Vec<Found> {
         held!(self.snapshot.read()).overlaps(shape, filter)
+    }
+
+    fn bulk(&self, object: Entity) -> Option<Bulk> {
+        held!(self.snapshot.read()).bulk(object)
     }
 
     fn push(&self, push: Push) {
