@@ -30,7 +30,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 | Editors | A Physics Material editor and a Collision Layers editor, one per asset type |
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
 | Events | Eleven events in Gamma's `physics` namespace, hookable from scripts |
-| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them |
+| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them. The ones on a body that moves (a door, a lift) it gives apart, as boxes, while someone asks. Still ones that are upright and thin (a pane, a plank fence, a wall of a mesh with its doorways) it also gives as flat panels with their thickness. Each says the surface type its material names |
 | Queries and pushes | Rays, sweeps, overlaps, impulses, forces and blasts, for Rust, scripts and Blueprints |
 | Profiler | `Physics::*` scopes in the editor's flamegraph |
 
@@ -138,6 +138,14 @@ A change of size keeps the feet and the object's origin where they are, so
 nothing the object carries (a mesh, a camera) jumps: a shorter capsule loses
 its top. A taller one takes the new size once it fits, asked again every run,
 so a crouched character stays low under a ceiling and stands up past it.
+
+While its object has `pulsar_scene_model::piloted::Piloted` (a character that a
+player controls over a network), it moves by the steps it is given there and by
+nothing else, each 1/60 s long, and says how it stood after each. Asked to go
+back, it starts from that stand and plays the steps again; what is shown runs
+there over a fraction of a second. While it has
+`pulsar_scene_model::motion::Mirrored` (another machine moves it) it stays where
+it is put, and only its size and `grounded` are its own.
 
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
@@ -489,7 +497,7 @@ stops with the last component and with the session.
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
-| `src/solids.rs` | The still colliders as solid ground for the rest of the engine (`pulsar_solids`) |
+| `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |
 | `src/queries.rs` | Rays, sweeps and overlaps, and the snapshots they are answered from |
 | `src/pushes.rs` | Impulses, forces and blasts, applied at the start of a run |

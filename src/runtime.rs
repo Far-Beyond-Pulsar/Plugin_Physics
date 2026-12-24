@@ -129,7 +129,7 @@ struct Shared {
     handle: Arc<Handle>,
     /// (bodies, colliders, joints) after the last run.
     counts: Mutex<(usize, usize, usize)>,
-    /// The fixed colliders, for other plugins.
+    /// The solid colliders, for other plugins.
     solids: Arc<ColliderSolids>,
     submitted: AtomicU64,
     processed: Mutex<u64>,
@@ -331,7 +331,8 @@ fn simulation_thread(
             config = changed;
             sim.configure(config.0);
         }
-        if files_now != files || table_changed {
+        let edited = files_now != files || table_changed;
+        if edited {
             files = files_now;
             sim.problems.clear();
             sim.surfaces.forget();
@@ -340,7 +341,7 @@ fn simulation_thread(
         }
         sim.pushes = pushes;
         let started = Instant::now();
-        let told = !parts.is_empty();
+        let told = !parts.is_empty() || edited;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
             if let Some(solids) = solids {
@@ -360,6 +361,7 @@ fn simulation_thread(
                 if told {
                     shared.solids.note(&sim);
                 }
+                shared.solids.note_movers(&sim);
             }
             Err(_) => {
                 tracing::error!(
@@ -1492,7 +1494,7 @@ mod tests {
             name: "physics.test_floor",
             shape: |_, _| None,
             hit: None,
-            triangles: Some(|world, visit| {
+            triangles: Some(|world, _wanted, visit| {
                 for (object, _) in world.query::<&TestFloor>() {
                     let at = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
                     for triangle in [

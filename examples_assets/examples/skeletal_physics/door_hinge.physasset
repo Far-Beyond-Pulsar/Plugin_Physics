@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "skeletal_mesh": "5ce1e7a1-0000-4000-8000-0000000000a3",
+  "skeletal_mesh": "9b5d1c60-0000-4000-8000-0000000000a3",
   "bodies": [
     {
       "bone_id": "frame",
@@ -47,7 +47,7 @@
       ],
       "connected_anchor": [
         0,
-        0,
+        1.0,
         0
       ],
       "axis": [
