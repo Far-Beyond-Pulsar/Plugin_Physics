@@ -1,6 +1,7 @@
 //! What blocks movement, for plugins that simulate on solid ground or need to
 //! know what is in between ([`pulsar_solids`]): the fixed colliders, and apart
-//! from them the ones that move. Triggers are left out.
+//! from them the ones that move, each made of what its material names.
+//! Triggers are left out.
 //!
 //! The simulation's thread notes what changed after a run that was told of a
 //! change ([`ColliderSolids::note`]), and any thread reads it. Shapes are
@@ -8,31 +9,44 @@
 //! that somebody asked for it before ([`ColliderSolids::note_movers`]), so
 //! nobody pays for it otherwise.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use glam::{DVec3, Vec3};
 use pulsar_scenedb::World;
 use pulsar_solids::{
-    ChangeLog, ColumnArea, Mover, PlacedSource, Region, SolidColumns, SolidSource,
+    ChangeLog, ColumnArea, Mover, Panel, PlacedSource, Region, SolidColumns, SolidSource,
 };
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::Ray;
 use rapier3d::parry::shape::TriMesh;
 use rapier3d::prelude::*;
 
+use crate::assets::material::SurfaceType;
 use crate::sim::Sim;
 
 /// Metres between two faces of a mesh under which it is a sheet with two
 /// sides, not a solid.
 const THIN: f64 = 1.0e-3;
 
+/// Metres of the thickest thing that is a panel to anybody.
+const WIDEST: f32 = 0.5;
+
+/// Metres of the thinnest: a wall modelled as a plane is a pane.
+const PANE: f32 = 0.003;
+
+/// Metres that something has to be across to be a panel and not a pole.
+const POLE: f32 = 0.25;
+
 #[derive(Clone)]
 struct Solid {
     shape: SharedShape,
     pose: Pose,
     bounds: Aabb,
+    surface: &'static str,
+    /// What of it is thin and upright, found when somebody first asks.
+    panels: Arc<OnceLock<Vec<Panel>>>,
 }
 
 impl Solid {
@@ -87,23 +101,29 @@ impl ColliderSolids {
         let moving = |(_, collider): &(ColliderHandle, &Collider)| {
             is_solid(collider) && body_of(sim, collider).is_some_and(|body| !body.is_fixed())
         };
-        movers.extend(sim.colliders.iter().filter(moving).map(|(_, collider)| {
-            let bounds = collider.shape().compute_local_aabb();
-            let (half, pose) = (bounds.half_extents(), collider.position());
-            let centre = pose * bounds.center();
-            let axis = |v: Vector| {
-                let v = pose.rotation * v;
-                Vec3::new(v.x, v.y, v.z)
-            };
-            Mover {
-                centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into()),
-                half: [
-                    axis(Vector::new(half.x, 0.0, 0.0)),
-                    axis(Vector::new(0.0, half.y, 0.0)),
-                    axis(Vector::new(0.0, 0.0, half.z)),
-                ],
-            }
-        }));
+        movers.extend(
+            sim.colliders
+                .iter()
+                .filter(moving)
+                .map(|(handle, collider)| {
+                    let bounds = collider.shape().compute_local_aabb();
+                    let (half, pose) = (bounds.half_extents(), collider.position());
+                    let centre = pose * bounds.center();
+                    let axis = |v: Vector| {
+                        let v = pose.rotation * v;
+                        Vec3::new(v.x, v.y, v.z)
+                    };
+                    Mover {
+                        centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into()),
+                        half: [
+                            axis(Vector::new(half.x, 0.0, 0.0)),
+                            axis(Vector::new(0.0, half.y, 0.0)),
+                            axis(Vector::new(0.0, 0.0, half.z)),
+                        ],
+                        surface: surface_of(sim, handle),
+                    }
+                }),
+        );
     }
 
     /// Takes over what is fixed in `sim` now.
@@ -127,14 +147,19 @@ impl ColliderSolids {
         });
         for (handle, collider) in sim.colliders.iter().filter(|(_, collider)| fixed(collider)) {
             let (shape, pose) = (collider.shared_shape(), collider.position());
-            let old = solids.get(&handle);
-            if old.is_some_and(|old| old.pose == *pose && Arc::ptr_eq(&old.shape.0, &shape.0)) {
+            let surface = surface_of(sim, handle);
+            let is_same = |old: &Solid| {
+                old.pose == *pose && old.surface == surface && Arc::ptr_eq(&old.shape.0, &shape.0)
+            };
+            if solids.get(&handle).is_some_and(is_same) {
                 continue;
             }
             let solid = Solid {
                 shape: shape.clone(),
                 pose: *pose,
                 bounds: collider.compute_aabb(),
+                surface,
+                panels: Arc::default(),
             };
             changes.push(solid.region());
             if let Some(old) = solids.insert(handle, solid) {
@@ -150,31 +175,40 @@ fn is_solid(collider: &Collider) -> bool {
     collider.user_data != crate::ground::GROUND && collider.is_enabled() && !collider.is_sensor()
 }
 
+/// The surface type a collider's material names. The default one says
+/// nothing.
+fn surface_of(sim: &Sim, handle: ColliderHandle) -> &'static str {
+    let info = sim.collider_info.get(&handle);
+    let named = info.filter(|info| info.surface != SurfaceType::Default);
+    named.map_or(pulsar_solids::UNNAMED, |info| info.surface.id())
+}
+
 fn body_of<'a>(sim: &'a Sim, collider: &Collider) -> Option<&'a RigidBody> {
     collider.parent().and_then(|body| sim.bodies.get(body))
+}
+
+impl ColliderSolids {
+    /// The fixed colliders whose boxes pass, if they are known yet.
+    fn near(&self, passes: impl Fn(&Solid) -> bool) -> Option<Vec<Solid>> {
+        let state = self.state();
+        let solids = state.solids.values().filter(|solid| passes(solid));
+        state.known.then(|| solids.cloned().collect())
+    }
 }
 
 impl SolidSource for ColliderSolids {
     fn columns(&self, area: &ColumnArea, out: &mut SolidColumns) -> bool {
         let [x, z] = area.min;
         let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
-        let near: Vec<Solid> = {
-            let state = self.state();
-            if !state.known {
-                return false;
-            }
-            let over = |bounds: &Aabb| {
-                f64::from(bounds.maxs.x) >= x
-                    && f64::from(bounds.maxs.z) >= z
-                    && f64::from(bounds.mins.x) <= far[0]
-                    && f64::from(bounds.mins.z) <= far[1]
-            };
-            state
-                .solids
-                .values()
-                .filter(|solid| over(&solid.bounds))
-                .cloned()
-                .collect()
+        let over = |solid: &Solid| {
+            let bounds = &solid.bounds;
+            f64::from(bounds.maxs.x) >= x
+                && f64::from(bounds.maxs.z) >= z
+                && f64::from(bounds.mins.x) <= far[0]
+                && f64::from(bounds.mins.z) <= far[1]
+        };
+        let Some(near) = self.near(over) else {
+            return false;
         };
         for solid in near {
             match solid.shape.as_trimesh() {
@@ -193,6 +227,18 @@ impl SolidSource for ColliderSolids {
         self.asked.store(true, Ordering::Relaxed);
         let movers = self.movers();
         out.extend(movers.iter().filter(|m| m.bounds().meets(region)));
+    }
+
+    fn panels(&self, region: &Region, width: f32, out: &mut Vec<Panel>) {
+        let near = self.near(|solid| solid.region().meets(region));
+        for solid in near.into_iter().flatten() {
+            let panels = solid.panels.get_or_init(|| match solid.shape.as_trimesh() {
+                Some(mesh) => mesh_panels(mesh, &solid),
+                None => convex_panel(&solid).into_iter().collect(),
+            });
+            let is_asked = |panel: &&Panel| panel.thick < width && panel.bounds().meets(region);
+            out.extend(panels.iter().filter(is_asked));
+        }
     }
 }
 
@@ -213,9 +259,104 @@ fn convex_columns(solid: &Solid, area: &ColumnArea, out: &mut SolidColumns) {
             solid.shape.cast_ray(&solid.pose, &ray, high - low, true)
         };
         if let (Some(above), Some(below)) = (cast(high, -1.0), cast(low, 1.0)) {
-            out.add(column, f64::from(low + below), f64::from(high - above));
+            let (bottom, top) = (f64::from(low + below), f64::from(high - above));
+            out.add_of(column, bottom, top, solid.surface);
         }
     }
+}
+
+/// The three sizes of a box, the least first, and the direction of each.
+fn sizes(bounds: &Aabb) -> [(f32, Vector); 3] {
+    let half = bounds.half_extents();
+    let mut sizes = [
+        (2.0 * half.x, Vector::new(half.x, 0.0, 0.0)),
+        (2.0 * half.y, Vector::new(0.0, half.y, 0.0)),
+        (2.0 * half.z, Vector::new(0.0, 0.0, half.z)),
+    ];
+    sizes.sort_by(|a, b| a.0.total_cmp(&b.0));
+    sizes
+}
+
+/// The panel with `corners` in the shape's own space, if it stands upright.
+fn panel(solid: &Solid, corners: [Vector; 4], thick: f32) -> Option<Panel> {
+    let corners = corners.map(|corner| {
+        let corner = solid.pose * corner;
+        DVec3::new(corner.x.into(), corner.y.into(), corner.z.into())
+    });
+    let [a, b, c, d] = corners;
+    let normal = (c - a).cross(d - b);
+    let is_upright = normal.y.abs() <= normal.length() * f64::from(Panel::LEAN);
+    (is_upright && normal != DVec3::ZERO).then_some(Panel {
+        corners,
+        thick: thick.max(PANE),
+        surface: solid.surface,
+    })
+}
+
+/// A convex shape is a panel when the box around it is thin.
+fn convex_panel(solid: &Solid) -> Option<Panel> {
+    let bounds = solid.shape.compute_local_aabb();
+    let [(thick, _), (across, u), (_, v)] = sizes(&bounds);
+    if thick > WIDEST || across < POLE {
+        return None;
+    }
+    let middle = bounds.center();
+    panel(
+        solid,
+        [
+            middle - u - v,
+            middle + u - v,
+            middle + u + v,
+            middle - u + v,
+        ],
+        thick,
+    )
+}
+
+/// The triangles of a mesh that have another side close behind them: a wall,
+/// with its doorways and windows left open. A mesh that is a flat thing with
+/// no other side is one as well.
+fn mesh_panels(mesh: &TriMesh, solid: &Solid) -> Vec<Panel> {
+    /// Metres behind a triangle where the other side is looked for.
+    const BEHIND: f32 = 1.0e-4;
+    profiling::profile_scope!("Physics::Panels");
+    let [(flat, _), (across, _), _] = sizes(&mesh.local_aabb());
+    let is_flat = flat <= WIDEST && across >= POLE;
+    let mut panels = Vec::new();
+    let mut known = HashSet::new();
+    for triangle in mesh.triangles() {
+        let (a, b, c) = (triangle.a, triangle.b, triangle.c);
+        let Some(normal) = triangle.normal() else {
+            continue;
+        };
+        if (solid.pose.rotation * normal).y.abs() > Panel::LEAN {
+            continue;
+        }
+        let middle = (a + b + c) / 3.0;
+        let ray = Ray::new(middle - normal * BEHIND, -normal);
+        let other = mesh.cast_local_ray(&ray, WIDEST, false);
+        // One of the two sides tells of both.
+        let is_first = normal.x > 1e-3
+            || (normal.x.abs() <= 1e-3 && normal.z > 0.0)
+            || (normal.x.abs() <= 1e-3 && normal.z.abs() <= 1e-3 && normal.y > 0.0);
+        let (thick, shift) = match other {
+            Some(_) if !is_first => continue,
+            Some(behind) => (behind + BEHIND, normal * (behind + BEHIND) * 0.5),
+            None if is_flat => {
+                // A plane with two sides is one.
+                let mut corners = [a, b, c].map(|v| [v.x, v.y, v.z].map(f32::to_bits));
+                corners.sort_unstable();
+                if !known.insert(corners) {
+                    continue;
+                }
+                (flat, Vector::ZERO)
+            }
+            None => continue,
+        };
+        let corners = [a - shift, b - shift, c - shift, c - shift];
+        panels.extend(panel(solid, corners, thick));
+    }
+    panels
 }
 
 /// Which side of the line from `a` to `b` a point is on, never neither, and
@@ -293,13 +434,17 @@ fn mesh_columns(
                     tops.extend(top);
                     tops.push(height);
                 }
-                (false, Some(top)) if top - height > THIN => out.add(column, height, top),
+                (false, Some(top)) if top - height > THIN => {
+                    out.add_of(column, height, top, solid.surface);
+                }
                 // A sheet with two sides, and a ceiling with one.
-                (false, top) => out.add_sheet(column, top.unwrap_or(height)),
+                (false, top) => {
+                    out.add_sheet_of(column, top.unwrap_or(height), solid.surface);
+                }
             }
         }
         for top in tops {
-            out.add_sheet(column[0].0, top);
+            out.add_sheet_of(column[0].0, top, solid.surface);
         }
     }
 }
@@ -386,6 +531,7 @@ mod tests {
         let solids = ColliderSolids::default();
         solids.note(&sim);
         assert_eq!(solids.state().solids.len(), 1);
+        assert_eq!(panels(&solids, 1.0), [], "a door is no wall");
 
         let ask = |x: f64| {
             let region = Region::around(DVec3::new(x, 0.0, 0.0), DVec3::ONE);
@@ -404,6 +550,95 @@ mod tests {
         near(bounds.min, [9.98, 0.0, -1.0]);
         near(bounds.max, [10.02, 2.0, 0.0]);
         assert!(ask(20.0).is_empty(), "it is somewhere else");
+    }
+
+    fn panels(solids: &ColliderSolids, width: f32) -> Vec<Panel> {
+        let mut out = Vec::new();
+        SolidSource::panels(solids, &Region::EVERYWHERE, width, &mut out);
+        out
+    }
+
+    /// A pane between two columns is told of, a wall wide enough to be seen
+    /// is not, and neither is a floor or a pole.
+    #[test]
+    fn what_is_thin_and_upright_is_a_panel() {
+        let at = |builder: ColliderBuilder, x: f32| {
+            let builder = builder.translation(Vector::new(x, 1.5, 0.0));
+            builder.rotation(Vector::new(0.0, 0.3, 0.0)).build()
+        };
+        let solids = noted(vec![
+            at(ColliderBuilder::cuboid(2.0, 1.5, 0.01), 0.0),
+            at(ColliderBuilder::cuboid(2.0, 1.5, 0.15), 10.0),
+            at(ColliderBuilder::cuboid(2.0, 0.01, 2.0), 20.0),
+            at(ColliderBuilder::cylinder(1.5, 0.05), 30.0),
+        ]);
+        let [pane] = panels(&solids, 0.125)[..] else {
+            panic!("the pane alone")
+        };
+        assert!((pane.thick - 0.02).abs() < 1e-6);
+        let (bounds, half) = (pane.bounds(), 2.0 * 0.3f64.cos());
+        assert!((bounds.max.x - half).abs() < 1e-4 && (bounds.min.x + half).abs() < 1e-4);
+        assert!(bounds.min.y.abs() < 1e-4 && (bounds.max.y - 3.0).abs() < 1e-4);
+        assert_eq!(panels(&solids, 0.4).len(), 2);
+    }
+
+    /// A box from `min` to `max` as triangles.
+    fn block(min: [f32; 3], max: [f32; 3]) -> (Vec<Vector>, Vec<[u32; 3]>) {
+        SharedShape::cuboid(
+            (max[0] - min[0]) * 0.5,
+            (max[1] - min[1]) * 0.5,
+            (max[2] - min[2]) * 0.5,
+        )
+        .as_cuboid()
+        .map(|cuboid| {
+            let (vertices, triangles) = cuboid.to_trimesh();
+            let middle = Vector::new(min[0] + max[0], min[1] + max[1], min[2] + max[2]) * 0.5;
+            (
+                vertices.into_iter().map(|v| v + middle).collect(),
+                triangles,
+            )
+        })
+        .unwrap()
+    }
+
+    /// One mesh: a wall 10 cm thick with a doorway in it.
+    #[test]
+    fn a_mesh_wall_is_panels_around_its_doorway() {
+        let (mut vertices, mut triangles) = (Vec::new(), Vec::new());
+        for (min, max) in [
+            ([-3.0, 0.0, 0.0], [0.0, 3.0, 0.1]),
+            ([1.0, 0.0, 0.0], [3.0, 3.0, 0.1]),
+            ([0.0, 2.1, 0.0], [1.0, 3.0, 0.1]),
+        ] {
+            let (corners, faces) = block(min, max);
+            let first = vertices.len() as u32;
+            vertices.extend(corners);
+            triangles.extend(faces.into_iter().map(|f| f.map(|corner| corner + first)));
+        }
+        let wall = ColliderBuilder::trimesh(vertices, triangles).unwrap();
+        let found = panels(&noted(vec![wall.build()]), 0.125);
+        let across = |panel: &&Panel| panel.bounds().min.z == panel.bounds().max.z;
+        let across: Vec<&Panel> = found.iter().filter(across).collect();
+        assert_eq!(across.len(), 6, "two for each part: {found:?}");
+        for panel in across {
+            assert!((panel.thick - 0.1).abs() < 1e-3, "{panel:?}");
+            assert!((panel.bounds().min.z - 0.05).abs() < 1e-3, "{panel:?}");
+        }
+    }
+
+    /// A pane modelled as a plane, seen from one side or from both.
+    #[test]
+    fn a_plane_is_a_pane() {
+        let corners = [[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]];
+        let corners = corners.map(|[x, y]| Vector::new(x, y, 0.0)).to_vec();
+        let front = [[0, 1, 2], [0, 2, 3]];
+        let back = [[2, 1, 0], [3, 2, 0]];
+        for faces in [front.to_vec(), [front, back].concat()] {
+            let plane = ColliderBuilder::trimesh(corners.clone(), faces).unwrap();
+            let found = panels(&noted(vec![plane.build()]), 0.125);
+            assert_eq!(found.len(), 2);
+            assert!(found.iter().all(|panel| panel.thick == PANE));
+        }
     }
 
     /// Ground that another plugin tells of is not told of twice.
