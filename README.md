@@ -382,7 +382,9 @@ ground (`ground.rs`). A source cuts its surface into blocks of triangles; only
 the blocks around dynamic bodies and characters are fixed colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
-loading, the run waits (at most 30 s), so nothing falls through.
+loading, the run waits (at most 30 s), so nothing falls through. What hits it is
+told whose it is and what it is made of where it was hit (`Hit`, and what a ray
+or a sweep finds): the terrain's object, and "wood" on planks.
 
 **Lifecycle owns existence, journals own mutation.** The five simulated
 components (body, collider, joint, character controller, force field)
@@ -479,8 +481,7 @@ stops with the last component and with the session.
 - Script vectors are 32-bit, so a script's query is exact to about a millimetre
   ten kilometres from the origin; Rust's are 64-bit, but the simulation is not.
 - Rays, sweeps and overlaps meet other plugins' ground only where a body or a
-  character is near it, since only there it is a collider. What they hit there
-  belongs to no object.
+  character is near it, since only there it is a collider.
 - Object scale and parent transforms are ignored; bodies use the object's
   own `Transform`.
 - A body's place is `f32`: 10 km from the world's origin it is good to a

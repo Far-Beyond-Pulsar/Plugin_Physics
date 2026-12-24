@@ -16,11 +16,12 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::DVec3;
-use pulsar_solids::{Block, BlockId, PlacedSource, Region, SolidSource, Surface};
+use pulsar_solids::{Block, BlockId, Owner, PlacedSource, Region, SolidSource, Surface};
 use rapier3d::prelude::*;
 
+use crate::assets::material::SurfaceType;
 use crate::groups::DEFAULT_LAYER;
-use crate::sim::Sim;
+use crate::sim::{ColliderInfo, Sim};
 
 /// The seconds of its motion for which a body's blocks are asked in advance,
 /// and the metres around it beyond that.
@@ -43,6 +44,7 @@ type Key = (u32, BlockId);
 struct Source {
     name: &'static str,
     id: u64,
+    of: Option<Owner>,
     source: Arc<dyn SolidSource>,
     /// Which changes were heard.
     cursor: u64,
@@ -146,6 +148,7 @@ impl Ground {
                         Source {
                             name,
                             id: placed.id,
+                            of: placed.of,
                             source: placed.source.clone(),
                             cursor: 0,
                         },
@@ -321,6 +324,7 @@ impl Ground {
             }
             asked.remove(key);
             if let Some(collider) = held.collider.take() {
+                sim.forget_info(collider);
                 sim.remove_collider(collider);
             }
             if source_gone {
@@ -349,11 +353,23 @@ impl Ground {
                 Block::Surface(surface) => Some(surface),
             };
             if let Some(old) = held.collider.take() {
+                sim.forget_info(old);
                 sim.remove_collider(old);
             }
             held.collider = surface.and_then(|surface| {
-                let collider = collider(surface, *groups)?;
-                Some(sim.colliders.insert(collider))
+                let collider = collider(surface, *groups, key.0)?;
+                let handle = sim.colliders.insert(collider);
+                if let Some(Owner { object, component }) = source.of {
+                    let info = ColliderInfo {
+                        instance: component,
+                        owner: object,
+                        sensor: false,
+                        // It has one for each place.
+                        surface: SurfaceType::Default,
+                    };
+                    sim.collider_info.insert(handle, info);
+                }
+                Some(handle)
             });
             if std::mem::replace(&mut held.known, true) {
                 sim.wake(held.bodies.iter().copied());
@@ -376,6 +392,13 @@ impl Ground {
             })
     }
 
+    /// What `collider` is a block of; `None` when it is no ground.
+    pub fn source_of(&self, collider: &Collider) -> Option<&Arc<dyn SolidSource>> {
+        let key = collider.user_data.checked_sub(FIRST_SOURCE)?;
+        let source = self.sources.get(&u32::try_from(key).ok()?)?;
+        Some(&source.source)
+    }
+
     /// Blocks that are colliders now.
     #[cfg(test)]
     pub fn colliders(&self) -> usize {
@@ -386,9 +409,14 @@ impl Ground {
     }
 }
 
-/// What marks these colliders (`Collider::user_data`): they are no
-/// component's.
-pub const GROUND: u128 = 1;
+/// What marks these colliders (`Collider::user_data`, 0 for all others):
+/// this and more for each source, by its key in [`Ground::sources`].
+const FIRST_SOURCE: u128 = 1;
+
+/// Whether `collider` is a block of another plugin's ground.
+pub fn is_ground(collider: &Collider) -> bool {
+    collider.user_data >= FIRST_SOURCE
+}
 
 /// Where no body is.
 const NOWHERE: Region = Region {
@@ -404,7 +432,7 @@ fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
     })
 }
 
-fn collider(surface: Surface, groups: InteractionGroups) -> Option<Collider> {
+fn collider(surface: Surface, groups: InteractionGroups, source: u32) -> Option<Collider> {
     let Surface {
         origin,
         vertices,
@@ -423,7 +451,7 @@ fn collider(surface: Surface, groups: InteractionGroups) -> Option<Collider> {
                 builder
                     .translation(Vector::new(at.x, at.y, at.z))
                     .collision_groups(groups)
-                    .user_data(GROUND)
+                    .user_data(FIRST_SOURCE + u128::from(source))
                     .build(),
             )
         }
@@ -438,6 +466,8 @@ fn collider(surface: Surface, groups: InteractionGroups) -> Option<Collider> {
 mod tests {
     use super::*;
     use glam::Vec3;
+    use physics_api::world::{Filter, Ray};
+    use pulsar_events::contacts::ContactChange;
     use pulsar_scenedb::Entity;
     use pulsar_solids::{ChangeLog, ColumnArea, SolidColumns};
     use std::sync::Mutex;
@@ -516,6 +546,23 @@ mod tests {
                 triangles: vec![[0, 1, 2], [0, 2, 3]],
             })
         }
+
+        /// Planks, and snow from an x of 0 down.
+        fn surface_at(&self, point: DVec3, out: Vec3) -> &'static str {
+            assert!(out.y > 0.99 && point.y.abs() < 0.05, "{point} {out}");
+            if point.x < 0.0 {
+                "snow"
+            } else {
+                "wood"
+            }
+        }
+    }
+
+    fn floors_owner() -> Owner {
+        Owner {
+            object: Entity::from_bits(7),
+            component: Entity::from_bits(8),
+        }
     }
 
     fn scene() -> (Arc<Floor>, Sim) {
@@ -527,8 +574,14 @@ mod tests {
 
     fn show(sim: &mut Sim, floor: &Arc<Floor>) {
         let source: Arc<dyn SolidSource> = floor.clone();
-        sim.ground
-            .show(vec![("floor", PlacedSource { id: 1, source })]);
+        sim.ground.show(vec![(
+            "floor",
+            PlacedSource {
+                id: 1,
+                of: Some(floors_owner()),
+                source,
+            },
+        )]);
     }
 
     fn body(
@@ -591,6 +644,47 @@ mod tests {
         sim.ground.show(Vec::new());
         run(&mut sim, 0.1);
         assert_eq!(sim.ground.colliders(), 0);
+    }
+
+    /// What falls on ground hits the object it belongs to, on what it is made
+    /// of there, and a ray finds the same.
+    #[test]
+    fn what_hits_ground_is_told_whose_it_is_and_what_it_is_made_of() {
+        let (_, mut sim) = scene();
+        let thing = Entity::from_bits(3);
+        for (x, surface) in [(1.0, "wood"), (-1.0, "snow")] {
+            let ball = ColliderBuilder::ball(0.25).active_events(ActiveEvents::COLLISION_EVENTS);
+            let ball = body(&mut sim, [x, 1.0, 1.0], [0.0; 3], ball);
+            let info = ColliderInfo {
+                instance: thing,
+                owner: thing,
+                sensor: false,
+                surface: SurfaceType::Metal,
+            };
+            let collider = sim.bodies[ball].colliders()[0];
+            sim.collider_info.insert(collider, info);
+            let contacts = (0..60).flat_map(|_| sim.run(Vec::new(), 1.0 / 60.0).contacts);
+            let hits: Vec<_> = contacts
+                .filter_map(|contact| match contact {
+                    ContactChange::Hit { a, b, impact } => Some((a, b, impact)),
+                    _ => None,
+                })
+                .collect();
+            let (a, b, impact) = hits[0];
+            let mut met = [(a, impact.surfaces[0]), (b, impact.surfaces[1])];
+            met.sort_unstable();
+            assert_eq!(met, [(3, "metal"), (7, surface)]);
+
+            let ray = Ray::new(DVec3::new(f64::from(x), 2.0, 1.0), Vec3::NEG_Y, 5.0);
+            let filter = Filter {
+                ignore: &[thing],
+                ..Filter::default()
+            };
+            let hit = sim.scene().raycast(&ray, &filter).expect("ground");
+            assert_eq!(hit.surface, surface);
+            assert_eq!(hit.object, Some(floors_owner().object));
+            assert_eq!(hit.component, Some(floors_owner().component));
+        }
     }
 
     /// Time stands still while the ground a body is about to touch loads, and

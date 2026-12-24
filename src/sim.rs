@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+use glam::{DVec3, Vec3};
 use physics_api::drive::BodyDriver;
 use pulsar_events::contacts::Impact;
 use pulsar_scenedb::Entity;
@@ -32,10 +33,10 @@ use crate::colliders::Colliders;
 use crate::drivers;
 use crate::ground::Ground;
 use crate::groups::Layers;
-use crate::math::{simulated, vector};
+use crate::math::{array, simulated, vector};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
-use crate::queries::{Publisher, Snapshot};
+use crate::queries::{surface_of, Publisher, Snapshot};
 use crate::settings::SimConfig;
 use crate::surfaces::Surfaces;
 
@@ -504,7 +505,14 @@ impl Sim {
         };
         impact.normal = [into_a.x, into_a.y, into_a.z].map(f64::from);
         impact.impulse = f64::from(pair.total_impulse_magnitude());
-        impact.surfaces = [a, b].map(|handle| {
+        // Out of each one, and so into the other.
+        let out = [-into_a, into_a].map(|v| Vec3::from_array(array(v)));
+        let point = DVec3::from_array(impact.point);
+        impact.surfaces = [(a, out[0]), (b, out[1])].map(|(handle, out)| {
+            let collider = self.colliders.get(handle);
+            if let Some(ground) = collider.and_then(|c| self.ground.source_of(c)) {
+                return surface_of(&**ground, point, out);
+            }
             let info = self.collider_info.get(&handle);
             info.map_or(SurfaceType::Default, |info| info.surface).id()
         });
