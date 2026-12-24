@@ -553,17 +553,20 @@ pub struct Publisher {
 }
 
 impl Publisher {
-    /// The colliders after a run that changed `touched`; `None` when it
-    /// changed nothing, so the last snapshot still holds.
+    /// Make `scene` the colliders after a run that changed `touched`; `false`
+    /// when it changed nothing, so the last snapshot still holds.
     pub fn publish(
         &mut self,
         sim: &Sim,
         touched: &HashSet<ColliderHandle>,
-    ) -> Option<Arc<Snapshot>> {
+        scene: &mut Arc<Snapshot>,
+    ) -> bool {
         let sources = Sources::of(sim);
         if touched.is_empty() && sources.same(&self.sources) {
-            return None;
+            return false;
         }
+        // Not held there, it is free to be changed unless someone else has it.
+        *scene = Arc::default();
         self.sources = sources;
         for copy in &mut self.copies {
             copy.behind.extend(touched);
@@ -585,11 +588,14 @@ impl Publisher {
             self.copies.len() - 1
         });
         let copy = &mut self.copies[free];
-        let snapshot = Arc::get_mut(&mut copy.snapshot)?;
+        let Some(snapshot) = Arc::get_mut(&mut copy.snapshot) else {
+            return false;
+        };
         snapshot.update(sim, &copy.behind, &mut self.workspace);
         snapshot.sources = self.sources.clone();
         copy.behind.clear();
-        Some(Arc::clone(&copy.snapshot))
+        *scene = Arc::clone(&copy.snapshot);
+        true
     }
 }
 

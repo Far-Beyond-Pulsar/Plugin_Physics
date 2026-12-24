@@ -553,16 +553,11 @@ impl Sim {
     pub fn scene(&mut self) -> Arc<Snapshot> {
         profiling::profile_scope!("Physics::Snapshot");
         let touched = self.colliders.take_touched();
-        if !touched.is_empty() {
-            // Not held here, it is free to be changed unless someone else has it.
-            self.scene = Arc::default();
-            let mut publisher = std::mem::take(&mut self.publisher);
-            if let Some(scene) = publisher.publish(self, &touched) {
-                self.scene = scene;
-            }
-            self.publisher = publisher;
-            self.unshown = true;
-        }
+        let mut publisher = std::mem::take(&mut self.publisher);
+        let mut scene = std::mem::take(&mut self.scene);
+        self.unshown |= publisher.publish(self, &touched, &mut scene);
+        self.publisher = publisher;
+        self.scene = scene;
         Arc::clone(&self.scene)
     }
 
