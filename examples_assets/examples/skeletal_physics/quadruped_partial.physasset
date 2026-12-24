@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "skeletal_mesh": "5ce1e7a1-0000-4000-8000-0000000000a2",
+  "skeletal_mesh": "9b5d1c60-0000-4000-8000-0000000000a2",
   "bodies": [
     {
       "bone_id": "root",
@@ -116,12 +116,12 @@
       "anchor": [
         0,
         0,
-        0.4
+        0
       ],
       "connected_anchor": [
         0,
         0,
-        0
+        0.4
       ],
       "axis": [
         1,
@@ -140,12 +140,12 @@
       "kind": "ball_socket",
       "anchor": [
         0,
-        0.2,
+        0,
         0
       ],
       "connected_anchor": [
         0,
-        0,
+        0.2,
         0
       ],
       "axis": [
@@ -166,12 +166,12 @@
       "anchor": [
         0,
         0,
-        -0.3
+        0
       ],
       "connected_anchor": [
         0,
         0,
-        0
+        -0.3
       ],
       "axis": [
         1,
