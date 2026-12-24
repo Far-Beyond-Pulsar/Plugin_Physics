@@ -12,11 +12,11 @@
 //! moved, not the level. Shapes are shared, so a copy is a pose and a few
 //! words for each collider.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
-use physics_api::world::{Filter, Found, Hit, LayerMask, Placed, Ray, Shape};
+use physics_api::world::{Bulk, Filter, Found, Hit, LayerMask, Placed, Ray, Shape};
 use pulsar_scenedb::Entity;
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
@@ -105,6 +105,9 @@ pub struct Snapshot {
     /// By the collider's index, which is also its leaf in `tree`.
     slots: Vec<Option<Slot>>,
     tree: Bvh,
+    /// The leaves of each object. They change as colliders come and go, not
+    /// as they move.
+    objects: HashMap<Entity, Vec<u32>>,
 }
 
 fn index(handle: ColliderHandle) -> u32 {
@@ -129,7 +132,15 @@ impl Snapshot {
                     if self.slots.len() <= at as usize {
                         self.slots.resize(at as usize + 1, None);
                     }
-                    self.slots[at as usize] = Some(slot);
+                    let object = slot.object;
+                    let before = self.slots[at as usize].replace(slot);
+                    let before = before.and_then(|slot| slot.object);
+                    if before != object {
+                        self.take_leaf(before, at);
+                        if let Some(object) = object {
+                            self.objects.entry(object).or_default().push(at);
+                        }
+                    }
                     if many {
                         self.tree.insert_or_update_partially(bounds, at, MARGIN);
                     } else {
@@ -141,16 +152,27 @@ impl Snapshot {
                 None => {
                     let slot = self.slots.get_mut(at as usize);
                     if let Some(slot) =
-                        slot.filter(|s| s.as_ref().is_some_and(|s| s.handle == handle))
+                        slot.and_then(|slot| slot.take_if(|slot| slot.handle == handle))
                     {
-                        *slot = None;
                         self.tree.remove(at);
+                        self.take_leaf(slot.object, at);
                     }
                 }
             }
         }
         if many {
             self.tree.refit(workspace);
+        }
+    }
+
+    /// `leaf` is no longer one of `object`'s.
+    fn take_leaf(&mut self, object: Option<Entity>, leaf: u32) {
+        let Some(object) = object else { return };
+        if let Some(leaves) = self.objects.get_mut(&object) {
+            leaves.retain(|other| *other != leaf);
+            if leaves.is_empty() {
+                self.objects.remove(&object);
+            }
         }
     }
 
@@ -225,6 +247,25 @@ impl Snapshot {
             point: DVec3::from_array(array(hit.witness1).map(f64::from)),
             normal: facing(normal, hit.time_of_impact, direction),
             distance: hit.time_of_impact,
+        })
+    }
+
+    pub fn bulk(&self, object: Entity) -> Option<Bulk> {
+        let leaves = self.objects.get(&object)?.iter();
+        let solid = || {
+            let slots = leaves.clone().filter_map(|leaf| self.slot(*leaf));
+            slots.filter(|slot| !slot.trigger)
+        };
+        let first = solid().next()?;
+        let mut around = Aabb::new_invalid();
+        let mut bottom = f32::INFINITY;
+        for slot in solid() {
+            around.merge(&slot.shape.compute_aabb(&first.pose.inv_mul(&slot.pose)));
+            bottom = bottom.min(slot.shape.compute_aabb(&slot.pose).mins.y);
+        }
+        Some(Bulk {
+            size: Vec3::from_array(array(around.extents())),
+            bottom: f64::from(bottom),
         })
     }
 
@@ -529,5 +570,46 @@ mod tests {
         assert!(sim.snapshot().is_some());
         sim.run(Vec::new(), 1.0 / 60.0);
         assert!(sim.snapshot().is_none());
+    }
+
+    /// A box on its corner with a trigger around it and a stick on it, which
+    /// then loses the stick.
+    #[test]
+    fn an_object_is_as_large_as_its_solid_colliders() {
+        let mut world = pulsar_scenedb::World::new();
+        let (object, instance) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let askew = Rotation::from_rotation_x(std::f32::consts::FRAC_PI_4);
+        let pose = Pose::from_parts(Vector::new(0.0, 10.0, 0.0), askew);
+        let body = RigidBodyBuilder::dynamic().pose(pose).gravity_scale(0.0);
+        let body = sim.bodies.insert(body);
+        let mut add = |collider: ColliderBuilder| {
+            let handle = (sim.colliders).insert_with_parent(collider, body, &mut sim.bodies);
+            let info = crate::sim::ColliderInfo {
+                instance,
+                owner: object,
+                sensor: false,
+                surface: SurfaceType::Wood,
+            };
+            sim.collider_info.insert(handle, info);
+            handle
+        };
+        add(ColliderBuilder::cuboid(1.0, 0.5, 0.5));
+        add(ColliderBuilder::ball(5.0).sensor(true));
+        let up = Vector::new(0.0, 1.5, 0.0);
+        let stick = add(ColliderBuilder::cuboid(0.1, 1.0, 0.1).translation(up));
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let bulk = sim.snapshot().unwrap().bulk(object).unwrap();
+        let off = bulk.size - Vec3::new(2.0, 3.0, 1.0);
+        assert!(off.length() < 1.0e-3, "{bulk:?}");
+        let corner = 10.0 - 0.5_f64.sqrt();
+        assert!((bulk.bottom - corner).abs() < 1.0e-3, "{bulk:?}");
+
+        sim.colliders
+            .remove(stick, &mut sim.islands, &mut sim.bodies, true);
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let bulk = sim.snapshot().unwrap().bulk(object).unwrap();
+        assert_eq!(bulk.size.y, 1.0, "{bulk:?}");
+        assert!(sim.scene().bulk(instance).is_none());
     }
 }

@@ -175,6 +175,17 @@ impl std::ops::Deref for Hit {
     }
 }
 
+/// One object's solid colliders, taken together.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bulk {
+    /// Metres from side to side of the box around them, along the axes of
+    /// the first one: a crate that lies askew is as large as one that does
+    /// not.
+    pub size: Vec3,
+    /// The height of their lowest point in the world: a character's feet.
+    pub bottom: f64,
+}
+
 /// How a [`Push`] moves a body.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PushKind {
@@ -251,6 +262,12 @@ pub trait Physics: Send + Sync {
 
     /// Every collider that overlaps `shape`, in no particular order.
     fn overlaps(&self, shape: &Placed, filter: &Filter) -> Vec<Found>;
+
+    /// How large `object` is; `None` for one without a solid
+    /// collider, and where nobody can tell.
+    fn bulk(&self, _object: Entity) -> Option<Bulk> {
+        None
+    }
 
     fn push(&self, push: Push);
 

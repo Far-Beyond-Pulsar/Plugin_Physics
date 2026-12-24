@@ -32,7 +32,7 @@ use crate::colliders::Colliders;
 use crate::drivers;
 use crate::ground::Ground;
 use crate::groups::Layers;
-use crate::math::vector;
+use crate::math::{simulated, vector};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
@@ -186,7 +186,7 @@ pub struct Sim {
     /// What the steps saw, until [`Sim::take_contacts`].
     contacts: Vec<SimContact>,
     /// Solid pairs that started touching in the last step.
-    new_hits: Vec<(ColliderHandle, ColliderHandle, Impact)>,
+    new_hits: Vec<(ColliderHandle, ColliderHandle, Impact, f32)>,
     /// Colliders taken away since the contacts were last read: whose they
     /// were, for the "stopped touching" events still to come.
     pub gone: HashMap<ColliderHandle, ColliderInfo>,
@@ -447,12 +447,14 @@ impl Sim {
 
     /// Read what a step saw, while its contact manifolds are current.
     fn collect_contacts(&mut self) {
-        for (a, b, mut impact) in std::mem::take(&mut self.new_hits) {
+        for (a, b, mut impact, bounce) in std::mem::take(&mut self.new_hits) {
             if let Some(pair) = self.narrow_phase.contact_pair(a, b) {
                 if pair.has_any_active_contact() {
                     impact.impulse += f64::from(pair.total_impulse_magnitude());
                 }
             }
+            let gives = self.gives(a, &impact) + self.gives(b, &impact);
+            impact.speed = impact.impulse * gives / f64::from(1.0 + bounce);
             self.contacts.push(SimContact::Hit { a, b, impact });
         }
         let events: Vec<CollisionEvent> = self.collisions.try_iter().collect();
@@ -460,7 +462,7 @@ impl Sim {
             if event.started() && !event.sensor() {
                 let (a, b) = (event.collider1(), event.collider2());
                 let impact = self.impact(a, b);
-                self.new_hits.push((a, b, impact));
+                self.new_hits.push((a, b, impact, self.bounce(a, b)));
             }
             self.contacts.push(SimContact::Event(event));
         }
@@ -502,7 +504,36 @@ impl Sim {
         };
         impact.normal = [into_a.x, into_a.y, into_a.z].map(f64::from);
         impact.impulse = f64::from(pair.total_impulse_magnitude());
+        impact.surfaces = [a, b].map(|handle| {
+            let info = self.collider_info.get(&handle);
+            info.map_or(SurfaceType::Default, |info| info.surface).id()
+        });
         impact
+    }
+
+    /// How much of the speed `a` and `b` meet at they leave each other with.
+    fn bounce(&self, a: ColliderHandle, b: ColliderHandle) -> f32 {
+        let pair = self.narrow_phase.contact_pair(a, b);
+        let manifolds = pair.into_iter().flat_map(|pair| pair.solver_manifolds());
+        manifolds.map(|m| m.data.restitution).fold(0.0, f32::max)
+    }
+
+    /// How much faster a newton-second along `impact`'s normal makes
+    /// `collider`'s body there, metres per second: what the solver divides
+    /// by, so an impulse times this of both bodies is how much it changed the
+    /// speed they meet at.
+    fn gives(&self, collider: ColliderHandle, impact: &Impact) -> f64 {
+        let body = self
+            .colliders
+            .get(collider)
+            .and_then(|collider| self.bodies.get(collider.parent()?))
+            .filter(|body| body.is_dynamic());
+        let Some(body) = body else { return 0.0 };
+        let mass = &body.mass_properties();
+        let [point, normal] = [impact.point, impact.normal].map(|v| vector(simulated(v)));
+        let turn = (point - body.center_of_mass()).cross(normal);
+        let along = normal.dot(mass.effective_inv_mass * normal);
+        f64::from(along + turn.dot(mass.effective_world_inv_inertia * turn))
     }
 
     /// Apply the messages (`(behavior index, part)`), step for `dt` seconds
