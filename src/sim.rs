@@ -35,7 +35,7 @@ use crate::floating::Floating;
 use crate::ground::Ground;
 use crate::groups::Layers;
 use crate::loose::Loose;
-use crate::math::{single, At};
+use crate::math::{single, vector, At};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};

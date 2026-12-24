@@ -3,14 +3,14 @@
 
 use std::collections::HashMap;
 
-use glam::{DVec3, Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use physics_api::drive::{BodyState, Member, Motion, Step, StepPush, StepScene};
 use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
 use pulsar_scenedb::Entity;
 use rapier3d::prelude::*;
 
 use crate::groups::Layers;
-use crate::math::{array, single, vector};
+use crate::math::{array, vector};
 use crate::queries::Snapshot;
 use crate::sim::Sim;
 use crate::space::{Group, Space};
@@ -196,6 +196,7 @@ impl StepScene for Scene<'_> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use glam::DVec3;
     use physics_api::drive::BodyDriver;
     use physics_api::world::Shape;
     use pulsar_scenedb::World;
@@ -244,7 +245,7 @@ mod tests {
             Some(&body) => sim
                 .colliders
                 .insert_with_parent(shape, body, &mut sim.bodies),
-            None => sim.colliders.insert(shape),
+            None => sim.colliders.insert(shape, Group::HOME),
         };
         let info = ColliderInfo {
             instance: object,
@@ -337,6 +338,39 @@ mod tests {
         let spin = state.inverse_inertia * (arm.cross(impulse) + twist);
         let turned = vec3(sim.bodies[body].angvel());
         assert!((turned - spin).length() < 1.0e-3, "{turned} {spin}");
+    }
+
+    /// On a planet far from the level's origin a driver sees the body where it
+    /// is, to the millimetre, its rays meet it, and a push acts at its point.
+    #[test]
+    fn a_driver_far_from_the_origin_works_as_near_it() {
+        let mut sim = Sim::with_gravity([0.0; 3]);
+        let [object] = objects();
+        let place = DVec3::new(1.2e7, -3.4e6, 8.1e6);
+        let body = RigidBodyBuilder::dynamic();
+        let body = sim.insert_body(object, &At::upright(place), body.build());
+        collider(&mut sim, object, ColliderBuilder::ball(0.5));
+        let (states, seen) = seen();
+        sim.drivers = vec![does("hit", move |step, scene, out| {
+            let state = scene.body(object).unwrap();
+            let ray = Ray::new(place + DVec3::Y * 5.0, Vec3::NEG_Y, 10.0);
+            let hit = scene.raycast(&ray, &Filter::default()).unwrap();
+            if step.index == 0 {
+                let point = state.center_of_mass + DVec3::X * 0.5;
+                out.push(StepPush::at(object, Vec3::Y * 0.01, point));
+            }
+            seen.lock().unwrap().push((state, hit.distance));
+        })];
+        run(&mut sim, 1);
+        let (state, distance) = states.lock().unwrap()[0];
+        assert!(state.position.distance(place) < 1.0e-3, "{state:?}");
+        assert!((distance - 4.5).abs() < 1.0e-3, "{distance}");
+        let spin = state.inverse_inertia * Vec3::Z * 0.005;
+        let turned = vec3(sim.bodies[body].angvel());
+        assert!(
+            (turned - spin).length() < 1.0e-3 * spin.length().max(1.0),
+            "{turned} {spin}"
+        );
     }
 
     /// Neither sees the other's push of the same step.

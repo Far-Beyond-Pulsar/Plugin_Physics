@@ -21,7 +21,7 @@ use crate::behavior::{
 };
 use crate::components::collider_geometry::{self, Geometry};
 use crate::declare_events;
-use crate::math::{array, pose, quat_from_euler_degrees, vector, At};
+use crate::math::{array, quat_from_euler_degrees, vector, At};
 use crate::sim::{ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
@@ -844,6 +844,7 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::pose;
 
     /// A ball collider on a fresh body moving at `linvel` without gravity,
     /// tracked as the behavior tracks it; its instance entity.
