@@ -332,7 +332,8 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             config = changed;
             sim.configure(config.0);
         }
-        if files_now != files || table_changed {
+        let edited = files_now != files || table_changed;
+        if edited {
             files = files_now;
             sim.problems.clear();
             sim.surfaces.forget();
@@ -341,7 +342,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
         }
         sim.pushes = pushes;
         let started = Instant::now();
-        let told = !parts.is_empty();
+        let told = !parts.is_empty() || edited;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
             if let Some(around) = around {

@@ -411,12 +411,30 @@ fn an_edited_material_changes_a_running_level() {
         let hit = level.ray([0.0, 5.0, 0.0], [0.0; 3], &Filter::default());
         hit.unwrap().surface
     };
+    // What the rest of the engine is told the solid thing is made of.
+    let solid = |level: &Level| {
+        let (mut sources, mut columns) = (Vec::new(), pulsar_solids::SolidColumns::default());
+        crate::solids::sources(&level.world, &mut sources);
+        let area = pulsar_solids::ColumnArea {
+            min: [-0.5; 2],
+            cell: 1.0,
+            size: [1; 2],
+        };
+        assert!(sources[0].source.columns(&area, &mut columns));
+        let mut found = None;
+        columns.solid(1, |solids| {
+            found = solids.first().map(|solid| solid.surface)
+        });
+        found
+    };
     assert_eq!(surface(&level), SurfaceType::Metal.id());
+    assert_eq!(solid(&level), Some(SurfaceType::Metal.id()));
 
     material("edited.physmat", |m| m.surface = SurfaceType::Wood);
     crate::project_files::asset_changed(&mut level.world, path.as_ref());
     level.run(0.1);
     assert_eq!(surface(&level), SurfaceType::Wood.id());
+    assert_eq!(solid(&level), Some(SurfaceType::Wood.id()));
 }
 
 // ── Queries ─────────────────────────────────────────────────────────────────
