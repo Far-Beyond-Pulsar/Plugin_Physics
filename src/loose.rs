@@ -104,6 +104,11 @@ impl Loose {
         }
     }
 
+    /// The sources, for lines that go on past the bodies in the simulation.
+    pub fn shown(&self) -> Vec<PlacedLoose> {
+        self.sources.values().map(|s| s.placed.clone()).collect()
+    }
+
     /// Bodies in the simulation.
     #[cfg(test)]
     pub fn len(&self) -> usize {
@@ -312,7 +317,7 @@ mod tests {
     use crate::math::At;
     use glam::{DVec3, IVec3, Mat3, Vec3};
     use pulsar_solids::loose::LooseSource;
-    use pulsar_solids::{ChangeLog, Placement, Region};
+    use pulsar_solids::{ChangeLog, Met, Placement, Ray, Region};
     use std::sync::Mutex;
 
     /// Cubes of 2 m in cells of half a metre, in a row along x.
@@ -391,6 +396,24 @@ mod tests {
             self.0.lock().unwrap().changes.since(cursor, out)
         }
 
+        /// Of those along its way, a line meets the nearest one's side.
+        fn raycast(&self, ray: &Ray) -> Option<(LooseId, Met)> {
+            let sides = |(id, body): (u64, &LooseBody)| {
+                let distance = (body.at.position.x - ray.from.x - 0.5) / ray.way.x;
+                let met = Met {
+                    distance,
+                    normal: -DVec3::X,
+                };
+                (0.0..=ray.reach)
+                    .contains(&distance)
+                    .then_some((LooseId(id), met))
+            };
+            (0..)
+                .zip(&self.0.lock().unwrap().bodies)
+                .filter_map(sides)
+                .min_by(|a, b| a.1.distance.total_cmp(&b.1.distance))
+        }
+
         fn moved(&self, bodies: &[LooseMoved]) {
             let state = &mut *self.0.lock().unwrap();
             for moved in bodies {
@@ -431,6 +454,26 @@ mod tests {
         for _ in 0..(seconds * 60.0).round() as usize {
             sim.run(Vec::new(), 1.0 / 60.0);
         }
+    }
+
+    /// A ray meets a body that no simulation has, and says whose it is.
+    #[test]
+    fn a_ray_meets_a_body_nothing_is_near() {
+        let row = Row::new(&[300.0, 900.0]);
+        let mut sim = Sim::default();
+        show(&mut sim, &row);
+        run(&mut sim, 0.02);
+        assert_eq!(sim.loose.len(), 0);
+        let snapshot = sim.snapshot().expect("there are bodies");
+        let ray = physics_api::world::Ray::new(DVec3::ZERO, Vec3::X, 1_000.0);
+        let filter = physics_api::world::Filter {
+            only_dynamic: true,
+            ..Default::default()
+        };
+        let hit = snapshot.raycast(&ray, &filter).expect("the first");
+        assert_eq!(hit.distance, 299.5);
+        assert_eq!(hit.object, Some(Entity::from_bits(78)));
+        assert_eq!(hit.component, Some(Entity::from_bits(77)));
     }
 
     #[test]

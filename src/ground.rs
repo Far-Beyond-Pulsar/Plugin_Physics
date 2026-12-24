@@ -116,6 +116,21 @@ pub struct Ground {
     waited: f32,
 }
 
+/// A source of ground as scene queries see it.
+#[derive(Clone)]
+pub struct Shown {
+    pub source: Arc<dyn SolidSource>,
+    pub object: Option<Entity>,
+    pub at: Placement,
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source, &other.source)
+            && (self.object, self.at) == (other.object, other.at)
+    }
+}
+
 /// Where something is on ground that moves, for whoever shows both: the
 /// simulation is a little behind the scene, and they must not part.
 #[derive(Clone, Copy, Debug)]
@@ -662,7 +677,7 @@ impl Ground {
             if let Some(surface) = surface {
                 let (cell, middle) = part(surface.origin);
                 let at = single(surface.origin - middle);
-                if let Some(collider) = collider(surface, at, *groups) {
+                if let Some(collider) = collider(surface, at, *groups, key.0) {
                     let on = anchor(sim, anchors, &source.motion, (key.0, cell, key.2));
                     held.cell = cell;
                     held.collider = Some(sim.colliders.insert_with_parent(
@@ -747,6 +762,22 @@ impl Ground {
         }
     }
 
+    /// The object whose ground a collider with this `user_data` is.
+    pub fn object(&self, user_data: u128) -> Option<Entity> {
+        self.sources.get(&source_of(user_data)?)?.object
+    }
+
+    /// The sources, for lines that go on past the colliders, each where it is
+    /// now.
+    pub fn shown(&self) -> Vec<Shown> {
+        let shown = |source: &Source| Shown {
+            source: source.source.clone(),
+            object: source.object,
+            at: *source.motion.now(),
+        };
+        self.sources.values().map(shown).collect()
+    }
+
     /// Blocks that are colliders now.
     #[cfg(test)]
     pub fn colliders(&self) -> usize {
@@ -760,6 +791,13 @@ impl Ground {
 /// What marks these colliders and the bodies they hang on (`user_data`): they
 /// are no component's.
 pub const GROUND: u128 = 1;
+/// Where a collider's `user_data` has the key of its source.
+const SOURCE: u32 = 32;
+
+/// The key of the source that a collider of ground is of.
+fn source_of(user_data: u128) -> Option<u32> {
+    is_ground(user_data).then_some((user_data >> SOURCE) as u32)
+}
 
 pub fn is_ground(user_data: u128) -> bool {
     user_data & GROUND != 0
@@ -824,7 +862,12 @@ fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
     })
 }
 
-fn collider(surface: Surface, at: Vector, groups: InteractionGroups) -> Option<Collider> {
+fn collider(
+    surface: Surface,
+    at: Vector,
+    groups: InteractionGroups,
+    source: u32,
+) -> Option<Collider> {
     let Surface {
         vertices,
         triangles,
@@ -842,7 +885,7 @@ fn collider(surface: Surface, at: Vector, groups: InteractionGroups) -> Option<C
                 .translation(at)
                 .density(0.0)
                 .collision_groups(groups)
-                .user_data(GROUND)
+                .user_data(GROUND | u128::from(source) << SOURCE)
                 .build(),
         ),
         Err(error) => {
@@ -856,8 +899,9 @@ fn collider(surface: Surface, at: Vector, groups: InteractionGroups) -> Option<C
 mod tests {
     use super::*;
     use glam::Vec3;
+    use physics_api::world::{Filter, LayerMask};
     use pulsar_scenedb::Entity;
-    use pulsar_solids::{ChangeLog, ColumnArea, Frame, SolidColumns};
+    use pulsar_solids::{ChangeLog, ColumnArea, Frame, Met, Ray, SolidColumns};
     use std::sync::Mutex;
 
     const SIZE: f64 = 2.0;
@@ -957,6 +1001,18 @@ mod tests {
                 triangles: vec![[0, 1, 2], [0, 2, 3]],
             })
         }
+
+        fn raycast(&self, ray: &Ray) -> Option<Met> {
+            let distance = -ray.from.y / ray.way.y;
+            let at = ray.at(distance);
+            let cell = [at.x, at.z].map(|v| (v / SIZE).floor() as i32);
+            let there = (0.0..=ray.reach).contains(&distance)
+                && !self.0.lock().unwrap().holes.contains(&cell);
+            there.then_some(Met {
+                distance,
+                normal: DVec3::Y,
+            })
+        }
     }
 
     fn scene() -> (Arc<Floor>, Sim) {
@@ -995,6 +1051,86 @@ mod tests {
 
     fn at(sim: &Sim, body: RigidBodyHandle) -> Vector {
         sim.bodies[body].translation()
+    }
+
+    /// A ray meets ground at any distance, where nobody is and no block was
+    /// asked for, wherever the ground is by now; where it is a collider as
+    /// well it is met once.
+    #[test]
+    fn a_ray_meets_ground_that_is_no_collider() {
+        let ray = |from: DVec3, way: Vec3, length: f32| physics_api::world::Ray {
+            origin: from,
+            direction: way,
+            length,
+        };
+        let everything = Filter::default();
+        let (floor, mut sim) = scene();
+        run(&mut sim, 0.02);
+        let snapshot = sim.snapshot().expect("there is ground");
+        assert_eq!(sim.ground.colliders(), 0);
+        let from = DVec3::new(1.0, 300.0, 1.0);
+        let slanted = ray(from, Vec3::new(40.0, -3.0, 0.0), 10_000.0);
+        let hit = snapshot.raycast(&slanted, &everything).expect("ground");
+        assert!(
+            hit.point.distance(DVec3::new(4001.0, 0.0, 1.0)) < 0.01,
+            "{hit:?}"
+        );
+        assert_eq!((hit.object, hit.normal), (Some(Entity::DANGLING), Vec3::Y));
+        assert_eq!(snapshot.raycast_all(&slanted, &everything).len(), 1);
+        let nothing = [
+            Filter {
+                only_dynamic: true,
+                ..everything
+            },
+            Filter {
+                ignore: &[Entity::DANGLING],
+                ..everything
+            },
+            Filter::on(LayerMask::NONE),
+        ];
+        for filter in &nothing {
+            assert!(snapshot.raycast(&slanted, filter).is_none(), "{filter:?}");
+        }
+        assert!(snapshot
+            .raycast(&ray(from, slanted.direction, 3_000.0), &everything)
+            .is_none());
+        run(&mut sim, 0.02);
+        assert!(sim.snapshot().is_none(), "nothing changed");
+
+        // Under a body it is a collider too, and past the body's own.
+        let cube = ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        body(&mut sim, [1.0, 0.25, 1.0], [0.0; 3], cube);
+        run(&mut sim, 0.1);
+        assert!(sim.ground.colliders() > 0);
+        let snapshot = sim.snapshot().expect("a body");
+        let down = ray(DVec3::new(1.1, 5.0, 1.1), -Vec3::Y, 50.0);
+        let hits = snapshot.raycast_all(&down, &everything);
+        let at: Vec<f32> = hits.iter().map(|hit| hit.distance).collect();
+        assert_eq!(at.len(), 2, "{at:?}");
+        assert!((at[0] - 4.5).abs() < 0.02 && (at[1] - 5.0).abs() < 0.02);
+        assert_eq!(hits[1].object, Some(Entity::DANGLING));
+        let first = snapshot.raycast(&down, &everything).expect("the body");
+        assert_eq!(first.distance, at[0]);
+
+        // Ground that was put elsewhere, on its side.
+        let (floor, mut sim) = {
+            drop((floor, sim));
+            scene()
+        };
+        run(&mut sim, 0.02);
+        sim.snapshot();
+        floor.0.lock().unwrap().at = Placement {
+            position: DVec3::new(500.0, 0.0, 0.0),
+            rotation: glam::DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2),
+        };
+        show(&mut sim, &floor);
+        run(&mut sim, 0.5);
+        let snapshot = sim.snapshot().expect("it moved");
+        let hit = snapshot
+            .raycast(&ray(DVec3::ZERO, Vec3::X, 1_000.0), &everything)
+            .expect("ground");
+        assert!((hit.distance - 500.0).abs() < 0.01, "{hit:?}");
+        assert!(hit.normal.distance(-Vec3::X) < 1.0e-3, "{hit:?}");
     }
 
     /// A body comes to rest on ground made only around it, which stays while

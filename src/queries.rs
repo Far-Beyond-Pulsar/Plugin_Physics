@@ -1,6 +1,11 @@
 //! What rays, sweeps and overlaps are answered from: every collider as the
 //! last run left it, in a tree of its own.
 //!
+//! Ground and loose bodies of other plugins are colliders only near what
+//! moves. A ray goes on past those: what it did not meet among the colliders
+//! it asks the sources themselves ([`pulsar_solids::SolidSource::raycast`]),
+//! as far as the nearest collider it met.
+//!
 //! The simulation's own sets change while it steps, on its own thread, and
 //! the game asks on others. So the simulation hands out a [`Snapshot`] after
 //! each run that changed something, and the game holds the last one: a query
@@ -12,13 +17,15 @@
 //! moved, not the level. Shapes are shared, so a copy is a pose and a few
 //! words for each collider.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
 use physics_api::world::{Filter, Found, Hit, LayerMask, Placed, Ray, Shape};
 use pulsar_scenedb::Entity;
-use pulsar_solids::Region;
+use pulsar_solids::loose::PlacedLoose;
+use pulsar_solids::{Met, Region};
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
@@ -32,6 +39,8 @@ use rapier3d::parry::shape::{
 use rapier3d::prelude::{Aabb, ColliderHandle, Pose, SharedShape};
 
 use crate::assets::material::SurfaceType;
+use crate::ground;
+use crate::groups::DEFAULT_LAYER;
 use crate::math::{metres, single, vector, At};
 use crate::sim::Sim;
 use crate::space::{Group, Shown};
@@ -76,7 +85,10 @@ impl Slot {
             shape: collider.shared_shape().clone(),
             pose,
             group: Group::of(collider.user_data),
-            object: info.map(|info| info.owner),
+            object: match info {
+                Some(info) => Some(info.owner),
+                None => sim.ground.object(collider.user_data),
+            },
             component: info.map(|info| info.instance),
             layers: collider.collision_groups().memberships.bits(),
             surface: info.map_or(SurfaceType::Default, |info| info.surface),
@@ -113,6 +125,93 @@ pub struct Snapshot {
     tree: Bvh,
     /// Where each group is.
     places: Vec<Shown>,
+    sources: Sources,
+}
+
+/// What rays ask besides the colliders.
+#[derive(Clone, Default)]
+struct Sources {
+    ground: Vec<ground::Shown>,
+    loose: Vec<PlacedLoose>,
+    /// All of them are on the default layer.
+    layers: u32,
+}
+
+impl Sources {
+    fn of(sim: &Sim) -> Self {
+        Self {
+            ground: sim.ground.shown(),
+            loose: sim.loose.shown(),
+            layers: sim.layers.groups(DEFAULT_LAYER).memberships.bits(),
+        }
+    }
+
+    /// Whether they are the same, in the same places.
+    fn same(&self, other: &Self) -> bool {
+        self.ground == other.ground
+            && self.layers == other.layers
+            && self.loose.len() == other.loose.len()
+            && self.loose.iter().zip(&other.loose).all(|(a, b)| {
+                (a.component, a.object) == (b.component, b.object)
+                    && Arc::ptr_eq(&a.source, &b.source)
+            })
+    }
+
+    /// Where `ray`, `reach` metres of it, meets each one first.
+    fn hits<'a>(
+        &'a self,
+        ray: &'a Ray,
+        way: Vec3,
+        reach: f32,
+        filter: &'a Filter,
+    ) -> impl Iterator<Item = Hit> + 'a {
+        let on = self.layers & filter.layers.0 != 0;
+        let passes = move |object: Option<Entity>| {
+            on && !object.is_some_and(|object| filter.ignore.contains(&object))
+        };
+        let line = pulsar_solids::Ray {
+            from: ray.origin,
+            way: way.as_dvec3().normalize(),
+            reach: f64::from(reach),
+        };
+        let hit = move |object: Option<Entity>, component: Option<Entity>, met: Met| Hit {
+            found: Found {
+                object,
+                component,
+                layers: LayerMask(self.layers),
+                surface: SurfaceType::Default.id(),
+            },
+            point: line.at(met.distance),
+            normal: facing(met.normal.as_vec3(), met.distance as f32, way),
+            distance: met.distance as f32,
+        };
+        let ground = self
+            .ground
+            .iter()
+            .filter(move |ground| !filter.only_dynamic && passes(ground.object))
+            .filter_map(move |ground| {
+                let mut met = ground.source.raycast(&line.seen_from(&ground.at))?;
+                met.normal = ground.at.rotation * met.normal;
+                Some(hit(ground.object, None, met))
+            });
+        let loose = self
+            .loose
+            .iter()
+            .filter(move |loose| passes(Some(loose.object)))
+            .filter_map(move |loose| {
+                let (_, met) = loose.source.raycast(&line)?;
+                Some(hit(Some(loose.object), Some(loose.component), met))
+            });
+        ground.chain(loose)
+    }
+}
+
+/// Metres between where a line meets a collider and where it meets the source
+/// that the collider was made from, at most.
+const SAME: f32 = 0.02;
+
+fn nearer(a: &Hit, b: &Hit) -> Ordering {
+    a.distance.total_cmp(&b.distance)
 }
 
 fn index(handle: ColliderHandle) -> u32 {
@@ -184,7 +283,8 @@ impl Snapshot {
 
     pub fn raycast(&self, ray: &Ray, filter: &Filter) -> Option<Hit> {
         let direction = direction(ray)?;
-        self.along(ray.origin, direction, ray.length)
+        let met = self
+            .along(ray.origin, direction, ray.length)
             .filter_map(|(place, from, start)| {
                 let view = View {
                     of: self,
@@ -199,7 +299,10 @@ impl Snapshot {
                 )?;
                 Some(ray_hit(self.slot(leaf)?, from, start, direction, &hit))
             })
-            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            .min_by(nearer);
+        let reach = met.as_ref().map_or(ray.length, |hit| hit.distance);
+        let beyond = self.sources.hits(ray, direction, reach, filter);
+        met.into_iter().chain(beyond).min_by(nearer)
     }
 
     pub fn raycast_all(&self, ray: &Ray, filter: &Filter) -> Vec<Hit> {
@@ -223,7 +326,16 @@ impl Snapshot {
                     }),
             );
         }
-        hits.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        for hit in self.sources.hits(ray, direction, ray.length, filter) {
+            // Near something that moves it is a collider as well.
+            let known = |other: &Hit| {
+                other.found.object == hit.found.object && other.distance <= hit.distance + SAME
+            };
+            if !hits.iter().any(known) {
+                hits.push(hit);
+            }
+        }
+        hits.sort_by(nearer);
         hits
     }
 
@@ -430,6 +542,8 @@ struct Copy {
 #[derive(Default)]
 pub struct Publisher {
     copies: Vec<Copy>,
+    /// As they were in the last one.
+    sources: Sources,
     workspace: BvhWorkspace,
 }
 
@@ -441,9 +555,11 @@ impl Publisher {
         sim: &Sim,
         touched: &HashSet<ColliderHandle>,
     ) -> Option<Arc<Snapshot>> {
-        if touched.is_empty() {
+        let sources = Sources::of(sim);
+        if touched.is_empty() && sources.same(&self.sources) {
             return None;
         }
+        self.sources = sources;
         for copy in &mut self.copies {
             copy.behind.extend(touched);
         }
@@ -466,6 +582,7 @@ impl Publisher {
         let copy = &mut self.copies[free];
         let snapshot = Arc::get_mut(&mut copy.snapshot)?;
         snapshot.update(sim, &copy.behind, &mut self.workspace);
+        snapshot.sources = self.sources.clone();
         copy.behind.clear();
         Some(Arc::clone(&copy.snapshot))
     }

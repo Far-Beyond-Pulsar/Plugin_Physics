@@ -499,9 +499,10 @@ stops with the last component and with the session.
   (`helio_frame_api::collision`), which no effect filters by.
 - Script vectors are 32-bit, so a script's query is exact to about a millimetre
   ten kilometres from the origin; Rust's are 64-bit, but the simulation is not.
-- Rays, sweeps and overlaps meet other plugins' ground only where a body or a
-  character is near it, since only there it is a collider. What they hit there
-  belongs to no object.
+- Rays meet other plugins' ground and loose bodies at any distance, asking them
+  (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
+  overlaps meet them only where a body or a character is near, since only there
+  they are colliders. A hit on such ground belongs to no object.
 - Object scale and parent transforms are ignored; bodies use the object's
   own `Transform`. So a still body is not part of a planet that moves.
 - On ground that goes at hundreds of metres a second, or turns once in a few
