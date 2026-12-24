@@ -20,6 +20,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Arc;
 
+use physics_api::drive::BodyDriver;
 use pulsar_events::contacts::Impact;
 use pulsar_gravity::Gravity;
 use pulsar_scenedb::Entity;
@@ -29,6 +30,7 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
+use crate::drivers;
 use crate::floating::Floating;
 use crate::ground::Ground;
 use crate::groups::Layers;
@@ -65,6 +67,51 @@ pub enum SimContact {
     },
 }
 
+/// What a body weighs, as its component asks.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Weight {
+    /// Kilograms, the colliders' included; 0: what they weigh.
+    pub mass: f32,
+    /// The centre of mass, in the body's axes from its origin; `None`: the
+    /// colliders'.
+    pub center: Option<[f32; 3]>,
+    /// kg m² about each of the body's axes through the centre of mass; 0: as
+    /// the colliders have it.
+    pub inertia: [f32; 3],
+}
+
+impl Weight {
+    /// Whether the colliders' own weight, scaled to the mass, will do.
+    fn is_plain(&self) -> bool {
+        self.center.is_none() && self.inertia == [0.0; 3]
+    }
+
+    /// The weight of a body whose colliders have `colliders`' in all.
+    fn over(&self, colliders: MassProperties) -> MassProperties {
+        let own = colliders.mass();
+        let mass = if self.mass > 0.0 { self.mass } else { own };
+        let mut inertia = colliders.reconstruct_inertia_matrix();
+        if own > 0.0 {
+            inertia *= mass / own;
+        }
+        let mut columns = inertia.to_cols_array_2d();
+        for (axis, &wanted) in self.inertia.iter().enumerate() {
+            if wanted > 0.0 {
+                for other in 0..3 {
+                    columns[axis][other] = 0.0;
+                    columns[other][axis] = 0.0;
+                }
+                columns[axis][axis] = wanted;
+            }
+        }
+        MassProperties::with_inertia_matrix(
+            self.center.map_or(colliders.local_com, vector),
+            mass,
+            Matrix::from_cols_array_2d(&columns),
+        )
+    }
+}
+
 /// The project's sleeping policy on `body`: how long it rests before it
 /// sleeps, never with sleeping off. Only the delay changes, so a body whose
 /// component forbids sleeping (its thresholds) still never sleeps.
@@ -97,9 +144,8 @@ pub struct Sim {
     /// The simulated body of each object (rigid body or character).
     pub owner_body: HashMap<Entity, RigidBodyHandle>,
     pub collider_info: HashMap<ColliderHandle, ColliderInfo>,
-    /// The mass each rigid body component asks for, colliders included; 0:
-    /// what its colliders weigh.
-    total_mass: HashMap<RigidBodyHandle, f32>,
+    /// What each rigid body component asks its body to weigh.
+    weights: HashMap<RigidBodyHandle, Weight>,
     /// The project's collision layers.
     pub layers: Layers,
     /// The project's physics materials.
@@ -112,6 +158,16 @@ pub struct Sim {
     /// Impulses and forces for this run.
     pub pushes: Vec<Pushed>,
     publisher: Publisher,
+    /// The colliders as last looked at.
+    scene: Arc<Snapshot>,
+    /// Nobody outside has been given `scene` yet.
+    unshown: bool,
+    /// Who else pushes bodies, a step at a time, in the order they are asked.
+    pub drivers: Vec<Arc<dyn BodyDriver>>,
+    /// How far around each driven body its driver looks for ground, metres.
+    pub reaches: HashMap<RigidBodyHandle, f32>,
+    /// Steps so far.
+    steps: u64,
     /// The velocity of each character's body, which moves by position.
     pub walking: HashMap<RigidBodyHandle, Vector>,
     /// The moving body under each character that weighs on one.
@@ -168,13 +224,18 @@ impl Default for Sim {
             colliders: Colliders::default(),
             owner_body: HashMap::new(),
             collider_info: HashMap::new(),
-            total_mass: HashMap::new(),
+            weights: HashMap::new(),
             layers: Layers::default(),
             surfaces: Surfaces::default(),
             refresh: false,
             problems: Problems::default(),
             pushes: Vec::new(),
             publisher: Publisher::default(),
+            scene: Arc::default(),
+            unshown: false,
+            drivers: Vec::new(),
+            reaches: HashMap::new(),
+            steps: 0,
             walking: HashMap::new(),
             stands: Stands::new(),
             ground: Ground::default(),
@@ -197,6 +258,14 @@ impl Default for Sim {
 }
 
 impl Sim {
+    /// One whose bodies all fall with `gravity`.
+    #[cfg(test)]
+    pub fn with_gravity(gravity: [f32; 3]) -> Self {
+        let mut sim = Self::default();
+        sim.pull(Gravity::level(gravity.map(f64::from).into()));
+        sim
+    }
+
     /// Step as `config` says from the next run on.
     pub fn configure(&mut self, config: SimConfig) {
         self.params.dt = config.step_seconds();
@@ -306,7 +375,7 @@ impl Sim {
     /// detached; their behavior re-attaches or removes them in `settle`.
     pub fn remove_body(&mut self, owner: Entity) {
         if let Some(handle) = self.owner_body.remove(&owner) {
-            self.total_mass.remove(&handle);
+            self.weights.remove(&handle);
             if let Some(body) = self.bodies.get(handle) {
                 self.colliders.touch_body(body);
             }
@@ -332,15 +401,20 @@ impl Sim {
         );
     }
 
-    /// `body` weighs `mass` in all, or what its colliders weigh when 0.
-    pub fn set_total_mass(&mut self, body: RigidBodyHandle, mass: f32) {
-        let mass = if mass.is_finite() { mass.max(0.0) } else { 0.0 };
-        if self.total_mass.insert(body, mass) != Some(mass) {
+    /// `body` weighs what `weight` says.
+    pub fn set_weight(&mut self, body: RigidBodyHandle, weight: Weight) {
+        let amount = |v: f32| if v.is_finite() { v.max(0.0) } else { 0.0 };
+        let weight = Weight {
+            mass: amount(weight.mass),
+            center: weight.center.filter(|c| c.iter().all(|v| v.is_finite())),
+            inertia: weight.inertia.map(amount),
+        };
+        if self.weights.insert(body, weight) != Some(weight) {
             self.colliders.reshape(body);
         }
     }
 
-    /// Give the bodies whose colliders or wanted mass changed their mass, at
+    /// Give the bodies whose colliders or wanted weight changed their mass, at
     /// once: Rapier would do it in the next step, too late for an impulse on
     /// a body that was just made.
     fn settle_masses(&mut self) {
@@ -348,7 +422,13 @@ impl Sim {
             let Some(body) = self.bodies.get_mut(handle).filter(|b| b.is_dynamic()) else {
                 continue;
             };
-            if let Some(&wanted) = self.total_mass.get(&handle) {
+            let wanted = self.weights.get(&handle).copied();
+            self.colliders.lower(body.colliders());
+            if let Some(weight) = wanted.filter(|weight| !weight.is_plain()) {
+                // Rapier only adds to what the colliders weigh.
+                let colliders = self.colliders.lift(body.colliders());
+                body.set_additional_mass_properties(weight.over(colliders), false);
+            } else if let Some(Weight { mass: wanted, .. }) = wanted {
                 // Rapier adds this to what the colliders weigh.
                 let colliders: f32 = body
                     .colliders()
@@ -418,7 +498,7 @@ impl Sim {
     }
 
     /// The colliders of the bodies that are awake move in a step.
-    fn touch_awake(&mut self) {
+    pub fn touch_awake(&mut self) {
         for handle in self.islands.active_bodies() {
             if let Some(body) = self.bodies.get(handle) {
                 self.colliders.touch_body(body);
@@ -463,15 +543,34 @@ impl Sim {
         }
     }
 
+    /// Steps so far.
+    pub fn steps(&self) -> u64 {
+        self.steps
+    }
+
+    /// The colliders as they are now. Drop it before the next call: that one
+    /// brings the same up to date.
+    pub fn scene(&mut self) -> Arc<Snapshot> {
+        profiling::profile_scope!("Physics::Snapshot");
+        let touched = self.colliders.take_touched();
+        if !touched.is_empty() {
+            // Not held here, it is free to be changed unless someone else has it.
+            self.scene = Arc::default();
+            let mut publisher = std::mem::take(&mut self.publisher);
+            if let Some(scene) = publisher.publish(self, &touched) {
+                self.scene = scene;
+            }
+            self.publisher = publisher;
+            self.unshown = true;
+        }
+        Arc::clone(&self.scene)
+    }
+
     /// The colliders for scene queries, when something changed since the last
     /// call.
     pub fn snapshot(&mut self) -> Option<Arc<Snapshot>> {
-        profiling::profile_scope!("Physics::Snapshot");
-        let touched = self.colliders.take_touched();
-        let mut publisher = std::mem::take(&mut self.publisher);
-        let snapshot = publisher.publish(self, &touched);
-        self.publisher = publisher;
-        snapshot
+        let scene = self.scene();
+        std::mem::take(&mut self.unshown).then_some(scene)
     }
 
     /// Drain what the last steps saw start and stop touching.
@@ -572,6 +671,7 @@ impl Sim {
             pushes::apply(self, pushes, longest);
         }
 
+        drivers::gather(self);
         let dt = dt.clamp(0.0, 0.25);
         Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
@@ -613,6 +713,7 @@ impl Sim {
             self.ground = ground;
             let gravity = self.gravitate();
             Floating::step(self, step_seconds);
+            drivers::drive(self, step_seconds);
             self.pipeline.step(
                 gravity,
                 &self.params,
@@ -627,6 +728,7 @@ impl Sim {
                 &Hooks(&self.stands),
                 &self.collector,
             );
+            self.steps += 1;
             self.collect_contacts();
         }
         if steps == self.config.max_substeps {
@@ -705,5 +807,71 @@ mod settings_tests {
         assert_eq!(sim.bodies[before].activation().time_until_sleep, 3.0);
         assert!(sim.bodies[before].activation().normalized_linear_threshold >= 0.0);
         assert!(sim.bodies[never].activation().normalized_linear_threshold < 0.0);
+    }
+
+    /// Whatever its colliders weigh, a body weighs what it is told, and what
+    /// they weigh again once it is told nothing.
+    #[test]
+    fn a_body_is_balanced_as_it_is_told() {
+        let shapes = [
+            ColliderBuilder::cuboid(0.5, 0.25, 1.0),
+            ColliderBuilder::capsule_y(0.5, 0.5),
+            ColliderBuilder::convex_hull(
+                &[[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]].map(vector),
+            )
+            .unwrap(),
+        ];
+        for shape in shapes {
+            let mut sim = Sim::with_gravity([0.0; 3]);
+            let handle = falling_body(&mut sim, true);
+            let shape = shape.density(100.0).translation(vector([0.0, 1.0, 0.0]));
+            let collider = sim
+                .colliders
+                .insert_with_parent(shape, handle, &mut sim.bodies);
+            let weighed = |sim: &mut Sim, weight: Weight| {
+                sim.set_weight(handle, weight);
+                // The step weighs it again too.
+                sim.run(Vec::new(), 1.0 / 60.0);
+                let props = sim.bodies[handle].mass_properties().local_mprops;
+                let inertia = props.reconstruct_inertia_matrix().to_cols_array_2d();
+                (
+                    props.mass(),
+                    props.local_com,
+                    [inertia[0][0], inertia[1][1], inertia[2][2]],
+                )
+            };
+            let near = |a: f32, b: f32| (a - b).abs() <= 2.0e-3 * b.abs().max(1.0);
+            let own = weighed(&mut sim, Weight::default());
+            assert!(own.0 > 10.0 && own.1.y > 0.9, "{own:?}");
+
+            let center = [0.1, 0.4, -0.2];
+            let yaw = own.2[1] * 5.0;
+            let told = Weight {
+                mass: own.0 * 2.0,
+                center: Some(center),
+                inertia: [0.0, yaw, 0.0],
+            };
+            let (mass, com, inertia) = weighed(&mut sim, told);
+            assert!(near(mass, own.0 * 2.0), "{mass}");
+            assert!((com - vector(center)).length() < 1.0e-4, "{com}");
+            assert!(near(inertia[1], yaw), "{inertia:?}");
+            assert!(near(inertia[0], own.2[0] * 2.0), "{inertia:?} {own:?}");
+
+            // A collider of twice the density, under a body told its centre only.
+            let collider = sim.colliders.get_mut(collider).unwrap();
+            assert_eq!(collider.density(), 100.0);
+            collider.set_density(200.0);
+            let centred = Weight {
+                center: Some(center),
+                ..Weight::default()
+            };
+            let (mass, com, _) = weighed(&mut sim, centred);
+            assert!(near(mass, own.0 * 2.0), "{mass}");
+            assert!((com - vector(center)).length() < 1.0e-4, "{com}");
+
+            let (mass, com, _) = weighed(&mut sim, Weight::default());
+            assert!(near(mass, own.0 * 2.0), "{mass}");
+            assert!((com - own.1).length() < 1.0e-4, "{com}");
+        }
     }
 }

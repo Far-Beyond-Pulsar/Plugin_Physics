@@ -33,7 +33,7 @@ use rapier3d::parry::query::{
     DefaultQueryDispatcher, QueryDispatcher, Ray as LocalRay, RayCast, RayIntersection,
 };
 use rapier3d::parry::shape::{
-    Ball, Capsule, CompositeShape, CompositeShapeRef, Cuboid, Shape as RapierShape,
+    Ball, Capsule, CompositeShape, CompositeShapeRef, Cone, Cuboid, Cylinder, Shape as RapierShape,
     TypedCompositeShape,
 };
 use rapier3d::prelude::{Aabb, ColliderHandle, Pose, SharedShape};
@@ -44,6 +44,7 @@ use crate::groups::DEFAULT_LAYER;
 use crate::math::{metres, single, vector, At};
 use crate::sim::Sim;
 use crate::space::{Group, Shown};
+use crate::sweep::Sweeps;
 
 /// How far a collider moves before its place in the tree does, metres.
 const MARGIN: f32 = 0.05;
@@ -360,7 +361,7 @@ impl Snapshot {
                     group: place.group,
                 };
                 let (leaf, hit) = CompositeShapeRef(&view).cast_shape(
-                    &DefaultQueryDispatcher,
+                    &Sweeps,
                     &Pose::from_parts(single(from - place.shift), at.rotation),
                     direction,
                     &*shape,
@@ -459,6 +460,10 @@ fn shape(shape: &Shape) -> Box<dyn RapierShape> {
         Shape::Capsule { radius, height } => {
             Box::new(Capsule::new_y(height.max(0.0) * 0.5, size(radius)))
         }
+        Shape::Cylinder { radius, height } => {
+            Box::new(Cylinder::new(size(height * 0.5), size(radius)))
+        }
+        Shape::Cone { radius, height } => Box::new(Cone::new(size(height * 0.5), size(radius))),
     }
 }
 

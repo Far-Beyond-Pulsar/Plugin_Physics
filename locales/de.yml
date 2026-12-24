@@ -242,6 +242,10 @@ Physics.Surface.Rubber: Gummi
 Physics.Surface.Ice: Eis
 Physics.Surface.Cloth: Stoff
 Physics.Surface.Flesh: Fleisch
+Physics.Surface.Asphalt: Asphalt
+Physics.Surface.Gravel: Schotter
+Physics.Surface.Mud: Schlamm
+Physics.Surface.Snow: Schnee
 Physics.Combine.Average: Mittelwert
 Physics.Combine.Min: Minimum
 Physics.Combine.Multiply: Multiplizieren

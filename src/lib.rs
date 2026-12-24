@@ -28,6 +28,7 @@ mod behavior;
 mod cadence;
 mod colliders;
 mod components;
+mod drivers;
 #[cfg(feature = "editor")]
 mod editors;
 mod examples;
@@ -52,7 +53,10 @@ mod settings;
 mod sim;
 pub mod solids;
 mod space;
+#[cfg(test)]
+mod step_bench;
 mod surfaces;
+mod sweep;
 mod voxels;
 pub use components::*;
 #[cfg(feature = "editor")]

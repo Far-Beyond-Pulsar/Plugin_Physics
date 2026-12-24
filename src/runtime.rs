@@ -55,6 +55,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
+use physics_api::drive::BodyDriver;
 use physics_api::world::PhysicsHere;
 use pulsar_events::contacts::ContactChange;
 use pulsar_events::EventHub;
@@ -117,6 +118,8 @@ struct Inbox {
     config: Option<(SimConfig, String)>,
     /// What is around the bodies, as of the last submission.
     around: Option<Around>,
+    /// Who else pushes bodies, as of the last submission.
+    drivers: Option<Vec<Arc<dyn BodyDriver>>>,
     dt: f32,
     shutdown: bool,
 }
@@ -150,13 +153,20 @@ struct Shared {
 
 impl Shared {
     /// Queue this frame's messages; returns the submission's sequence number.
-    fn submit(&self, parts: Vec<(usize, Part)>, around: Around, dt: f32) -> u64 {
+    fn submit(
+        &self,
+        parts: Vec<(usize, Part)>,
+        around: Around,
+        drivers: Vec<Arc<dyn BodyDriver>>,
+        dt: f32,
+    ) -> u64 {
         let pushes = self.handle.take_pushes(dt);
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.pushes.extend(pushes);
             inbox.around = Some(around);
+            inbox.drivers = Some(drivers);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
         };
@@ -297,7 +307,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, around, changed, dt, handled) = {
+        let (parts, pushes, around, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -319,6 +329,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.pushes),
                 inbox.around.take(),
+                inbox.drivers.take(),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
                 handled,
@@ -350,6 +361,9 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.loose.show(around.loose);
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
+            }
+            if let Some(drivers) = drivers {
+                sim.drivers = drivers;
             }
             (sim.run(parts, dt), sim.snapshot())
         }));
@@ -572,7 +586,8 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(parts, around, delta_seconds);
+    let drivers = physics_api::drive::drivers(world);
+    let seq = shared.submit(parts, around, drivers, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
@@ -1581,7 +1596,7 @@ mod tests {
             name: "physics.test_floor",
             shape: |_, _| None,
             hit: None,
-            triangles: Some(|world, visit| {
+            triangles: Some(|world, _wanted, visit| {
                 for (object, _) in world.query::<&TestFloor>() {
                     let at = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
                     for triangle in [

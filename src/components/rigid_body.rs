@@ -23,7 +23,7 @@ use crate::behavior::{
 use crate::declare_events;
 use crate::ground::Ride;
 use crate::math::{array, euler_degrees_from_quat, near, vector, At};
-use crate::sim::Sim;
+use crate::sim::{Sim, Weight};
 use crate::space::Group;
 
 /// The class name scripts and level files use.
@@ -57,6 +57,19 @@ pub struct RigidBodyComponent {
     /// colliders weigh by their materials' density.
     #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Body")]
     pub mass: f32,
+    /// Balances the body around `center_of_mass` instead of where its
+    /// colliders do.
+    #[property(category = "Body")]
+    pub custom_center_of_mass: bool,
+    /// Where the mass is centred, in metres from the object's origin along the
+    /// object's axes. Used with `custom_center_of_mass`.
+    #[property(step = 0.01, category = "Body")]
+    pub center_of_mass: [f32; 3],
+    /// How hard the body is to turn about each of the object's axes through
+    /// the centre of mass, in kg m². Zero on an axis: as its colliders, at the
+    /// body's mass, make it.
+    #[property(min = 0.0, step = 0.1, category = "Body")]
+    pub inertia: [f32; 3],
     #[property(min = -100.0, max = 100.0, step = 0.1, category = "Body")]
     pub gravity_scale: f32,
     /// Allows the body to rest when it stops moving.
@@ -97,6 +110,9 @@ impl Default for RigidBodyComponent {
             enabled: true,
             body_type: BodyType::Dynamic,
             mass: 0.0,
+            custom_center_of_mass: false,
+            center_of_mass: [0.0; 3],
+            inertia: [0.0; 3],
             gravity_scale: 1.0,
             can_sleep: true,
             continuous_collision: false,
@@ -210,6 +226,14 @@ fn rapier_type(kind: BodyType) -> RigidBodyType {
 }
 
 impl RigidBodyComponent {
+    fn weight(&self) -> Weight {
+        Weight {
+            mass: self.mass,
+            center: self.custom_center_of_mass.then_some(self.center_of_mass),
+            inertia: self.inertia,
+        }
+    }
+
     /// Apply every setting that can change while the body lives.
     fn configure(&self, body: &mut RigidBody) {
         body.set_body_type(rapier_type(self.body_type), true);
@@ -318,7 +342,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     sim.put(handle, &target);
                 }
                 tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
-                sim.set_total_mass(handle, cfg.mass);
+                sim.set_weight(handle, cfg.weight());
                 continue;
             }
             // One body per object: the first component (or a character
@@ -332,7 +356,7 @@ fn apply(sim: &mut Sim, part: Part) {
                 .build();
             cfg.configure(&mut body);
             let body = sim.insert_body(row.owner, &target, body);
-            sim.set_total_mass(body, cfg.mass);
+            sim.set_weight(body, cfg.weight());
             state.bodies.insert(
                 row.instance,
                 Tracked {

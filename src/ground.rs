@@ -157,17 +157,17 @@ fn joined(a: Region, b: Region) -> Region {
 
 /// A body on its way.
 pub(crate) struct Mover {
-    /// In the world.
+    /// In the world, with what its driver asks of the ground.
     pub bounds: Region,
     pub velocity: DVec3,
 }
 
 impl Mover {
-    /// `None` when `handle` collides with nothing.
+    /// `None` when `handle` collides with nothing and nobody drives it.
     pub fn of(sim: &Sim, handle: RigidBodyHandle) -> Option<Self> {
         let body = sim.bodies.get(handle)?;
         let group = Group::of(body.user_data);
-        let bounds = body
+        let touches = body
             .colliders()
             .iter()
             .filter_map(|&collider| sim.colliders.get(collider))
@@ -179,7 +179,15 @@ impl Mover {
                     max: sim.space.world(group, bounds.maxs),
                 }
             })
-            .reduce(joined)?;
+            .reduce(joined);
+        let driven = sim.reaches.get(&handle).map(|&around| {
+            let at = sim.space.world(group, body.translation());
+            Region::around(at, DVec3::splat(f64::from(around)))
+        });
+        let bounds = match (touches, driven) {
+            (Some(touches), Some(driven)) => joined(touches, driven),
+            (touches, driven) => touches.or(driven)?,
+        };
         // Gravity's share of the fall is inside the margins its callers add.
         let velocity = sim.walking.get(&handle).copied().unwrap_or(body.linvel());
         Some(Self {
@@ -1291,5 +1299,46 @@ mod tests {
             (speed.x - 4.0).abs() < 0.05 && speed.y.abs() < 0.05,
             "{speed}"
         );
+    }
+
+    /// Ground is made as far around a body as its driver looks for it.
+    #[test]
+    fn a_driven_body_has_ground_within_its_drivers_reach() {
+        use physics_api::drive::{BodyDriver, Member, Step, StepPush, StepScene};
+        use physics_api::world::{Filter, Ray};
+
+        struct Looks(Entity, Mutex<Vec<bool>>);
+        impl BodyDriver for Looks {
+            fn name(&self) -> &'static str {
+                "looks"
+            }
+            fn members(&self, out: &mut Vec<Member>) {
+                let (object, reach) = (self.0, 6.0);
+                out.push(Member { object, reach });
+            }
+            fn step(&self, _: &Step, scene: &dyn StepScene, _: &mut Vec<StepPush>) {
+                let ray = Ray::new(DVec3::new(1.0, 5.0, 1.0), Vec3::NEG_Y, 6.0);
+                let filter = Filter {
+                    ignore: &[self.0],
+                    ..Filter::default()
+                };
+                let found = scene.raycast(&ray, &filter).is_some();
+                self.1.lock().unwrap().push(found);
+            }
+        }
+
+        let (_floor, mut sim) = scene();
+        sim.pull(pulsar_gravity::Gravity::level(DVec3::ZERO));
+        let ball = ColliderBuilder::ball(0.25);
+        body(&mut sim, [1.0, 5.0, 1.0], [0.0; 3], ball);
+        run(&mut sim, 0.1);
+        assert_eq!(sim.ground.colliders(), 0, "nobody looks that far");
+
+        let looks = Arc::new(Looks(Entity::DANGLING, Mutex::default()));
+        sim.drivers = vec![looks.clone()];
+        run(&mut sim, 0.1);
+        assert!(sim.ground.colliders() > 0);
+        let found = looks.1.lock().unwrap();
+        assert!(!found.is_empty() && found.iter().all(|&found| found));
     }
 }

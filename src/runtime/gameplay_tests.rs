@@ -845,3 +845,191 @@ fn scripts_ask_and_push() {
         level.velocity(body)
     );
 }
+
+// ── Drivers ─────────────────────────────────────────────────────────────────
+
+/// A driver placed in the scene drives while it is there. One that panics
+/// takes the simulation down as anything in a step does: it starts again.
+#[test]
+fn a_driver_in_the_scene_drives_until_it_is_taken_away() {
+    use physics_api::drive::{BodyDriver, BodyDriverHere, Member, Step, StepPush, StepScene};
+
+    struct Lifts {
+        object: Entity,
+        panics: std::sync::atomic::AtomicBool,
+        steps: Mutex<Vec<u64>>,
+        speeds: Mutex<Vec<f32>>,
+    }
+    impl BodyDriver for Lifts {
+        fn name(&self) -> &'static str {
+            "test.lifts"
+        }
+        fn members(&self, out: &mut Vec<Member>) {
+            let object = self.object;
+            out.push(Member { object, reach: 1.0 });
+        }
+        fn step(&self, step: &Step, scene: &dyn StepScene, out: &mut Vec<StepPush>) {
+            lock(&self.steps).push(step.index);
+            if self.panics.swap(false, Ordering::Relaxed) {
+                panic!("a driver's bug");
+            }
+            if let Some(body) = scene.body(self.object) {
+                lock(&self.speeds).push(body.linear.y);
+                let lift = Vec3::Y * 6.0 * body.mass * step.seconds;
+                out.push(StepPush::on(self.object, lift));
+            }
+        }
+    }
+
+    let mut level = Level::new();
+    let (object, body) = level.floating([0.0; 3], 3.0);
+    let lifts = Arc::new(Lifts {
+        object,
+        panics: false.into(),
+        steps: Mutex::default(),
+        speeds: Mutex::default(),
+    });
+    let mine = level.world.spawn();
+    level.world.insert(mine, BodyDriverHere(lifts.clone()));
+    level.run(0.5);
+    let steps = std::mem::take(&mut *lock(&lifts.steps));
+    assert!(steps.iter().copied().eq(0..steps.len() as u64), "{steps:?}");
+    // Each step finds what every push before it did, the first one's too.
+    let speeds = std::mem::take(&mut *lock(&lifts.speeds));
+    assert_eq!(speeds.len(), steps.len());
+    for (step, &speed) in speeds.iter().enumerate() {
+        let expected = 6.0 * step as f32 * FRAME;
+        assert!(close(speed, expected, 0.02), "{step}: {speed} {expected}");
+    }
+    // The world has the last run's result a frame later.
+    let shown = level.velocity(body).y;
+    let last = *speeds.last().unwrap();
+    assert!(
+        (last - 0.02..last + 0.12).contains(&shown),
+        "{shown} {last}"
+    );
+
+    lifts.panics.store(true, Ordering::Relaxed);
+    level.run(0.1);
+    let steps = std::mem::take(&mut *lock(&lifts.steps));
+    assert!(steps[0] > 0 && steps[1] == 0, "{steps:?}");
+
+    drop(level.world.remove::<BodyDriverHere>(mine));
+    level.run(0.1);
+    assert_eq!(*lock(&lifts.steps), [0; 0]);
+    assert_eq!(Arc::strong_count(&lifts), 1, "nobody holds it");
+}
+
+/// A level saved before a body could be given a centre of mass and inertia,
+/// and a collider a rotation.
+#[test]
+fn a_level_without_a_balance_has_its_bodies_balanced_by_their_shape() {
+    use engine_backend::scene::{RuntimeLevel, SceneWorldExt};
+    use physics_api::drive::{
+        BodyDriver, BodyDriverHere, BodyState, Member, Step, StepPush, StepScene,
+    };
+
+    const SAVED: &str = r#"{
+        "version": "2.1",
+        "objects": [{
+            "id": "plank", "name": "Plank", "object_type": "Empty",
+            "transform": {"position": [3.0, 1.0, -2.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]},
+            "parent": null, "visible": true, "locked": false, "props": {},
+            "component_instances": [
+                {"index": 0, "class_name": "ColliderComponent", "data": {
+                    "shape": "Box", "half_extents": [1.0, 0.5, 0.25], "center": [0.5, 0.0, 0.0]
+                }},
+                {"index": 1, "class_name": "RigidBodyComponent", "data": {
+                    "enabled": true, "body_type": "Dynamic", "mass": 6.0, "gravity_scale": 0.0,
+                    "can_sleep": true, "continuous_collision": false,
+                    "linear_damping": 0.0, "angular_damping": 0.0,
+                    "lock_position_x": false, "lock_position_y": false, "lock_position_z": false,
+                    "lock_rotation_x": false, "lock_rotation_y": false, "lock_rotation_z": false,
+                    "linear_velocity": [0.0, 0.0, 0.0], "angular_velocity": [0.0, 0.0, 0.0]
+                }}
+            ]
+        }],
+        "components": {},
+        "metadata": {}
+    }"#;
+
+    struct Looks(Entity, Mutex<Option<BodyState>>);
+    impl BodyDriver for Looks {
+        fn name(&self) -> &'static str {
+            "test.looks"
+        }
+        fn members(&self, _: &mut Vec<Member>) {}
+        fn step(&self, _: &Step, scene: &dyn StepScene, _: &mut Vec<StepPush>) {
+            *lock(&self.1) = scene.body(self.0);
+        }
+    }
+
+    let path = files().join("before_balance.level");
+    std::fs::write(&path, SAVED).unwrap();
+    let mut level = Level::new();
+    RuntimeLevel::load_into(&path, &mut level.world).unwrap();
+    let plank = level.world.entity_for("plank").unwrap();
+    let bodies = attachments::enabled_components_of::<RigidBodyComponent>(&level.world, plank);
+    let (_, body) = bodies[0];
+    let colliders = attachments::enabled_components_of::<ColliderComponent>(&level.world, plank);
+    assert_eq!(colliders[0].1.rotation, [0.0; 3]);
+    assert!(!body.custom_center_of_mass);
+    assert_eq!((body.center_of_mass, body.inertia), ([0.0; 3], [0.0; 3]));
+
+    let looks = Arc::new(Looks(plank, Mutex::default()));
+    let mine = level.world.spawn();
+    level.world.insert(mine, BodyDriverHere(looks.clone()));
+    level.run(0.1);
+    let state = lock(&looks.1).expect("the plank is simulated");
+    assert!(close(state.mass, 6.0, 1.0e-3), "{}", state.mass);
+    // Where the collider is, not the object.
+    let center = (state.center_of_mass - DVec3::new(3.5, 1.0, -2.0)).length();
+    assert!(center < 1.0e-3, "{}", state.center_of_mass);
+    // m/3 (b² + c²) of the half extents.
+    let inertia = Vec3::new(0.625, 2.125, 2.5);
+    let turns = state.inverse_inertia * inertia;
+    assert!((turns - Vec3::ONE).length() < 1.0e-2, "{turns}");
+}
+
+// ── Shapes ──────────────────────────────────────────────────────────────────
+
+/// A collider's rotation turns its shape about the shape's centre, in the
+/// object's space, on top of the axis it runs along; a change is followed.
+#[test]
+fn a_turned_collider_is_where_it_is_turned_to() {
+    let mut level = Level::new();
+    let object = level.object([0.0; 3]);
+    let mut capsule = ColliderComponent::default();
+    capsule.shape = ColliderShape::Capsule;
+    capsule.axis = crate::components::ColliderAxis::X;
+    (capsule.radius, capsule.height) = (0.25, 4.0);
+    capsule.center = [10.0, 0.0, 0.0];
+    capsule.rotation = [0.0, 90.0, 0.0];
+    let instance = level.attach(object, capsule);
+    level.run(0.1);
+    // How far down a ray falls 1.5 m along X and along Z from its centre.
+    let under = |level: &Level| {
+        [[11.5, 0.0], [10.0, 1.5]].map(|[x, z]| {
+            level
+                .ray([x, 5.0, z], [x, -5.0, z], &Filter::default())
+                .map(|hit| hit.distance)
+        })
+    };
+    let [x, z] = under(&level);
+    assert!(
+        x.is_none() && close(z.unwrap(), 4.75, 1.0e-3),
+        "{x:?} {z:?}"
+    );
+
+    level
+        .world
+        .get_mut::<ColliderComponent>(instance)
+        .unwrap()
+        .rotation = [0.0; 3];
+    level.run(0.1);
+    let [x, z] = under(&level);
+    assert!(
+        z.is_none() && close(x.unwrap(), 4.75, 1.0e-3),
+        "{x:?} {z:?}"
+    );
+}
