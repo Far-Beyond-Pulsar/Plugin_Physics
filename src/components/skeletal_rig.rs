@@ -415,7 +415,7 @@ fn create_rig(
         let axis = vector(cfg.axis);
         let a1 = vector(scale_vector(cfg.anchor, root_scale));
         let a2 = vector(scale_vector(cfg.connected_anchor, root_scale));
-        let joint: GenericJoint = match cfg.kind {
+        let mut joint: GenericJoint = match cfg.kind {
             SkeletalJointKind::Fixed => FixedJointBuilder::new()
                 .local_anchor1(a1)
                 .local_anchor2(a2)
@@ -458,6 +458,9 @@ fn create_rig(
                 builder.build().into()
             }
         };
+        // Two bones meet inside each other's shapes at their joint: colliding,
+        // they push each other away from it.
+        joint.set_contacts_enabled(false);
         rig.joints
             .push(sim.impulse_joints.insert(a, b, joint, true));
     }

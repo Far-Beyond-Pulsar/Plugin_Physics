@@ -1,16 +1,22 @@
-//! What blocks movement and stays where it is, for plugins that simulate on
-//! solid ground ([`pulsar_solids`]): the fixed colliders, triggers left out.
+//! What blocks movement, for plugins that simulate on solid ground or need to
+//! know what is in between ([`pulsar_solids`]): the fixed colliders, and apart
+//! from them the ones that move. Triggers are left out.
 //!
 //! The simulation's thread notes what changed after a run that was told of a
 //! change ([`ColliderSolids::note`]), and any thread reads it. Shapes are
-//! shared with the simulation, not copied.
+//! shared with the simulation, not copied. What moves it notes after a run
+//! that somebody asked for it before ([`ColliderSolids::note_movers`]), so
+//! nobody pays for it otherwise.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use glam::DVec3;
+use glam::{DVec3, Vec3};
 use pulsar_scenedb::World;
-use pulsar_solids::{ChangeLog, ColumnArea, PlacedSource, Region, SolidColumns, SolidSource};
+use pulsar_solids::{
+    ChangeLog, ColumnArea, Mover, PlacedSource, Region, SolidColumns, SolidSource,
+};
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::Ray;
 use rapier3d::parry::shape::TriMesh;
@@ -51,28 +57,64 @@ struct State {
     changes: ChangeLog,
 }
 
-/// A session's fixed colliders.
+/// A session's solid colliders.
 #[derive(Default)]
-pub struct ColliderSolids(Mutex<State>);
+pub struct ColliderSolids {
+    fixed: Mutex<State>,
+    /// What moves, as of the last run after someone asked.
+    movers: Mutex<Vec<Mover>>,
+    asked: AtomicBool,
+}
 
 impl ColliderSolids {
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0
+        self.fixed
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn movers(&self) -> MutexGuard<'_, Vec<Mover>> {
+        self.movers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Takes over what moves in `sim`, or has a body that may, if anybody
+    /// asked for it since the last time.
+    pub fn note_movers(&self, sim: &Sim) {
+        if !self.asked.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        profiling::profile_scope!("Physics::Movers");
+        let mut movers = self.movers();
+        movers.clear();
+        let moving = |(_, collider): &(ColliderHandle, &Collider)| {
+            is_solid(collider) && body_of(sim, collider).is_some_and(|body| !body.is_fixed())
+        };
+        movers.extend(sim.colliders.iter().filter(moving).map(|(_, collider)| {
+            let bounds = collider.shape().compute_local_aabb();
+            let (half, pose) = (bounds.half_extents(), collider.position());
+            let centre = pose * bounds.center();
+            let axis = |v: Vector| {
+                let v = pose.rotation * v;
+                Vec3::new(v.x, v.y, v.z)
+            };
+            Mover {
+                centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into())
+                    + sim.space.shift(Group::of(collider.user_data)),
+                half: [
+                    axis(Vector::new(half.x, 0.0, 0.0)),
+                    axis(Vector::new(0.0, half.y, 0.0)),
+                    axis(Vector::new(0.0, 0.0, half.z)),
+                ],
+            }
+        }));
+    }
+
     /// Takes over what is fixed in `sim` now.
     pub fn note(&self, sim: &Sim) {
-        // The ground of other plugins (`crate::ground`) is theirs to tell.
         let fixed = |collider: &Collider| {
-            !crate::ground::is_ground(collider.user_data)
-                && collider.is_enabled()
-                && !collider.is_sensor()
-                && collider
-                    .parent()
-                    .and_then(|body| sim.bodies.get(body))
-                    .is_none_or(|body| body.is_fixed())
+            is_solid(collider) && body_of(sim, collider).is_none_or(RigidBody::is_fixed)
         };
         let state = &mut *self.state();
         let State {
@@ -116,6 +158,16 @@ impl ColliderSolids {
     }
 }
 
+/// Whether it is in anything's way, and this plugin's to tell of: the ground
+/// of others (`crate::ground`) is theirs.
+fn is_solid(collider: &Collider) -> bool {
+    !crate::ground::is_ground(collider.user_data) && collider.is_enabled() && !collider.is_sensor()
+}
+
+fn body_of<'a>(sim: &'a Sim, collider: &Collider) -> Option<&'a RigidBody> {
+    collider.parent().and_then(|body| sim.bodies.get(body))
+}
+
 impl SolidSource for ColliderSolids {
     fn columns(&self, area: &ColumnArea, out: &mut SolidColumns) -> bool {
         let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
@@ -150,6 +202,12 @@ impl SolidSource for ColliderSolids {
 
     fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
         self.state().changes.since(cursor, out)
+    }
+
+    fn movers(&self, region: &Region, out: &mut Vec<Mover>) {
+        self.asked.store(true, Ordering::Relaxed);
+        let movers = self.movers();
+        out.extend(movers.iter().filter(|m| m.bounds().meets(region)));
     }
 }
 
@@ -321,6 +379,44 @@ mod tests {
                     .all(|(a, b)| near(a[0], b[0]) && near(a[1], b[1])),
             "{spans:?}, expected {expected:?}"
         );
+    }
+
+    /// A door hangs on a body that moves. It is no ground, and is told of
+    /// where it is once someone asked.
+    #[test]
+    fn what_moves_is_told_of_apart_from_what_is_fixed() {
+        let mut sim = Sim::default();
+        let turn = Vector::new(0.0, std::f32::consts::FRAC_PI_2, 0.0);
+        let hinge = RigidBodyBuilder::kinematic_position_based()
+            .translation(Vector::new(10.0, 1.0, 0.0))
+            .rotation(turn);
+        let body = sim.bodies.insert(hinge);
+        let leaf = ColliderBuilder::cuboid(0.5, 1.0, 0.02).translation(Vector::new(0.5, 0.0, 0.0));
+        sim.colliders
+            .insert_with_parent(leaf, body, &mut sim.bodies);
+        let floor = ColliderBuilder::cuboid(9.0, 0.5, 9.0);
+        sim.colliders.insert(floor, Group::HOME);
+        let solids = ColliderSolids::default();
+        solids.note(&sim);
+        assert_eq!(solids.state().solids.len(), 1);
+
+        let ask = |x: f64| {
+            let region = Region::around(DVec3::new(x, 0.0, 0.0), DVec3::ONE);
+            let mut out = Vec::new();
+            SolidSource::movers(&solids, &region, &mut out);
+            out
+        };
+        solids.note_movers(&sim);
+        assert!(ask(10.0).is_empty(), "nobody asked before that run");
+        solids.note_movers(&sim);
+        let [door] = ask(10.0)[..] else {
+            panic!("the door alone")
+        };
+        let bounds = door.bounds();
+        let near = |a: DVec3, b: [f64; 3]| assert!((a - DVec3::from(b)).length() < 1e-4, "{a}");
+        near(bounds.min, [9.98, 0.0, -1.0]);
+        near(bounds.max, [10.02, 2.0, 0.0]);
+        assert!(ask(20.0).is_empty(), "it is somewhere else");
     }
 
     /// Ground that another plugin tells of is not told of twice.

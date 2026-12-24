@@ -44,10 +44,14 @@ in the 32-bit collision group masks, so there are at most 32.
 
 The rigid bodies and joints of one skeletal mesh (a ragdoll, a hinged door).
 `skeletal_mesh` is the id of the mesh the asset is for and each `bone_id` names
-a bone of that mesh's skeleton. The ids here belong to no mesh, so these are
-shapes to learn from: to use one, set `skeletal_mesh` to your mesh's id and
-rename the bones, or let the editor build a fresh first pass from your
-skeleton. Shapes are `box` (half-extents), `sphere` (radius in x), `capsule`
+a bone of that mesh's skeleton. A mesh that a `.physasset` in the project
+names is simulated whenever the level has physics, so the ids here belong to no
+mesh: to use one, copy it, set `skeletal_mesh` to your mesh's id and rename the
+bones, or let the editor build a fresh first pass from your skeleton.
+`humanoid_ragdoll` fits the Animation plugin's example person as it is. A
+joint holds `bone_id` at `anchor` and `connected_bone_id` at
+`connected_anchor`, each measured from its bone; two bones it joins do not
+collide with each other. Shapes are `box` (half-extents), `sphere` (radius in x), `capsule`
 and `cylinder` (radius, half-height); motion is `dynamic`, `kinematic` or
 `fixed`; joint limits are in degrees.
 
