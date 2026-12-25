@@ -192,6 +192,8 @@ mod editor {
     use ui_level_editor::extend::{WorldSettingField, WorldSettingKind};
 
     pub(super) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+        // The property categories, translated where shown (`locales/`).
+        pulsar_plugins::translations!(p);
         p.add(plugin_manager::PluginEditorProvider {
             origin: p.origin(),
             id: PhysicsBuiltinProvider::ID,
