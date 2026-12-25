@@ -1304,6 +1304,7 @@ inventory::submit! {
         settle: Some(settle),
         before_step: Some(before_step),
         after_steps: Some(after_steps),
+        every_run: None,
         write_back: Some(write_back),
     }
 }

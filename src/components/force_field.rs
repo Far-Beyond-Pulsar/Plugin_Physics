@@ -271,6 +271,7 @@ inventory::submit! {
         settle: None,
         before_step: Some(before_step),
         after_steps: None,
+        every_run: None,
         write_back: None,
     }
 }

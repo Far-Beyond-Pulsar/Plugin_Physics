@@ -84,6 +84,7 @@ Makes an object move under the simulation.
 | `inertia` | How hard it is to turn about each of the object's axes, in kg m²; `0` on an axis takes the colliders', scaled to `mass` |
 | `gravity_scale`, `linear_damping`, `angular_damping` | Per-body tuning |
 | `can_sleep`, `continuous_collision` | Resting and anti-tunnelling |
+| `smooth_motion` | Shows a dynamic body between its steps, so it moves evenly at any frame rate. Its `Transform` is then up to one step behind the body. Off by default |
 | `lock_position_*`, `lock_rotation_*` | Per-axis constraints |
 | `linear_velocity`, `angular_velocity` | The starting velocity; the simulation keeps them current while the body moves, and writing them changes the body |
 

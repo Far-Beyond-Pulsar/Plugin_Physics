@@ -2058,6 +2058,12 @@
           "display_name": "Mass",
           "category": "Body",
           "type": "f32"
+        },
+        {
+          "name": "smooth_motion",
+          "display_name": "Smooth Motion",
+          "category": "Motion",
+          "type": "bool"
         }
       ],
       "methods": [
@@ -2265,6 +2271,17 @@
           "category": "Body",
           "params": [],
           "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_smooth_motion",
+          "display_name": "Get Smooth_motion",
+          "category": "Motion",
+          "params": [],
+          "return_type": "bool",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -2566,6 +2583,22 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_smooth_motion",
+          "display_name": "Set Smooth_motion",
+          "category": "Motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
             }
           ],
           "return_type": null,

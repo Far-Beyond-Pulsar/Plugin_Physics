@@ -62,6 +62,11 @@ pub struct RigidBodyComponent {
     /// Allows the body to rest when it stops moving.
     #[property(category = "Body")]
     pub can_sleep: bool,
+    /// Shows a dynamic body between its physics steps, by how far the frame
+    /// is into the next one, so it moves evenly at any frame rate. The
+    /// object's `Transform` is then up to one step behind the body.
+    #[property(category = "Motion")]
+    pub smooth_motion: bool,
     /// Sweeps fast movement so the body cannot tunnel through thin colliders.
     #[property(category = "Body")]
     pub continuous_collision: bool,
@@ -103,6 +108,7 @@ impl Default for RigidBodyComponent {
             gravity_scale: 1.0,
             can_sleep: true,
             continuous_collision: false,
+            smooth_motion: false,
             linear_damping: 0.0,
             angular_damping: 0.05,
             lock_position_x: false,
@@ -254,6 +260,13 @@ struct Tracked {
     /// ones was written by someone else.
     velocity_token: ([f32; 3], [f32; 3]),
     asleep: bool,
+    /// [`RigidBodyComponent::smooth_motion`].
+    smooth: bool,
+    /// Where a smoothed body was before the last step; `None` when it was
+    /// put somewhere since, or is not smoothed.
+    from: Option<At>,
+    /// The object was last shown short of where its body is.
+    behind: bool,
 }
 
 /// Simulation-side state of this behavior, by component instance.
@@ -329,6 +342,11 @@ fn apply(sim: &mut Sim, part: Part) {
                     sim.put(handle, &target);
                 }
                 tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
+                tracked.smooth = cfg.smooth_motion;
+                // Put somewhere else: not shown on the way there.
+                if row.moved || !cfg.smooth_motion {
+                    tracked.from = None;
+                }
                 sim.set_weight(handle, cfg.weight());
                 continue;
             }
@@ -350,6 +368,9 @@ fn apply(sim: &mut Sim, part: Part) {
                     owner: row.owner,
                     velocity_token: (cfg.linear_velocity, cfg.angular_velocity),
                     asleep: false,
+                    smooth: cfg.smooth_motion,
+                    from: None,
+                    behind: false,
                 },
             );
         }
@@ -416,10 +437,83 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
     }
 }
 
+/// A smoothed body's pose between two steps.
+struct Between {
+    owner: Entity,
+    position: [f64; 3],
+    rotation: [f32; 3],
+}
+
+/// Keep where each smoothed body is before a step.
+fn before_step(sim: &mut Sim, _out: &mut Output) {
+    sim.with_state::<State, _>(|state, sim| {
+        for tracked in state.bodies.values_mut().filter(|t| t.smooth) {
+            let handle = sim.owner_body.get(&tracked.owner);
+            let body = handle.and_then(|&h| sim.bodies.get(h));
+            tracked.from = body.filter(|body| body.is_dynamic()).map(|b| sim.at(b));
+        }
+    });
+}
+
+/// Show each smoothed body `part` of the way from where it was before the
+/// last step to where it is.
+fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
+    let mut shown = Vec::new();
+    sim.with_state::<State, _>(|state, sim| {
+        for tracked in state.bodies.values_mut().filter(|t| t.smooth) {
+            let Some(from) = tracked.from else { continue };
+            let handle = sim.owner_body.get(&tracked.owner).copied();
+            let Some((handle, body)) = handle.and_then(|h| Some((h, sim.bodies.get(h)?))) else {
+                continue;
+            };
+            let now = sim.at(body);
+            // What rides moving ground is placed with the ground.
+            if !body.is_dynamic() || sim.ground.ride(sim, handle, now).is_some() {
+                continue;
+            }
+            let moved = from.position != now.position || from.rotation != now.rotation;
+            if !moved && !tracked.behind {
+                continue;
+            }
+            tracked.behind = moved;
+            let at = between(&from, &now, part);
+            let r = at.rotation;
+            shown.push(Between {
+                owner: tracked.owner,
+                position: at.position.to_array(),
+                rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
+            });
+        }
+    });
+    if !shown.is_empty() {
+        out.batches.push((NAME, Box::new(shown)));
+    }
+}
+
+/// `part` of the way (0 to 1) from `from` to `to`.
+fn between(from: &At, to: &At, part: f32) -> At {
+    At {
+        position: from.position.lerp(to.position, f64::from(part)),
+        rotation: from.rotation.slerp(to.rotation, part),
+    }
+}
+
 /// Game thread: write the bodies' new poses and velocities into SceneDB.
 fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
-    let Ok(results) = batch.downcast::<Vec<BodyOut>>() else {
-        return;
+    let results = match batch.downcast::<Vec<BodyOut>>() {
+        Ok(results) => results,
+        Err(batch) => {
+            let Ok(shown) = batch.downcast::<Vec<Between>>() else {
+                return;
+            };
+            for body in *shown {
+                ctx.write_transform(world, body.owner, |t| {
+                    t.position = body.position;
+                    t.rotation = body.rotation;
+                });
+            }
+            return;
+        }
     };
     for body in *results {
         let written = ctx.write_transform(world, body.owner, |t| {
@@ -459,8 +553,9 @@ inventory::submit! {
         read,
         apply,
         settle: None,
-        before_step: None,
+        before_step: Some(before_step),
         after_steps: Some(after_steps),
+        every_run: Some(between_steps),
         write_back: Some(write_back),
     }
 }
@@ -486,3 +581,57 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
 
 #[cfg(test)]
 pub(crate) const BENCH_NAME: &str = NAME;
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::*;
+
+    fn run(smooth: bool) -> Vec<Vec<f64>> {
+        let mut sim = Sim::default();
+        let mut state = State::default();
+        let mut world = World::new();
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let body = RigidBodyBuilder::dynamic()
+            .linvel(vector([6.0, 0.0, 0.0]))
+            .can_sleep(false)
+            .build();
+        let handle = sim.insert_body(owner, &At::upright([0.0; 3]), body);
+        sim.bodies[handle].set_additional_mass(1.0, true);
+        state.bodies.insert(
+            instance,
+            Tracked {
+                owner,
+                velocity_token: ([0.0; 3], [0.0; 3]),
+                asleep: false,
+                smooth,
+                from: None,
+                behind: false,
+            },
+        );
+        sim.with_state::<State, _>(|kept, _| *kept = state);
+        // Frames at two and a half times the 60 Hz steps.
+        (0..12)
+            .map(|_| {
+                let out = sim.run(Vec::new(), 1.0 / 150.0);
+                let mut shown = Vec::new();
+                for (_, batch) in out.batches {
+                    if let Ok(batch) = batch.downcast::<Vec<Between>>() {
+                        shown.extend(batch.iter().map(|body| body.position[0]));
+                    }
+                }
+                shown
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_smoothed_body_moves_evenly_between_steps() {
+        let shown: Vec<f64> = run(true).into_iter().flatten().collect();
+        assert!(shown.len() >= 8, "{shown:?}");
+        // 6 m/s at 150 frames a second is 4 cm a frame.
+        for pair in shown.windows(2) {
+            assert!((pair[1] - pair[0] - 0.04).abs() < 0.002, "{shown:?}");
+        }
+        assert!(run(false).iter().all(Vec::is_empty));
+    }
+}
