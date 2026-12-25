@@ -1,5 +1,5 @@
-//! The solid things of other plugins (a voxel terrain) as fixed colliders,
-//! where bodies are.
+//! The solid things of other plugins (a voxel terrain) as colliders, where
+//! bodies are.
 //!
 //! What is solid comes from the engine's contract ([`pulsar_solids`]): a
 //! source cuts its surface into blocks and answers each as triangles, so
@@ -10,18 +10,35 @@
 //! end of them; a sleeping body keeps its own. A block that changes keeps its
 //! collider until the new surface is known, then the bodies near it wake. A
 //! body never falls through ground that is still loading: the run waits
-//! ([`Ground::ready`]).
+//! ([`Ground::ready`]), as it does where a source is still being made.
+//!
+//! # Ground that moves
+//!
+//! Blocks are in their source's own frame. Their colliders hang on
+//! [`Anchor`]s, bodies that are where a part of the source is, so a planet
+//! that turns or travels moves a few bodies and no block. An anchor of ground
+//! that moves pushes and rubs as any moving body does, which takes along what
+//! lies on it. What is close to such ground, or in the air of what pulls it
+//! ([`Ground::carrier`]), is shown where it is on it ([`Ride`]).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use glam::DVec3;
-use pulsar_solids::{Block, BlockId, Owner, PlacedSource, Region, SolidSource, Surface};
+use glam::{DVec3, IVec3, Vec3};
+use pulsar_gravity::Well;
+use pulsar_scenedb::Entity;
+use pulsar_solids::{
+    Block, BlockId, Owner, PlacedSource, Placement, Region, SolidSource, Surface, UNNAMED,
+};
 use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::groups::DEFAULT_LAYER;
+use crate::math::{metres, single, At};
+use crate::motion::{Aim, Motion};
 use crate::sim::{ColliderInfo, Sim};
+use crate::space::{Group, Space, NEAR};
 
 /// The seconds of its motion for which a body's blocks are asked in advance,
 /// and the metres around it beyond that.
@@ -34,12 +51,20 @@ const TOUCH: f64 = 0.1;
 /// How long the simulation waits, at most, for ground a body needs.
 const MAX_WAIT_SECONDS: f32 = 30.0;
 
+/// The share of what an anchor is off, by rounding, that a step corrects: all
+/// of it at once would shake what lies on it.
+const CORRECTED: f64 = 0.1;
+
 /// The sources of a scene, by registration name and their own id.
 pub type Sources = Vec<(&'static str, PlacedSource)>;
 
 /// A block, as this module names it: its source's place in
-/// [`Ground::sources`] and its own id.
-type Key = (u32, BlockId);
+/// [`Ground::sources`], its own id and the group whose bodies it is there
+/// for.
+type Key = (u32, BlockId, Group);
+
+/// A part of a source, [`NEAR`] long, for the bodies of a group.
+type Part = (u32, IVec3, Group);
 
 struct Source {
     name: &'static str,
@@ -48,21 +73,42 @@ struct Source {
     source: Arc<dyn SolidSource>,
     /// Which changes were heard.
     cursor: u64,
+    motion: Motion,
+    /// It said where it is; before that it has no blocks.
+    there: bool,
+}
+
+impl Source {
+    fn object(&self) -> Option<Entity> {
+        self.of.map(|of| of.object)
+    }
 }
 
 struct Held {
+    /// In its source's frame.
     bounds: Region,
+    /// The part of its source it hangs on.
+    cell: IVec3,
     collider: Option<ColliderHandle>,
     /// The bodies near it.
     bodies: HashSet<RigidBodyHandle>,
-    /// Its surface has been answered once.
+    /// Its surface has been answered once since the last of them came.
     known: bool,
 }
 
-/// The blocks around a body.
+/// The body a part of a source hangs on, in the middle of that part: its
+/// colliders are close to it, so f32 holds them.
+struct Anchor {
+    body: RigidBodyHandle,
+    /// Colliders on it.
+    blocks: usize,
+}
+
+/// The blocks of one source around a body.
 struct Near {
+    /// Where they were asked for, in the source's frame.
     region: Region,
-    blocks: Vec<Key>,
+    blocks: Vec<BlockId>,
 }
 
 /// The ground around a session's bodies.
@@ -71,7 +117,8 @@ pub struct Ground {
     sources: HashMap<u32, Source>,
     next_source: u32,
     blocks: HashMap<Key, Held>,
-    bodies: HashMap<RigidBodyHandle, Near>,
+    anchors: HashMap<Part, Anchor>,
+    near: HashMap<(RigidBodyHandle, u32), Near>,
     /// Blocks to ask for: new ones and changed ones.
     asked: HashSet<Key>,
     /// What it collides with: ground is on the default layer.
@@ -79,86 +126,187 @@ pub struct Ground {
     waited: f32,
 }
 
-fn world(v: Vector) -> DVec3 {
-    DVec3::new(f64::from(v.x), f64::from(v.y), f64::from(v.z))
+/// A source of ground where a run left it, as scene queries see it.
+#[derive(Clone)]
+pub struct Shown {
+    /// Its key in [`Ground::sources`].
+    pub key: u32,
+    pub source: Arc<dyn SolidSource>,
+    pub of: Option<Owner>,
+    pub at: Placement,
 }
 
-fn grown(region: Region, by: f64) -> Region {
+impl Shown {
+    /// The surface type at `point` of the world, where `out` faces out of it.
+    pub fn surface(&self, point: DVec3, out: Vec3) -> &'static str {
+        made_of(&*self.source, &self.at, point, out)
+    }
+}
+
+/// What `source`, which is `at`, is made of at `point` of the world: the
+/// default surface type where it does not say.
+fn made_of(source: &dyn SolidSource, at: &Placement, point: DVec3, out: Vec3) -> &'static str {
+    let out = (at.rotation.inverse() * out.as_dvec3()).as_vec3();
+    match source.surface_at(at.to_local(point), out) {
+        UNNAMED => SurfaceType::Default.id(),
+        surface => surface,
+    }
+}
+
+impl PartialEq for Shown {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.source, &other.source)
+            && (self.key, self.of, self.at) == (other.key, other.of, other.at)
+    }
+}
+
+/// Where something is on ground that moves, for whoever shows both: the
+/// simulation is a little behind the scene, and they must not part.
+#[derive(Clone, Copy, Debug)]
+pub struct Ride {
+    /// The object the ground moves with.
+    pub ground: Entity,
+    /// In the ground's frame.
+    pub at: Placement,
+}
+
+pub(crate) fn grown(region: Region, by: f64) -> Region {
     Region {
         min: region.min - by,
         max: region.max + by,
     }
 }
 
-/// Where `handle`, or what its driver asks of the ground, may be within
-/// `seconds`; `None` when it collides with nothing and nobody drives it.
-fn reach(sim: &Sim, handle: RigidBodyHandle, seconds: f32) -> Option<Region> {
-    let body = sim.bodies.get(handle)?;
-    let mut reach: Option<Region> = None;
-    for collider in body
-        .colliders()
-        .iter()
-        .filter_map(|&c| sim.colliders.get(c))
-    {
-        if collider.is_sensor() || !collider.is_enabled() {
-            continue;
-        }
-        let bounds = collider.compute_aabb();
-        let (min, max) = (world(bounds.mins), world(bounds.maxs));
-        reach = Some(reach.map_or(Region { min, max }, |r| Region {
-            min: r.min.min(min),
-            max: r.max.max(max),
-        }));
+fn joined(a: Region, b: Region) -> Region {
+    Region {
+        min: a.min.min(b.min),
+        max: a.max.max(b.max),
     }
-    if let Some(&around) = sim.reaches.get(&handle) {
-        let (at, around) = (world(body.translation()), f64::from(around));
-        let (min, max) = (at - around, at + around);
-        reach = Some(reach.map_or(Region { min, max }, |r| Region {
-            min: r.min.min(min),
-            max: r.max.max(max),
-        }));
+}
+
+/// A body on its way.
+pub(crate) struct Mover {
+    /// In the world, with what its driver asks of the ground.
+    pub bounds: Region,
+    pub velocity: DVec3,
+}
+
+impl Mover {
+    /// `None` when `handle` collides with nothing and nobody drives it.
+    pub fn of(sim: &Sim, handle: RigidBodyHandle) -> Option<Self> {
+        let body = sim.bodies.get(handle)?;
+        let group = Group::of(body.user_data);
+        let touches = body
+            .colliders()
+            .iter()
+            .filter_map(|&collider| sim.colliders.get(collider))
+            .filter(|collider| !collider.is_sensor() && collider.is_enabled())
+            .map(|collider| {
+                let bounds = collider.compute_aabb();
+                Region {
+                    min: sim.space.world(group, bounds.mins),
+                    max: sim.space.world(group, bounds.maxs),
+                }
+            })
+            .reduce(joined);
+        let driven = sim.reaches.get(&handle).map(|&around| {
+            let at = sim.space.world(group, body.translation());
+            Region::around(at, DVec3::splat(f64::from(around)))
+        });
+        let bounds = match (touches, driven) {
+            (Some(touches), Some(driven)) => joined(touches, driven),
+            (touches, driven) => touches.or(driven)?,
+        };
+        // Gravity's share of the fall is inside the margins its callers add.
+        let velocity = sim.walking.get(&handle).copied().unwrap_or(body.linvel());
+        Some(Self {
+            bounds,
+            velocity: metres(velocity),
+        })
     }
-    // Gravity's share of the fall is inside the margins its callers add.
-    let velocity = sim.walking.get(&handle).copied().unwrap_or(body.linvel());
-    let moves = world(velocity) * f64::from(seconds);
-    reach.map(|r| Region {
-        min: r.min + moves.min(DVec3::ZERO),
-        max: r.max + moves.max(DVec3::ZERO),
-    })
+
+    /// Where it may be within `seconds`.
+    pub fn sweeps(&self, seconds: f32) -> Region {
+        let moves = self.velocity * f64::from(seconds);
+        joined(
+            self.bounds,
+            Region {
+                min: self.bounds.min + moves,
+                max: self.bounds.max + moves,
+            },
+        )
+    }
+
+    /// Where it may be on ground that goes by `motion` within `seconds`.
+    fn reach(&self, motion: &Motion, seconds: f32) -> Region {
+        let seconds = f64::from(seconds);
+        let moves = self.velocity * seconds;
+        let then = Region {
+            min: self.bounds.min + moves,
+            max: self.bounds.max + moves,
+        };
+        joined(
+            motion.now().around(&self.bounds),
+            motion.after(seconds).around(&then),
+        )
+    }
+}
+
+/// The part of a source `origin` (its frame) is in, and its middle.
+fn part(origin: DVec3) -> (IVec3, DVec3) {
+    let cell = (origin / NEAR).floor();
+    (cell.as_ivec3(), (cell + 0.5) * NEAR)
+}
+
+fn middle(cell: IVec3) -> DVec3 {
+    (cell.as_dvec3() + 0.5) * NEAR
+}
+
+/// Where `group` has the anchor of the part `cell` of ground at `at`.
+fn anchored(space: &Space, group: Group, at: &Placement, cell: IVec3) -> Pose {
+    Pose::from_parts(
+        space.local(group, at.to_world(middle(cell))),
+        at.rotation.as_quat(),
+    )
 }
 
 impl Ground {
     /// The scene's sources now.
     pub fn show(&mut self, sources: Sources) {
         for (name, placed) in &sources {
+            let frame = placed.source.frame();
+            let at = frame.unwrap_or(Placement::IDENTITY);
             let known = self
                 .sources
                 .values_mut()
                 .find(|s| s.name == *name && s.id == placed.id);
-            match known {
-                Some(known) if Arc::ptr_eq(&known.source, &placed.source) => {}
-                // Another one in its place: everything it holds changed.
-                Some(known) => {
-                    known.source = placed.source.clone();
-                    known.cursor = 0;
-                }
-                None => {
-                    self.sources.insert(
-                        self.next_source,
-                        Source {
-                            name,
-                            id: placed.id,
-                            of: placed.of,
-                            source: placed.source.clone(),
-                            cursor: 0,
-                        },
-                    );
-                    self.next_source += 1;
-                    // Bodies look for its blocks too.
-                    self.bodies
-                        .values_mut()
-                        .for_each(|near| near.region = NOWHERE);
-                }
+            let Some(known) = known else {
+                self.sources.insert(
+                    self.next_source,
+                    Source {
+                        name,
+                        id: placed.id,
+                        of: placed.of,
+                        source: placed.source.clone(),
+                        cursor: 0,
+                        motion: Motion::new(at),
+                        there: frame.is_some(),
+                    },
+                );
+                self.next_source += 1;
+                continue;
+            };
+            // Another one in its place: everything it holds changed.
+            if !Arc::ptr_eq(&known.source, &placed.source) {
+                known.source = placed.source.clone();
+                known.cursor = 0;
+            }
+            if !known.there {
+                known.motion = Motion::new(at);
+            }
+            if frame.is_some() {
+                known.there = true;
+                known.motion.next = at;
             }
         }
         self.sources.retain(|_, s| {
@@ -166,6 +314,174 @@ impl Ground {
                 .iter()
                 .any(|(name, p)| s.name == *name && s.id == p.id)
         });
+    }
+
+    /// Sends ground that moves on its way for a run that ends `seconds` from
+    /// now.
+    pub fn aim(&mut self, sim: &mut Sim, seconds: f32) {
+        // While the run waited, the scene went on without it.
+        let jump = self.waited > 0.0;
+        let mut news = Vec::new();
+        for (&key, source) in &mut self.sources {
+            match source.motion.aim(f64::from(seconds), jump) {
+                Aim::Goes => {}
+                aim => news.push((key, aim)),
+            }
+        }
+        for (key, aim) in news {
+            let motion = self.sources[&key].motion;
+            let on_it: Vec<_> = sim
+                .bodies
+                .iter()
+                .map(|(handle, _)| handle)
+                .filter(|&handle| needs_ground(sim, handle))
+                .filter(|&handle| self.over(sim, handle) == Some(key))
+                .collect();
+            for handle in on_it {
+                let Some(body) = sim.bodies.get_mut(handle) else {
+                    continue;
+                };
+                let group = Group::of(body.user_data);
+                let at = sim.space.at(group, body.position());
+                if let Aim::Jumped(before) = aim {
+                    let turn = (motion.now().rotation * before.rotation.inverse()).as_quat();
+                    let to = motion.now().then(&before.sees(&at.into()));
+                    body.set_linvel(turn * body.linvel(), false);
+                    body.set_angvel(turn * body.angvel(), false);
+                    sim.put(handle, &to.into());
+                } else if body.is_dynamic() {
+                    // It was at rest on ground that was.
+                    let velocity = body.linvel() + single(motion.velocity_at(at.position));
+                    body.set_linvel(velocity, true);
+                    body.set_angvel(body.angvel() + single(motion.spin()), true);
+                }
+            }
+            for (&(_, cell, group), anchor) in self.anchors.iter().filter(|(part, _)| part.0 == key)
+            {
+                let Some(body) = sim.bodies.get_mut(anchor.body) else {
+                    continue;
+                };
+                if aim == Aim::Starts {
+                    body.set_body_type(kind(&motion), false);
+                }
+                body.set_position(anchored(&sim.space, group, motion.now(), cell), false);
+                sim.colliders.touch_body(body);
+            }
+        }
+    }
+
+    /// Ground that moves goes on for a step of `seconds`, which the anchors do
+    /// in it.
+    pub fn step(&mut self, sim: &mut Sim, seconds: f32) {
+        let long = f64::from(seconds);
+        for (&key, source) in &mut self.sources {
+            if !source.motion.moves() {
+                continue;
+            }
+            // It came to a halt: what lies on it may sleep.
+            let halts = !source.motion.goes();
+            let from = source.motion.step(long);
+            let (to, spin) = (*source.motion.now(), source.motion.spin());
+            for (&(_, cell, group), anchor) in self.anchors.iter().filter(|(part, _)| part.0 == key)
+            {
+                let Some(body) = sim.bodies.get_mut(anchor.body) else {
+                    continue;
+                };
+                if halts {
+                    if body.is_moving() {
+                        body.set_linvel(Vector::ZERO, false);
+                        body.set_angvel(Vector::ZERO, false);
+                    }
+                    continue;
+                }
+                let (from_at, to_at) = (from.to_world(middle(cell)), to.to_world(middle(cell)));
+                let is = sim.space.world(group, body.translation());
+                let velocity = (to_at - from_at + (from_at - is) * CORRECTED) / long;
+                let off = from.rotation * body.rotation().as_dquat().inverse();
+                let off = if off.w < 0.0 { -off } else { off };
+                let spin = spin + off.normalize().to_scaled_axis() * CORRECTED / long;
+                body.set_linvel(single(velocity), true);
+                body.set_angvel(single(spin), true);
+                sim.colliders.touch_body(body);
+            }
+        }
+    }
+
+    /// Where the pull of ground that moves comes from now: `told` has it where
+    /// the scene has the ground.
+    pub fn draw_along(&self, told: &[Well], wells: &mut [Well]) {
+        for source in self.sources.values().filter(|s| s.motion.moves()) {
+            for (told, well) in told.iter().zip(&mut *wells) {
+                if source.object() == Some(told.object) {
+                    let local = source.motion.next.to_local(told.centre);
+                    well.centre = source.motion.now().to_world(local);
+                }
+            }
+        }
+    }
+
+    /// While `held`, between two steps, ground that moves is as ground that
+    /// does not: what walks was taken along ([`Self::carried`]), and Rapier's
+    /// controller would do it again, its own way.
+    pub fn hold(&self, bodies: &mut RigidBodySet, held: bool) {
+        for (part, anchor) in &self.anchors {
+            let source = self.sources.get(&part.0);
+            let Some(motion) = source.map(|s| &s.motion).filter(|m| m.moves()) else {
+                continue;
+            };
+            if let Some(body) = bodies.get_mut(anchor.body) {
+                let kind = if held {
+                    RigidBodyType::Fixed
+                } else {
+                    kind(motion)
+                };
+                body.set_body_type(kind, false);
+            }
+        }
+    }
+
+    /// The source `handle` is close to, or whose pull it is in.
+    fn over(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<u32> {
+        let close = self
+            .sources
+            .keys()
+            .filter_map(|&source| Some((source, self.near.get(&(handle, source))?)))
+            .filter(|(_, near)| !near.blocks.is_empty())
+            .map(|(source, _)| source)
+            .min();
+        close.or_else(|| {
+            let puller = sim
+                .gravity
+                .puller(sim.at(sim.bodies.get(handle)?).position)?;
+            let pulls = |source: &Source| source.object() == Some(puller.object);
+            self.sources
+                .iter()
+                .find(|(_, source)| pulls(source))
+                .map(|(&key, _)| key)
+        })
+    }
+
+    /// The ground that moves and takes `handle` with it, if any does.
+    fn carrier(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<&Source> {
+        if !self.sources.values().any(|s| s.motion.moves()) {
+            return None;
+        }
+        let source = self.sources.get(&self.over(sim, handle)?)?;
+        source.motion.moves().then_some(source)
+    }
+
+    /// How moving ground takes `handle` along.
+    pub fn carried(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<&Motion> {
+        self.carrier(sim, handle).map(|source| &source.motion)
+    }
+
+    /// Where something at `at` that goes with `handle` is on moving ground.
+    pub fn ride(&self, sim: &Sim, handle: RigidBodyHandle, at: At) -> Option<Ride> {
+        let source = self.carrier(sim, handle)?;
+        Some(Ride {
+            ground: source.object()?,
+            at: source.motion.now().sees(&at.into()),
+        })
     }
 
     /// Bring the colliders up to what bodies are near, for a run of `seconds`.
@@ -181,7 +497,15 @@ impl Ground {
         self.follow(sim, seconds);
         self.drop_unused(sim);
         self.ask(sim);
-        if self.asked.is_empty() || !self.lacks(sim, seconds) {
+        self.anchors.retain(|_, anchor| {
+            let used = anchor.blocks > 0;
+            if !used {
+                sim.remove(anchor.body);
+            }
+            used
+        });
+        let known = self.asked.is_empty() || !self.lacks(sim, seconds);
+        if known && !self.awaits(sim, seconds) {
             self.waited = 0.0;
             return true;
         }
@@ -217,22 +541,19 @@ impl Ground {
         let mut changed = Vec::new();
         for (&at, source) in &mut self.sources {
             changed.clear();
-            source.cursor = source.source.changes(source.cursor, &mut changed);
+            source.cursor = source.source.block_changes(source.cursor, &mut changed);
             if changed.is_empty() {
                 continue;
             }
-            let moved = changed.iter().any(|region| !region.min.is_finite());
             for (key, held) in self.blocks.iter().filter(|(key, _)| key.0 == at) {
                 if changed.iter().any(|region| region.meets(&held.bounds)) {
                     self.asked.insert(*key);
                 }
-                // Its blocks may be elsewhere now.
-                if moved {
-                    for body in &held.bodies {
-                        if let Some(near) = self.bodies.get_mut(body) {
-                            near.region = NOWHERE;
-                        }
-                    }
+            }
+            // Its blocks may be elsewhere now.
+            if changed.iter().any(|region| !region.min.is_finite()) {
+                for (_, near) in self.near.iter_mut().filter(|((_, of), _)| *of == at) {
+                    near.region = NOWHERE;
                 }
             }
         }
@@ -241,71 +562,110 @@ impl Ground {
     /// The blocks around the bodies that are awake.
     fn follow(&mut self, sim: &Sim, seconds: f32) {
         let gone: Vec<_> = self
-            .bodies
+            .near
             .keys()
-            .filter(|&&handle| !needs_ground(sim, handle))
+            .filter(|(body, source)| {
+                !needs_ground(sim, *body) || !self.sources.contains_key(source)
+            })
             .copied()
             .collect();
-        for handle in gone {
-            self.leave(handle);
+        for near in gone {
+            self.leave(sim, near);
         }
         let mut found = Vec::new();
         for (handle, body) in sim.bodies.iter() {
-            let near = self.bodies.get(&handle).map(|near| near.region);
-            if !needs_ground(sim, handle)
-                || body.is_sleeping() && near.is_some_and(|r| r != NOWHERE)
-            {
+            if !needs_ground(sim, handle) {
                 continue;
             }
-            let Some(now) = reach(sim, handle, seconds) else {
-                self.leave(handle);
-                continue;
+            // Ground that moves comes to a body that sleeps.
+            let looks = |near: Option<&Near>, source: &Source| {
+                source.there
+                    && (!body.is_sleeping()
+                        || source.motion.moves()
+                        || near.is_none_or(|near| near.region == NOWHERE))
             };
-            if near.is_some_and(|near| near.holds(&grown(now, TOUCH))) {
+            let sources: Vec<u32> = self
+                .sources
+                .iter()
+                .filter(|(&at, source)| looks(self.near.get(&(handle, at)), source))
+                .map(|(&at, _)| at)
+                .collect();
+            if sources.is_empty() {
                 continue;
             }
-            let region = reach(sim, handle, seconds.max(AHEAD_SECONDS))
-                .map_or(now, |ahead| grown(ahead, AROUND));
-            let mut blocks = Vec::new();
-            for (&at, source) in &self.sources {
+            let mover = Mover::of(sim, handle);
+            for at in sources {
+                let near = (handle, at);
+                let Some(mover) = &mover else {
+                    self.leave(sim, near);
+                    continue;
+                };
+                let source = &self.sources[&at];
+                let now = mover.reach(&source.motion, seconds);
+                if self
+                    .near
+                    .get(&near)
+                    .is_some_and(|near| near.region.holds(&grown(now, TOUCH)))
+                {
+                    continue;
+                }
+                let ahead = mover.reach(&source.motion, seconds.max(AHEAD_SECONDS));
+                let region = grown(ahead, AROUND);
                 found.clear();
                 source.source.blocks(&region, &mut found);
+                let group = Group::of(body.user_data);
                 for &(id, bounds) in &found {
-                    let key = (at, id);
+                    let key = (at, id, group);
                     let held = self.blocks.entry(key).or_insert_with(|| {
                         self.asked.insert(key);
                         Held {
                             bounds,
+                            cell: IVec3::ZERO,
                             collider: None,
                             bodies: HashSet::new(),
                             known: false,
                         }
                     });
                     held.bounds = bounds;
-                    held.bodies.insert(handle);
-                    blocks.push(key);
+                    // Ground that changed is not as it was for a body that
+                    // comes to it: it may be what broke off there.
+                    if held.bodies.insert(handle) && self.asked.contains(&key) {
+                        held.known = false;
+                    }
                 }
-            }
-            let kept: HashSet<Key> = blocks.iter().copied().collect();
-            if let Some(old) = self.bodies.insert(handle, Near { region, blocks }) {
-                for key in old.blocks.iter().filter(|key| !kept.contains(*key)) {
-                    if let Some(held) = self.blocks.get_mut(key) {
-                        held.bodies.remove(&handle);
+                let blocks: Vec<_> = found.iter().map(|&(id, _)| id).collect();
+                let kept: HashSet<_> = blocks.iter().copied().collect();
+                if let Some(old) = self.near.insert(near, Near { region, blocks }) {
+                    for id in old.blocks.iter().filter(|id| !kept.contains(*id)) {
+                        if let Some(held) = self.blocks.get_mut(&(at, *id, group)) {
+                            held.bodies.remove(&handle);
+                        }
                     }
                 }
             }
         }
     }
 
-    fn leave(&mut self, handle: RigidBodyHandle) {
-        for key in self
-            .bodies
-            .remove(&handle)
-            .into_iter()
-            .flat_map(|near| near.blocks)
-        {
-            if let Some(held) = self.blocks.get_mut(&key) {
-                held.bodies.remove(&handle);
+    fn leave(&mut self, sim: &Sim, near: (RigidBodyHandle, u32)) {
+        let (handle, source) = near;
+        let Some(left) = self.near.remove(&near) else {
+            return;
+        };
+        match sim.bodies.get(handle) {
+            Some(body) => {
+                let group = Group::of(body.user_data);
+                for id in left.blocks {
+                    if let Some(held) = self.blocks.get_mut(&(source, id, group)) {
+                        held.bodies.remove(&handle);
+                    }
+                }
+            }
+            // Nobody knows its group any more.
+            None => {
+                let of_source = self.blocks.iter_mut().filter(|(key, _)| key.0 == source);
+                of_source.for_each(|(_, held)| {
+                    held.bodies.remove(&handle);
+                });
             }
         }
     }
@@ -314,6 +674,7 @@ impl Ground {
         let Self {
             sources,
             blocks,
+            anchors,
             asked,
             ..
         } = self;
@@ -323,10 +684,7 @@ impl Ground {
                 return true;
             }
             asked.remove(key);
-            if let Some(collider) = held.collider.take() {
-                sim.forget_info(collider);
-                sim.remove_collider(collider);
-            }
+            take_off(sim, anchors, key, held);
             if source_gone {
                 sim.wake(held.bodies.iter().copied());
             }
@@ -339,6 +697,7 @@ impl Ground {
         let Self {
             sources,
             blocks,
+            anchors,
             asked,
             groups,
             ..
@@ -352,25 +711,29 @@ impl Ground {
                 Block::Open => None,
                 Block::Surface(surface) => Some(surface),
             };
-            if let Some(old) = held.collider.take() {
-                sim.forget_info(old);
-                sim.remove_collider(old);
-            }
-            held.collider = surface.and_then(|surface| {
-                let collider = collider(surface, *groups, key.0)?;
-                let handle = sim.colliders.insert(collider);
-                if let Some(Owner { object, component }) = source.of {
-                    let info = ColliderInfo {
-                        instance: component,
-                        owner: object,
-                        sensor: false,
-                        // It has one for each place.
-                        surface: SurfaceType::Default,
-                    };
-                    sim.collider_info.insert(handle, info);
+            take_off(sim, anchors, key, held);
+            if let Some(surface) = surface {
+                let (cell, middle) = part(surface.origin);
+                let at = single(surface.origin - middle);
+                if let Some(collider) = collider(surface, at, *groups, key.0) {
+                    let on = anchor(sim, anchors, &source.motion, (key.0, cell, key.2));
+                    let handle = sim
+                        .colliders
+                        .insert_with_parent(collider, on, &mut sim.bodies);
+                    if let Some(Owner { object, component }) = source.of {
+                        let info = ColliderInfo {
+                            instance: component,
+                            owner: object,
+                            sensor: false,
+                            // It has one for each place.
+                            surface: SurfaceType::Default,
+                        };
+                        sim.collider_info.insert(handle, info);
+                    }
+                    held.cell = cell;
+                    held.collider = Some(handle);
                 }
-                Some(handle)
-            });
+            }
             if std::mem::replace(&mut held.known, true) {
                 sim.wake(held.bodies.iter().copied());
             }
@@ -378,25 +741,106 @@ impl Ground {
         });
     }
 
+    /// Whether a body may be, within `seconds`, where a source still being
+    /// made will be.
+    fn awaits(&self, sim: &Sim, seconds: f32) -> bool {
+        self.sources
+            .values()
+            .filter_map(|source| source.source.coming())
+            .any(|place| {
+                sim.bodies
+                    .iter()
+                    .filter(|&(handle, _)| needs_ground(sim, handle))
+                    .filter_map(|(handle, _)| Mover::of(sim, handle))
+                    .any(|mover| mover.sweeps(seconds).meets(&place))
+            })
+    }
+
     /// Whether a body may touch, within `seconds`, a block not known yet.
     fn lacks(&self, sim: &Sim, seconds: f32) -> bool {
         self.asked
             .iter()
-            .filter_map(|key| self.blocks.get(key))
-            .filter(|held| !held.known)
-            .any(|held| {
+            .filter_map(|key| Some((self.blocks.get(key)?, self.sources.get(&key.0)?)))
+            .filter(|(held, _)| !held.known)
+            .any(|(held, source)| {
                 held.bodies
                     .iter()
-                    .filter_map(|&handle| reach(sim, handle, seconds))
+                    .filter_map(|&handle| Mover::of(sim, handle))
+                    .map(|mover| mover.reach(&source.motion, seconds))
                     .any(|reach| grown(reach, TOUCH).meets(&held.bounds))
             })
     }
 
-    /// What `collider` is a block of; `None` when it is no ground.
-    pub fn source_of(&self, collider: &Collider) -> Option<&Arc<dyn SolidSource>> {
-        let key = collider.user_data.checked_sub(FIRST_SOURCE)?;
-        let source = self.sources.get(&u32::try_from(key).ok()?)?;
-        Some(&source.source)
+    /// The bodies are in the groups they are in now, and the groups where they
+    /// are now.
+    pub fn regroup(&mut self, sim: &mut Sim) {
+        let group = |sim: &Sim, handle: &RigidBodyHandle| {
+            sim.bodies
+                .get(*handle)
+                .map(|body| Group::of(body.user_data))
+        };
+        for (&(source, cell, group), anchor) in &self.anchors {
+            let source = self.sources.get(&source);
+            if let (Some(source), Some(body)) = (source, sim.bodies.get_mut(anchor.body)) {
+                let pose = anchored(&sim.space, group, source.motion.now(), cell);
+                if pose != *body.position() {
+                    body.set_position(pose, false);
+                    sim.colliders.touch_body(body);
+                }
+            }
+        }
+        let asked = std::mem::take(&mut self.asked);
+        for (key, mut held) in std::mem::take(&mut self.blocks) {
+            // Bodies that share a block are near each other.
+            let to = held.bodies.iter().find_map(|body| group(sim, body));
+            let to = to.unwrap_or(key.2);
+            let new = (key.0, key.1, to);
+            if let (true, Some(collider)) = (to != key.2, held.collider) {
+                if let Some(source) = self.sources.get(&key.0) {
+                    let part = (key.0, held.cell, to);
+                    let on = anchor(sim, &mut self.anchors, &source.motion, part);
+                    release(&mut self.anchors, &(key.0, held.cell, key.2));
+                    sim.colliders
+                        .set_parent(collider, Some(on), &mut sim.bodies);
+                }
+            }
+            if asked.contains(&key) {
+                self.asked.insert(new);
+            }
+            match self.blocks.entry(new) {
+                Entry::Vacant(entry) => drop(entry.insert(held)),
+                // Two groups had it, and are one now.
+                Entry::Occupied(mut entry) => {
+                    let kept = entry.get_mut();
+                    kept.bodies.extend(held.bodies.drain());
+                    kept.known |= held.known;
+                    if kept.collider.is_none() {
+                        (kept.collider, kept.cell) = (held.collider, held.cell);
+                    } else {
+                        take_off(sim, &mut self.anchors, &new, &mut held);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The surface type of `collider` at `point` of the world, where `out`
+    /// faces out of it; `None` when it is no ground.
+    pub fn surface(&self, collider: &Collider, point: DVec3, out: Vec3) -> Option<&'static str> {
+        let source = self.sources.get(&source_of(collider.user_data)?)?;
+        Some(made_of(&*source.source, source.motion.now(), point, out))
+    }
+
+    /// The sources, for lines that go on past the colliders, each where it is
+    /// now.
+    pub fn shown(&self) -> Vec<Shown> {
+        let shown = |(&key, source): (&u32, &Source)| Shown {
+            key,
+            source: source.source.clone(),
+            of: source.of,
+            at: *source.motion.now(),
+        };
+        self.sources.iter().map(shown).collect()
     }
 
     /// Blocks that are colliders now.
@@ -409,13 +853,65 @@ impl Ground {
     }
 }
 
-/// What marks these colliders (`Collider::user_data`, 0 for all others):
-/// this and more for each source, by its key in [`Ground::sources`].
-const FIRST_SOURCE: u128 = 1;
+/// What marks these colliders and the bodies they hang on (`user_data`): they
+/// are no component's.
+pub const GROUND: u128 = 1;
+/// Where a collider's `user_data` has the key of its source.
+const SOURCE: u32 = 32;
 
-/// Whether `collider` is a block of another plugin's ground.
-pub fn is_ground(collider: &Collider) -> bool {
-    collider.user_data >= FIRST_SOURCE
+/// The key of the source that a collider of ground is of.
+pub fn source_of(user_data: u128) -> Option<u32> {
+    is_ground(user_data).then_some((user_data >> SOURCE) as u32)
+}
+
+pub fn is_ground(user_data: u128) -> bool {
+    user_data & GROUND != 0
+}
+
+fn kind(motion: &Motion) -> RigidBodyType {
+    if motion.moves() {
+        RigidBodyType::KinematicVelocityBased
+    } else {
+        RigidBodyType::Fixed
+    }
+}
+
+/// The anchor for one more collider of `part`, whose source goes by `motion`.
+fn anchor(
+    sim: &mut Sim,
+    anchors: &mut HashMap<Part, Anchor>,
+    motion: &Motion,
+    part: Part,
+) -> RigidBodyHandle {
+    let (_, cell, group) = part;
+    let anchor = anchors.entry(part).or_insert_with(|| {
+        let mut body = RigidBodyBuilder::new(kind(motion))
+            .user_data(group.tag(GROUND))
+            .build();
+        body.set_position(anchored(&sim.space, group, motion.now(), cell), false);
+        Anchor {
+            body: sim.bodies.insert(body),
+            blocks: 0,
+        }
+    });
+    anchor.blocks += 1;
+    anchor.body
+}
+
+/// One collider less is on `part`.
+fn release(anchors: &mut HashMap<Part, Anchor>, part: &Part) {
+    if let Some(anchor) = anchors.get_mut(part) {
+        anchor.blocks -= 1;
+    }
+}
+
+/// Takes away the collider of the block `key`.
+fn take_off(sim: &mut Sim, anchors: &mut HashMap<Part, Anchor>, key: &Key, held: &mut Held) {
+    if let Some(collider) = held.collider.take() {
+        sim.forget_info(collider);
+        sim.remove_collider(collider);
+        release(anchors, &(key.0, held.cell, key.2));
+    }
 }
 
 /// Where no body is.
@@ -432,11 +928,16 @@ fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
     })
 }
 
-fn collider(surface: Surface, groups: InteractionGroups, source: u32) -> Option<Collider> {
+fn collider(
+    surface: Surface,
+    at: Vector,
+    groups: InteractionGroups,
+    source: u32,
+) -> Option<Collider> {
     let Surface {
-        origin,
         vertices,
         triangles,
+        ..
     } = surface;
     let vertices = vertices
         .into_iter()
@@ -445,16 +946,14 @@ fn collider(surface: Surface, groups: InteractionGroups, source: u32) -> Option<
     // No triangle's edge catches what slides over it into the next one.
     let flags = TriMeshFlags::FIX_INTERNAL_EDGES;
     match ColliderBuilder::trimesh_with_flags(vertices, triangles, flags) {
-        Ok(builder) => {
-            let at = origin.as_vec3();
-            Some(
-                builder
-                    .translation(Vector::new(at.x, at.y, at.z))
-                    .collision_groups(groups)
-                    .user_data(FIRST_SOURCE + u128::from(source))
-                    .build(),
-            )
-        }
+        Ok(builder) => Some(
+            builder
+                .translation(at)
+                .density(0.0)
+                .collision_groups(groups)
+                .user_data(GROUND | u128::from(source) << SOURCE)
+                .build(),
+        ),
         Err(error) => {
             tracing::warn!("a block of ground is no collider: {error}");
             None
@@ -466,10 +965,10 @@ fn collider(surface: Surface, groups: InteractionGroups, source: u32) -> Option<
 mod tests {
     use super::*;
     use glam::Vec3;
-    use physics_api::world::{Filter, Ray};
+    use physics_api::world::{Filter, LayerMask, Ray as WorldRay};
     use pulsar_events::contacts::ContactChange;
     use pulsar_scenedb::Entity;
-    use pulsar_solids::{ChangeLog, ColumnArea, SolidColumns};
+    use pulsar_solids::{ChangeLog, ColumnArea, Met, Ray, SolidColumns};
     use std::sync::Mutex;
 
     const SIZE: f64 = 2.0;
@@ -478,12 +977,27 @@ mod tests {
     #[derive(Default)]
     struct Floor(Mutex<FloorState>);
 
-    #[derive(Default)]
     struct FloorState {
+        at: Placement,
+        /// Where it will be, while there is none of it.
+        coming: Option<Region>,
         loading: bool,
         holes: HashSet<[i32; 2]>,
         changes: ChangeLog,
         answered: usize,
+    }
+
+    impl Default for FloorState {
+        fn default() -> Self {
+            Self {
+                at: Placement::IDENTITY,
+                coming: None,
+                loading: false,
+                holes: HashSet::new(),
+                changes: ChangeLog::default(),
+                answered: 0,
+            }
+        }
     }
 
     fn bounds([x, z]: [i32; 2]) -> Region {
@@ -507,7 +1021,20 @@ mod tests {
             false
         }
 
-        fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
+        fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+            1
+        }
+
+        fn frame(&self) -> Option<Placement> {
+            let state = self.0.lock().unwrap();
+            state.coming.is_none().then_some(state.at)
+        }
+
+        fn coming(&self) -> Option<Region> {
+            self.0.lock().unwrap().coming
+        }
+
+        fn block_changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
             self.0.lock().unwrap().changes.since(cursor, out)
         }
 
@@ -544,6 +1071,18 @@ mod tests {
                     Vec3::new(size, 0.0, 0.0),
                 ],
                 triangles: vec![[0, 1, 2], [0, 2, 3]],
+            })
+        }
+
+        fn raycast(&self, ray: &Ray) -> Option<Met> {
+            let distance = -ray.from.y / ray.way.y;
+            let at = ray.at(distance);
+            let cell = [at.x, at.z].map(|v| (v / SIZE).floor() as i32);
+            let there = (0.0..=ray.reach).contains(&distance)
+                && !self.0.lock().unwrap().holes.contains(&cell);
+            there.then_some(Met {
+                distance,
+                normal: DVec3::Y,
             })
         }
 
@@ -590,12 +1129,10 @@ mod tests {
         velocity: [f32; 3],
         shape: ColliderBuilder,
     ) -> RigidBodyHandle {
-        let vector = crate::math::vector;
-        let body = RigidBodyBuilder::dynamic()
-            .translation(vector(at))
-            .linvel(vector(velocity))
-            .build();
-        let handle = sim.insert_body(Entity::DANGLING, body);
+        use crate::math::{vector, At};
+        let body = RigidBodyBuilder::dynamic().linvel(vector(velocity)).build();
+        let at = At::upright(at.map(f64::from));
+        let handle = sim.insert_body(Entity::DANGLING, &at, body);
         sim.colliders
             .insert_with_parent(shape.build(), handle, &mut sim.bodies);
         handle
@@ -609,6 +1146,116 @@ mod tests {
 
     fn at(sim: &Sim, body: RigidBodyHandle) -> Vector {
         sim.bodies[body].translation()
+    }
+
+    /// A ray meets ground at any distance, where nobody is and no block was
+    /// asked for, wherever the ground is by now; where it is a collider as
+    /// well it is met once.
+    #[test]
+    fn a_ray_meets_ground_that_is_no_collider() {
+        let ray = |from: DVec3, way: Vec3, length: f32| physics_api::world::Ray {
+            origin: from,
+            direction: way,
+            length,
+        };
+        let everything = Filter::default();
+        let (floor, mut sim) = scene();
+        run(&mut sim, 0.02);
+        let snapshot = sim.snapshot().expect("there is ground");
+        assert_eq!(sim.ground.colliders(), 0);
+        let from = DVec3::new(1.0, 300.0, 1.0);
+        let slanted = ray(from, Vec3::new(40.0, -3.0, 0.0), 10_000.0);
+        let hit = snapshot.raycast(&slanted, &everything).expect("ground");
+        assert!(
+            hit.point.distance(DVec3::new(4001.0, 0.0, 1.0)) < 0.01,
+            "{hit:?}"
+        );
+        assert_eq!(
+            (hit.object, hit.normal),
+            (Some(floors_owner().object), Vec3::Y)
+        );
+        assert_eq!(snapshot.raycast_all(&slanted, &everything).len(), 1);
+        let nothing = [
+            Filter {
+                only_dynamic: true,
+                ..everything
+            },
+            Filter {
+                ignore: &[floors_owner().object],
+                ..everything
+            },
+            Filter::on(LayerMask::NONE),
+        ];
+        for filter in &nothing {
+            assert!(snapshot.raycast(&slanted, filter).is_none(), "{filter:?}");
+        }
+        assert!(snapshot
+            .raycast(&ray(from, slanted.direction, 3_000.0), &everything)
+            .is_none());
+        run(&mut sim, 0.02);
+        assert!(sim.snapshot().is_none(), "nothing changed");
+
+        // Under a body it is a collider too, and past the body's own.
+        let cube = ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        body(&mut sim, [1.0, 0.25, 1.0], [0.0; 3], cube);
+        run(&mut sim, 0.1);
+        assert!(sim.ground.colliders() > 0);
+        let snapshot = sim.snapshot().expect("a body");
+        let down = ray(DVec3::new(1.1, 5.0, 1.1), -Vec3::Y, 50.0);
+        let hits = snapshot.raycast_all(&down, &everything);
+        let at: Vec<f32> = hits.iter().map(|hit| hit.distance).collect();
+        assert_eq!(at.len(), 2, "{at:?}");
+        assert!((at[0] - 4.5).abs() < 0.02 && (at[1] - 5.0).abs() < 0.02);
+        assert_eq!(hits[1].object, Some(floors_owner().object));
+        let first = snapshot.raycast(&down, &everything).expect("the body");
+        assert_eq!(first.distance, at[0]);
+
+        // Ground that was put elsewhere, on its side.
+        let (floor, mut sim) = {
+            drop((floor, sim));
+            scene()
+        };
+        run(&mut sim, 0.02);
+        sim.snapshot();
+        floor.0.lock().unwrap().at = Placement {
+            position: DVec3::new(500.0, 0.0, 0.0),
+            rotation: glam::DQuat::from_rotation_z(std::f64::consts::FRAC_PI_2),
+        };
+        show(&mut sim, &floor);
+        run(&mut sim, 0.5);
+        let snapshot = sim.snapshot().expect("it moved");
+        let hit = snapshot
+            .raycast(&ray(DVec3::ZERO, Vec3::X, 1_000.0), &everything)
+            .expect("ground");
+        assert!((hit.distance - 500.0).abs() < 0.01, "{hit:?}");
+        assert!(hit.normal.distance(-Vec3::X) < 1.0e-3, "{hit:?}");
+    }
+
+    /// Nothing falls where ground is still being made; elsewhere it does.
+    #[test]
+    fn a_body_waits_for_ground_that_is_being_made() {
+        let floor = Arc::new(Floor::default());
+        let place = Region::around(DVec3::ZERO, DVec3::splat(50.0));
+        floor.0.lock().unwrap().coming = Some(place);
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let cube = || ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        let there = body(&mut sim, [1.0, 2.0, 1.0], [0.0; 3], cube());
+        run(&mut sim, 1.0);
+        assert_eq!(at(&sim, there).y, 2.0);
+
+        floor.0.lock().unwrap().coming = None;
+        show(&mut sim, &floor);
+        run(&mut sim, 2.0);
+        assert!((at(&sim, there).y - 0.25).abs() < 0.02);
+
+        // Far from where another one comes, bodies move.
+        floor.0.lock().unwrap().coming = Some(place);
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let away = body(&mut sim, [90.0, 2.0, 1.0], [0.0; 3], cube());
+        run(&mut sim, 0.5);
+        assert!(at(&sim, away).y < 1.5);
     }
 
     /// A body comes to rest on ground made only around it, which stays while
@@ -675,15 +1322,19 @@ mod tests {
             met.sort_unstable();
             assert_eq!(met, [(3, "metal"), (7, surface)]);
 
-            let ray = Ray::new(DVec3::new(f64::from(x), 2.0, 1.0), Vec3::NEG_Y, 5.0);
             let filter = Filter {
                 ignore: &[thing],
                 ..Filter::default()
             };
-            let hit = sim.scene().raycast(&ray, &filter).expect("ground");
-            assert_eq!(hit.surface, surface);
-            assert_eq!(hit.object, Some(floors_owner().object));
-            assert_eq!(hit.component, Some(floors_owner().component));
+            // Beside it, where the ground is a collider, and far from it.
+            for away in [0.0, 1000.0_f64.copysign(f64::from(x))] {
+                let from = DVec3::new(f64::from(x) + away, 2.0, 1.0);
+                let ray = WorldRay::new(from, Vec3::NEG_Y, 5.0);
+                let hit = sim.scene().raycast(&ray, &filter).expect("ground");
+                assert_eq!(hit.surface, surface);
+                assert_eq!(hit.object, Some(floors_owner().object));
+                assert_eq!(hit.component, Some(floors_owner().component));
+            }
         }
     }
 
@@ -788,7 +1439,7 @@ mod tests {
         }
 
         let (_floor, mut sim) = scene();
-        sim.gravity = [0.0; 3];
+        sim.pull(pulsar_gravity::Gravity::level(DVec3::ZERO));
         let ball = ColliderBuilder::ball(0.25);
         body(&mut sim, [1.0, 5.0, 1.0], [0.0; 3], ball);
         run(&mut sim, 0.1);

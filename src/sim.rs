@@ -23,6 +23,7 @@ use std::sync::Arc;
 use glam::{DVec3, Vec3};
 use physics_api::drive::BodyDriver;
 use pulsar_events::contacts::Impact;
+use pulsar_gravity::Gravity;
 use pulsar_scenedb::Entity;
 use rapier3d::pipeline::ChannelEventCollector;
 use rapier3d::prelude::*;
@@ -31,17 +32,17 @@ use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
 use crate::drivers;
+use crate::floating::Floating;
 use crate::ground::Ground;
 use crate::groups::Layers;
-use crate::math::{array, simulated, vector};
+use crate::loose::Loose;
+use crate::math::{array, single, vector, At};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
-use crate::queries::{surface_of, Publisher, Snapshot};
+use crate::queries::{Publisher, Snapshot};
 use crate::settings::SimConfig;
+use crate::space::{dress, Group, Hooks, Space, Stands};
 use crate::surfaces::Surfaces;
-
-/// The gravity of a level that sets none (World Settings' default).
-pub const GRAVITY: [f32; 3] = [0.0, -9.81, 0.0];
 
 /// What a collider handle means to event translation and scene queries.
 #[derive(Clone, Copy)]
@@ -144,8 +145,6 @@ pub struct Sim {
     /// The simulated body of each object (rigid body or character).
     pub owner_body: HashMap<Entity, RigidBodyHandle>,
     pub collider_info: HashMap<ColliderHandle, ColliderInfo>,
-    /// A fixed body joints attach to when they connect to "the world".
-    pub anchor: RigidBodyHandle,
     /// What each rigid body component asks its body to weigh.
     weights: HashMap<RigidBodyHandle, Weight>,
     /// The project's collision layers.
@@ -172,16 +171,27 @@ pub struct Sim {
     steps: u64,
     /// The velocity of each character's body, which moves by position.
     pub walking: HashMap<RigidBodyHandle, Vector>,
+    /// The moving body under each character that weighs on one.
+    pub stands: Stands,
     /// What other plugins say is solid, near the bodies.
     pub ground: Ground,
+    /// What other plugins have that moves without an object, near the bodies.
+    pub loose: Loose,
+    /// The scene's waters, and what they carry.
+    pub floating: Floating,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
     states: HashMap<TypeId, Box<dyn Any + Send>>,
     accumulator: f32,
-    /// The level's gravity (m/s²), read from its settings when the session's
-    /// simulation started.
-    pub gravity: [f32; 3],
+    /// Where in the simulation each part of the world is.
+    pub space: Space,
+    /// The scene's gravity, as of the last submission.
+    told: Gravity,
+    /// It, with what pulls where the simulation has that by now.
+    pub gravity: Gravity,
+    /// The bodies the last step pushed ([`Sim::push`]).
+    pushed: Vec<RigidBodyHandle>,
     collisions: Receiver<CollisionEvent>,
     collector: ChannelEventCollector,
     /// What the steps saw, until [`Sim::take_contacts`].
@@ -195,26 +205,26 @@ pub struct Sim {
 
 impl Default for Sim {
     fn default() -> Self {
-        let params = IntegrationParameters::default();
+        let params = IntegrationParameters {
+            normalized_max_linear_velocity: crate::space::FASTEST,
+            ..IntegrationParameters::default()
+        };
         let (collision_tx, collisions) = channel();
         let (force_tx, _forces) = channel();
-        let mut bodies = RigidBodySet::new();
-        let anchor = bodies.insert(RigidBodyBuilder::fixed().build());
         Self {
             pipeline: PhysicsPipeline::new(),
             islands: IslandManager::new(),
             broad_phase: DefaultBroadPhase::new(),
-            narrow_phase: NarrowPhase::new(),
+            narrow_phase: NarrowPhase::with_query_dispatcher(crate::voxels::dispatcher()),
             impulse_joints: ImpulseJointSet::new(),
             multibody_joints: MultibodyJointSet::new(),
             ccd: CCDSolver::new(),
             params,
             config: SimConfig::default(),
-            bodies,
+            bodies: RigidBodySet::new(),
             colliders: Colliders::default(),
             owner_body: HashMap::new(),
             collider_info: HashMap::new(),
-            anchor,
             weights: HashMap::new(),
             layers: Layers::default(),
             surfaces: Surfaces::default(),
@@ -228,11 +238,17 @@ impl Default for Sim {
             reaches: HashMap::new(),
             steps: 0,
             walking: HashMap::new(),
+            stands: Stands::new(),
             ground: Ground::default(),
+            loose: Loose::default(),
+            floating: Floating::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
-            gravity: GRAVITY,
+            space: Space::default(),
+            told: Gravity::default(),
+            gravity: Gravity::default(),
+            pushed: Vec::new(),
             collisions,
             collector: ChannelEventCollector::new(collision_tx, force_tx),
             contacts: Vec::new(),
@@ -243,12 +259,12 @@ impl Default for Sim {
 }
 
 impl Sim {
-    /// A simulation under `gravity`.
+    /// One whose bodies all fall with `gravity`.
+    #[cfg(test)]
     pub fn with_gravity(gravity: [f32; 3]) -> Self {
-        Self {
-            gravity,
-            ..Self::default()
-        }
+        let mut sim = Self::default();
+        sim.pull(Gravity::level(gravity.map(f64::from).into()));
+        sim
     }
 
     /// Step as `config` says from the next run on.
@@ -297,16 +313,60 @@ impl Sim {
         result
     }
 
+    /// The scene's gravity from now on.
+    pub fn pull(&mut self, gravity: Gravity) {
+        self.gravity = gravity.clone();
+        self.told = gravity;
+    }
+
     /// Note that `owner`'s body appeared or disappeared; behaviors that
     /// depend on it reconnect in `settle`.
     pub fn mark_dirty(&mut self, owner: Entity) {
         self.dirty.insert(owner);
     }
 
-    /// Insert a body for `owner` and remember it.
-    pub fn insert_body(&mut self, owner: Entity, mut body: RigidBody) -> RigidBodyHandle {
+    /// Insert a body that is no object's at `at`, which sleeps as the project
+    /// says.
+    pub fn insert_free(&mut self, at: &At, mut body: RigidBody) -> RigidBodyHandle {
         apply_sleeping(self.config, &mut body);
-        let handle = self.bodies.insert(body);
+        self.insert_at(at, body)
+    }
+
+    /// Insert `body` at `at`.
+    pub fn insert_at(&mut self, at: &At, mut body: RigidBody) -> RigidBodyHandle {
+        let group = self.space.group_at(at.position);
+        body.set_position(self.space.pose(group, at), false);
+        body.user_data = group.tag(body.user_data);
+        self.bodies.insert(body)
+    }
+
+    /// Where `body` is in the world, and where it goes: another place than
+    /// where it is for a kinematic one on its way.
+    pub fn at(&self, body: &RigidBody) -> At {
+        self.space.at(Group::of(body.user_data), body.position())
+    }
+
+    /// Put `handle` at `at` at once.
+    pub fn put(&mut self, handle: RigidBodyHandle, at: &At) {
+        if let Some(body) = self.bodies.get_mut(handle) {
+            let group = Group::of(body.user_data);
+            let to = self.space.moved(group, at.position);
+            body.set_position(self.space.pose(to, at), true);
+            self.colliders.touch_body(body);
+            if to != group {
+                body.user_data = to.tag(body.user_data);
+                for &collider in body.colliders() {
+                    if let Some(collider) = self.colliders.raw().get_mut(collider) {
+                        dress(collider, to);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Insert a body for `owner` at `at` and remember it.
+    pub fn insert_body(&mut self, owner: Entity, at: &At, body: RigidBody) -> RigidBodyHandle {
+        let handle = self.insert_free(at, body);
         self.owner_body.insert(owner, handle);
         self.mark_dirty(owner);
         handle
@@ -321,16 +381,25 @@ impl Sim {
                 self.colliders.touch_body(body);
             }
             self.walking.remove(&handle);
-            self.bodies.remove(
-                handle,
-                &mut self.islands,
-                self.colliders.raw(),
-                &mut self.impulse_joints,
-                &mut self.multibody_joints,
-                false,
-            );
+            self.remove_with(handle, false);
             self.mark_dirty(owner);
         }
+    }
+
+    /// Remove a body that is no object's, and its colliders with it.
+    pub fn remove(&mut self, handle: RigidBodyHandle) {
+        self.remove_with(handle, true);
+    }
+
+    fn remove_with(&mut self, handle: RigidBodyHandle, colliders: bool) {
+        self.bodies.remove(
+            handle,
+            &mut self.islands,
+            self.colliders.raw(),
+            &mut self.impulse_joints,
+            &mut self.multibody_joints,
+            colliders,
+        );
     }
 
     /// `body` weighs what `weight` says.
@@ -380,6 +449,55 @@ impl Sim {
         }
     }
 
+    /// Pushes `body` with `force` (N) for one step. `wakes`: one that is
+    /// about to rest does not.
+    pub fn push(&mut self, body: RigidBodyHandle, force: Vector, wakes: bool) {
+        if let Some(on) = self.bodies.get_mut(body) {
+            on.add_force(force, wakes);
+            self.pushed.push(body);
+        }
+    }
+
+    /// [`Self::push`] at `point`, which wakes nothing.
+    pub fn push_at(&mut self, body: RigidBodyHandle, force: Vector, point: Vector) {
+        if let Some(on) = self.bodies.get_mut(body) {
+            on.add_force_at_point(force, point, false);
+            self.pushed.push(body);
+        }
+    }
+
+    /// Turns `body`, which is pushed already, with `torque` (N m) for one step.
+    pub fn twist(&mut self, body: RigidBodyHandle, torque: Vector) {
+        if let Some(on) = self.bodies.get_mut(body) {
+            on.add_torque(torque, false);
+        }
+    }
+
+    /// Gives every body its gravity for the next step; returns what the
+    /// solver gives them all, which is all of it where no planet pulls.
+    fn gravitate(&mut self) -> Vector {
+        if self.gravity.is_uniform() {
+            return single(self.gravity.level);
+        }
+        let falling: Vec<_> = self
+            .islands
+            .active_bodies()
+            .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
+            .filter(|(_, body)| body.is_dynamic())
+            .map(|(handle, body)| {
+                let at = self
+                    .space
+                    .world(Group::of(body.user_data), body.center_of_mass());
+                let pull = single(self.gravity.at(at));
+                (handle, pull * (body.mass() * body.gravity_scale()))
+            })
+            .collect();
+        for (handle, force) in falling {
+            self.push(handle, force, false);
+        }
+        Vector::ZERO
+    }
+
     /// The colliders of the bodies that are awake move in a step.
     pub fn touch_awake(&mut self) {
         for handle in self.islands.active_bodies() {
@@ -393,6 +511,28 @@ impl Sim {
     pub fn remove_collider(&mut self, handle: ColliderHandle) {
         self.colliders
             .remove(handle, &mut self.islands, &mut self.bodies, true);
+    }
+
+    /// Wakes what touches `body`, which is about to change or go.
+    pub fn wake_around(&mut self, body: RigidBodyHandle) {
+        let own = self.bodies.get(body).map_or(&[][..], RigidBody::colliders);
+        let touching: Vec<_> = own
+            .iter()
+            .flat_map(|&own| {
+                self.narrow_phase
+                    .contact_pairs_with(own)
+                    .filter(|pair| pair.has_any_active_contact())
+                    .map(move |pair| {
+                        if pair.collider1 == own {
+                            pair.collider2
+                        } else {
+                            pair.collider1
+                        }
+                    })
+            })
+            .filter_map(|collider| self.colliders.get(collider)?.parent())
+            .collect();
+        self.wake(touching.into_iter());
     }
 
     /// Wake `bodies`.
@@ -414,16 +554,11 @@ impl Sim {
     pub fn scene(&mut self) -> Arc<Snapshot> {
         profiling::profile_scope!("Physics::Snapshot");
         let touched = self.colliders.take_touched();
-        if !touched.is_empty() {
-            // Not held here, it is free to be changed unless someone else has it.
-            self.scene = Arc::default();
-            let mut publisher = std::mem::take(&mut self.publisher);
-            if let Some(scene) = publisher.publish(self, &touched) {
-                self.scene = scene;
-            }
-            self.publisher = publisher;
-            self.unshown = true;
-        }
+        let mut publisher = std::mem::take(&mut self.publisher);
+        let mut scene = std::mem::take(&mut self.scene);
+        self.unshown |= publisher.publish(self, &touched, &mut scene);
+        self.publisher = publisher;
+        self.scene = scene;
         Arc::clone(&self.scene)
     }
 
@@ -494,8 +629,10 @@ impl Sim {
             }
         }
         if count > 0 {
-            let point = point / count as f32;
-            impact.point = [point.x, point.y, point.z].map(f64::from);
+            let point = self
+                .space
+                .world(Group::of(first.user_data), point / count as f32);
+            impact.point = point.to_array();
         }
         // The manifold's normal points from the first collider to the second.
         let into_a = if pair.collider1 == a {
@@ -510,11 +647,11 @@ impl Sim {
         let point = DVec3::from_array(impact.point);
         impact.surfaces = [(a, out[0]), (b, out[1])].map(|(handle, out)| {
             let collider = self.colliders.get(handle);
-            if let Some(ground) = collider.and_then(|c| self.ground.source_of(c)) {
-                return surface_of(&**ground, point, out);
-            }
-            let info = self.collider_info.get(&handle);
-            info.map_or(SurfaceType::Default, |info| info.surface).id()
+            let ground = collider.and_then(|c| self.ground.surface(c, point, out));
+            ground.unwrap_or_else(|| {
+                let info = self.collider_info.get(&handle);
+                info.map_or(SurfaceType::Default, |info| info.surface).id()
+            })
         });
         impact
     }
@@ -538,7 +675,9 @@ impl Sim {
             .filter(|body| body.is_dynamic());
         let Some(body) = body else { return 0.0 };
         let mass = &body.mass_properties();
-        let [point, normal] = [impact.point, impact.normal].map(|v| vector(simulated(v)));
+        let group = Group::of(body.user_data);
+        let point = self.space.local(group, impact.point.into());
+        let normal = single(impact.normal.into());
         let turn = (point - body.center_of_mass()).cross(normal);
         let along = normal.dot(mass.effective_inv_mass * normal);
         f64::from(along + turn.dot(mass.effective_world_inv_inertia * turn))
@@ -570,6 +709,14 @@ impl Sim {
 
         drivers::gather(self);
         let dt = dt.clamp(0.0, 0.25);
+        Space::settle(self, dt);
+        let mut ground = std::mem::take(&mut self.ground);
+        ground.aim(self, self.accumulator + dt);
+        self.ground = ground;
+        let mut loose = std::mem::take(&mut self.loose);
+        loose.follow(self, dt);
+        self.loose = loose;
+        Space::settle_moved(self);
         let mut ground = std::mem::take(&mut self.ground);
         let ready = ground.ready(self, self.accumulator + dt);
         self.ground = ground;
@@ -585,14 +732,26 @@ impl Sim {
             self.accumulator -= step_seconds;
             steps += 1;
             profiling::profile_scope!("Physics::Step");
+            for handle in self.pushed.drain(..) {
+                if let Some(body) = self.bodies.get_mut(handle) {
+                    body.reset_forces(false);
+                    body.reset_torques(false);
+                }
+            }
             for behavior in behaviors {
                 if let Some(before) = behavior.before_step {
                     before(self, &mut out);
                 }
             }
+            let mut ground = std::mem::take(&mut self.ground);
+            ground.step(self, step_seconds);
+            ground.draw_along(&self.told.wells, &mut self.gravity.wells);
+            self.ground = ground;
+            let gravity = self.gravitate();
+            Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
             self.pipeline.step(
-                vector(self.gravity),
+                gravity,
                 &self.params,
                 &mut self.islands,
                 &mut self.broad_phase,
@@ -602,7 +761,7 @@ impl Sim {
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
-                &(),
+                &Hooks(&self.stands),
                 &self.collector,
             );
             self.steps += 1;
@@ -620,6 +779,7 @@ impl Sim {
                     after(self, seconds, &mut out);
                 }
             }
+            self.loose.report(self);
         }
         out
     }
@@ -631,13 +791,13 @@ mod settings_tests {
 
     fn falling_body(sim: &mut Sim, can_sleep: bool) -> RigidBodyHandle {
         let body = RigidBodyBuilder::dynamic().can_sleep(can_sleep).build();
-        sim.insert_body(Entity::DANGLING, body)
+        sim.insert_body(Entity::DANGLING, &At::upright([0.0; 3]), body)
     }
 
     #[test]
     fn the_step_rate_and_the_step_limit_decide_how_much_one_run_simulates() {
         let height = |config: SimConfig| {
-            let mut sim = Sim::with_gravity([0.0, -10.0, 0.0]);
+            let mut sim = Sim::default();
             sim.configure(config);
             let handle = falling_body(&mut sim, true);
             sim.bodies[handle].set_additional_mass(1.0, true);

@@ -147,6 +147,11 @@ there over a fraction of a second. While it has
 `pulsar_scene_model::motion::Mirrored` (another machine moves it) it stays where
 it is put, and only its size and `grounded` are its own.
 
+It stands along the up of where it is (below). Where that is not the level's,
+its object has `pulsar_scene_model::motion::Stance`, the turn from standing
+level; `desired_velocity` stays a velocity in the world. Ground that moves takes
+it along and turns it, in the air too while that ground's pull holds it.
+
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
@@ -333,6 +338,10 @@ it before every fixed step, on its own thread:
   the last step left it (`StepScene`), and answers with impulses (`StepPush`).
   They are applied together when every driver has answered, after the force
   fields, in the order of the drivers' names.
+  A driven body gets the step's gravity at once, with them: what a driver holds
+  up stands still. (`Step::gravity` is the level's; a planet's pull is not in it.)
+- A cylinder swept onto a face it lies along says the middle of what it touches,
+  and an end only once it tips.
 
 An impulse with `wake: false` lets a body that is only held up come to rest, and
 does nothing to one that rests. A body that follows its object (`Kinematic`, a
@@ -379,12 +388,59 @@ world; the simulation follows them through SceneDB's change journals.
 **Ground of other plugins.** What else is solid in the scene (a voxel terrain)
 comes through the engine's `pulsar_solids` contract, so physics names no kind of
 ground (`ground.rs`). A source cuts its surface into blocks of triangles; only
-the blocks around dynamic bodies and characters are fixed colliders. A block
+the blocks around dynamic bodies and characters are colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
-loading, the run waits (at most 30 s), so nothing falls through. What hits it is
-told whose it is and what it is made of where it was hit (`Hit`, and what a ray
-or a sweep finds): the terrain's object, and "wood" on planks.
+loading, or a source that is still being made will be there
+(`SolidSource::coming`), the run waits (at most 30 s), so nothing falls through.
+What hits it is told whose it is and what it is made of where it was hit (`Hit`,
+and what a ray or a sweep finds): the terrain's object, and "wood" on planks.
+
+Blocks are in their source's own frame, and hang on a few bodies that are where
+the source is (`SolidSource::frame`), so a planet moves without asking for a block again. It
+goes toward where the scene last had it at a steady speed (`motion.rs`), which
+rubs along what lies on it. Results for what is on moving ground say where on it
+(`Ride`), and the driver puts it there in every frame: the simulation is a little
+behind the scene, and the two must not part on screen. Ground put too far away to
+go there takes what is on it with it.
+
+**Bodies of other plugins.** What moves but is no object (the rocks of an
+asteroid field, what broke off a terrain) comes through `pulsar_solids::loose` (`loose.rs`). A body enters
+the simulation when something that moves comes near it, with a voxel collider
+made from its cells and shared by every body of its shape and size, and leaves a
+second after nothing is near. One that only turns moves nothing, so a field of
+thousands costs what is near a player or a rock that was hit. What falls by itself is in
+until it lies still, in a level with no physics component too, and waits for the
+ground it broke off to be read again. The collision library has no contact of
+voxels with a mesh, so `voxels.rs` adds it: each triangle near a body is met by
+its voxels, held to the side on which the mesh is solid. After each run its
+source hears where it is; a query finds only those in the simulation.
+
+**Gravity and space.** Which way is down is the engine's `pulsar_gravity`: the
+level's one direction, and what pulls toward its own centre. Rapier counts in
+`f32`, so what is more than 8 km from the level's origin is simulated in groups,
+each near the simulation's own origin and apart from the others (`space.rs`).
+Bodies less than a kilometre apart are in one group. A level around its origin has
+one group and pays nothing.
+
+**Water.** Where water is comes from the engine's `pulsar_liquids`; physics names
+no kind of water. `floating.rs` cuts a shape into at most 64 cells, once. Those
+under the surface push up with the weight of the water they take the place of,
+each where it is, so a crate rights itself and a raft lists under a load. The
+water also slows what moves through it, along each of the body's own axes. Both
+are taken as they will be at the end of the step, so foam of a thousandth of the
+water's weight floats still too. Nothing far from water costs more than a look.
+What sleeps in water wakes when the water rises, falls or starts to flow.
+
+A character controller goes along with whatever moves under it, a raft or a crate as
+much as a lift, and keeps that speed when it jumps off. On a dynamic body it weighs
+its `mass`, where it stands, and does not press on it otherwise: a body that moves by
+position presses as hard as it takes (`space::Hooks`).
+
+A character controller with `swims` on swims where 0.7 of its height is under,
+and rests with its head out. `water_depth` says how deep its feet are, `swimming`
+that it swims, and going up against something that is no more than 0.8 m over the
+water it climbs out onto it. The waves do not lift anything yet.
 
 **Lifecycle owns existence, journals own mutation.** The five simulated
 components (body, collider, joint, character controller, force field)
@@ -480,12 +536,16 @@ stops with the last component and with the session.
   (`helio_frame_api::collision`), which no effect filters by.
 - Script vectors are 32-bit, so a script's query is exact to about a millimetre
   ten kilometres from the origin; Rust's are 64-bit, but the simulation is not.
-- Rays, sweeps and overlaps meet other plugins' ground only where a body or a
-  character is near it, since only there it is a collider.
+- Rays meet other plugins' ground and loose bodies at any distance, asking them
+  (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
+  overlaps meet them only where a body or a character is near, since only there
+  they are colliders.
 - Object scale and parent transforms are ignored; bodies use the object's
-  own `Transform`.
-- A body's place is `f32`: 10 km from the world's origin it is good to a
-  millimetre, 1,000 km from it to 6 cm.
+  own `Transform`. So a still body is not part of a planet that moves.
+- On ground that goes at hundreds of metres a second, or turns once in a few
+  minutes, bodies creep by up to a few centimetres a second and never sleep.
+- A piloted character's stands are places in the world, so going back to one on
+  ground that has moved since puts it beside where it stood.
 - `push_dynamic_bodies` on the character controller is not implemented.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
@@ -500,6 +560,10 @@ stops with the last component and with the session.
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
+| `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
+| `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
+| `src/motion.rs` | How ground that moves goes through a run |
+| `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |
 | `src/physics_events.rs` | The `physics` event namespace |

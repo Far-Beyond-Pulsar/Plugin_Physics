@@ -3,11 +3,12 @@
 use std::collections::{HashMap, HashSet};
 
 use engine_class_derive::{engine_class, world_component};
+use glam::DVec3;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
-use pulsar_world_registry::pulsar_scene_model::motion::Mirrored;
+use pulsar_world_registry::pulsar_scene_model::motion::{Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
-    Orders, Piloted, Stand, Step, STEP_SECONDS,
+    Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
@@ -21,9 +22,11 @@ use crate::behavior::{
     read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
+use crate::ground::Ride;
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{array, euler_degrees_from_quat, pose, simulated, vector};
+use crate::math::{single, vector, At};
 use crate::sim::{ColliderInfo, Sim};
+use crate::space::{is_in, Group};
 
 /// The class name scripts and level files use.
 pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent";
@@ -31,6 +34,7 @@ pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent"
 #[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
 #[category("Capsule", category_color = "#FF6B6B")]
 #[category("Movement", category_color = "#F4C542")]
+#[category("Water", category_color = "#4A90D9")]
 #[category("Motion", category_color = "#4ECDC4")]
 #[serde(default)]
 pub struct CharacterControllerComponent {
@@ -71,19 +75,31 @@ pub struct CharacterControllerComponent {
     /// gains speed by its mass, so a heavy crate is slow to get going.
     #[property(min = 0.0, max = 1000000.0, step = 10.0, category = "Movement")]
     pub push_force: f32,
-    /// Where the controller should move, in metres per second (horizontal
-    /// walking; scripts write it every frame). Gravity and jumping act on
-    /// `vertical_velocity`, not here.
+    /// Swims where water reaches its chest: it goes up and down as
+    /// `desired_velocity` says, and floats with its head out when that says
+    /// neither. Off: it walks on the floor under water.
+    #[property(category = "Water")]
+    pub swims: bool,
+    /// Where the controller should move in the world, in metres per second
+    /// (walking over the ground; scripts write it every frame). Gravity and
+    /// jumping act on `vertical_velocity`, not here.
     #[property(category = "Motion")]
     pub desired_velocity: [f32; 3],
-    /// Vertical speed in metres per second. Gravity changes it; set it
-    /// positive to jump. Zeroed while grounded and falling.
+    /// Speed away from the ground in metres per second. Gravity changes it;
+    /// set it positive to jump. Zeroed while grounded and falling.
     #[property(min = -1000.0, max = 1000.0, step = 0.1, category = "Motion")]
     pub vertical_velocity: f32,
     /// Whether the controller stood on ground after its last move (written
     /// by the simulation).
     #[property(category = "Motion")]
     pub grounded: bool,
+    /// How far its feet are under water, metres; 0 out of it (written by the
+    /// simulation).
+    #[property(min = 0.0, max = 100000.0, step = 0.1, category = "Motion")]
+    pub water_depth: f32,
+    /// Whether it swims (written by the simulation).
+    #[property(category = "Motion")]
+    pub swimming: bool,
     /// The capsule's height now (written by the simulation): `height`, or
     /// less while something overhead keeps it from growing to that.
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Motion")]
@@ -107,9 +123,12 @@ impl Default for CharacterControllerComponent {
             push_dynamic_bodies: true,
             mass: 80.0,
             push_force: 600.0,
+            swims: true,
             desired_velocity: [0.0; 3],
             vertical_velocity: 0.0,
             grounded: false,
+            water_depth: 0.0,
+            swimming: false,
             capsule_height: 1.8,
             guided: false,
         }
@@ -140,7 +159,8 @@ impl Size {
         self.height * 0.5 - self.radius
     }
 
-    /// The capsule standing on the point `feet` below the object's origin.
+    /// The capsule standing on the point `feet` below the object's origin, as
+    /// its body has it: +Y is up.
     fn standing(&self, feet: f32) -> Capsule {
         let low = Vector::Y * (self.radius - feet);
         Capsule::new(
@@ -166,9 +186,9 @@ declare_events! {
 }
 
 impl CharacterControllerComponent {
-    fn controller(&self) -> KinematicCharacterController {
+    fn controller(&self, up: Vector) -> KinematicCharacterController {
         KinematicCharacterController {
-            up: Vector::Y,
+            up,
             offset: CharacterLength::Absolute(self.skin_width.max(0.001)),
             slide: true,
             autostep: (self.step_height > 0.0).then(|| CharacterAutostep {
@@ -200,6 +220,8 @@ struct Tracked {
     /// started with. A change of size keeps it, so the object (its mesh, its
     /// camera) does not jump when the capsule gets shorter.
     feet: f32,
+    /// How it is turned from standing level in the level ([`Stance`]).
+    stance: Rotation,
     /// Vertical speed the simulation carries between runs. A component
     /// value that is neither the last one the simulation reported nor the
     /// one it last held was set by a script (a jump) and wins.
@@ -212,11 +234,143 @@ struct Tracked {
     grounded: bool,
     /// The vertical speed of its last move, before what it landed on took it.
     fell: f32,
+    /// How far its feet were under water in its last move, and whether it swam.
+    water_depth: f32,
+    swimming: bool,
     /// The kinematic body it stood on after its last move.
     platform: Option<RigidBodyHandle>,
+    /// Where it was then, in the world: put elsewhere, it stands there no more.
+    stood: DVec3,
+    /// How fast what it jumped or fell off took it along, m/s.
+    drift: Vector,
     pilot: Option<Pilot>,
     /// Another machine moves it ([`Mirrored`]), this fast.
     mirrored: Option<[f32; 3]>,
+}
+
+/// How fast a controller turns to a new up, radians per second.
+const TURNS: f32 = 3.0;
+/// A smaller turn than this waits until there is more of it, radians.
+const LEAST_TURN: f32 = 1.0e-5;
+
+/// A controller swims where this share of its height is under water, and
+/// floats at rest with this share under.
+const SWIMS: f32 = 0.7;
+const FLOATS: f32 = 0.85;
+/// How fast it comes up, and how fast it goes the last bit, a second of the way
+/// left, m/s and 1/s.
+const COMES_UP: f32 = 0.6;
+const SETTLES: f32 = 5.0;
+/// Stroking up against something, it climbs out where that is at most this far
+/// over the water, m, and gets this far over it.
+const CLIMBS: f32 = 0.8;
+const CLEARS: f32 = 0.15;
+/// How much of the difference to the speed it swims at is gone in a second.
+/// Something that falls in at 20 m/s stops after 5 m.
+const WATER_SLOWS: f32 = 4.0;
+
+impl Tracked {
+    fn up(&self) -> Vector {
+        self.stance * Vector::Y
+    }
+}
+
+/// The water a controller is in.
+struct Afloat {
+    /// How far its feet are under the surface.
+    depth: f32,
+    swims: bool,
+    flow: Vector,
+}
+
+/// The water a controller at `position` is in, if any.
+fn water(sim: &Sim, t: &Tracked, group: Group, position: &Pose) -> Option<Afloat> {
+    if sim.floating.waters.is_empty() {
+        return None;
+    }
+    let feet = position.translation - t.up() * t.feet;
+    let wet = sim.floating.waters.at(sim.space.world(group, feet))?;
+    let depth = wet.depth as f32;
+    (depth > 0.0).then(|| Afloat {
+        depth,
+        swims: t.cfg.swims && depth > SWIMS * t.capsule.height,
+        flow: single(wet.flow),
+    })
+}
+
+/// The vertical speed after `seconds` of swimming, `now` before, for one that
+/// wants to go up at `wanted`. It does not get higher than it floats.
+fn swum(t: &Tracked, depth: f32, now: f32, wanted: f32, seconds: f32) -> f32 {
+    let highest = (depth - FLOATS * t.capsule.height) * SETTLES;
+    let target = if wanted == 0.0 {
+        highest.clamp(-COMES_UP, COMES_UP)
+    } else {
+        wanted.min(highest)
+    };
+    target + (now - target) * (-WATER_SLOWS * seconds).exp()
+}
+
+/// How high over a swimmer's feet the ground is that it has in front of it, going
+/// along `ahead`, if it can stand there and it is at most `most` up.
+fn ledge(
+    t: &Tracked,
+    queries: &QueryPipeline<'_>,
+    position: &Pose,
+    ahead: Vector,
+    most: f32,
+) -> Option<f32> {
+    let above = Pose::from_parts(
+        position.translation + t.up() * most + ahead * (2.0 * t.capsule.radius),
+        position.rotation,
+    );
+    let shape = t.capsule.standing(t.feet);
+    let options = ShapeCastOptions {
+        max_time_of_impact: most,
+        ..ShapeCastOptions::default()
+    };
+    let (_, hit) = queries.cast_shape(&above, -t.up(), &shape, options)?;
+    let level = t.cfg.slope_limit_degrees.to_radians().cos();
+    let stands = hit.time_of_impact > 0.0 && hit.normal1.dot(t.up()) > level;
+    stands.then_some(most - hit.time_of_impact)
+}
+
+/// Where down is for something in `group`: which way it is pulled.
+fn pull(sim: &Sim, group: Group, at: Vector) -> Vector {
+    single(sim.gravity.at(sim.space.world(group, at)))
+}
+
+/// The turn from `up` toward where gravity says up is at `at`, by at most
+/// `most` radians; none where nothing pulls or it is there.
+fn turn_up(sim: &Sim, up: Vector, at: DVec3, most: f32) -> Option<Rotation> {
+    let target = single(sim.gravity.up(at)?);
+    let axis = up.cross(target);
+    let angle = axis.length().atan2(up.dot(target));
+    if angle < LEAST_TURN {
+        return None;
+    }
+    // Any way round when it is upside down.
+    let axis = axis
+        .try_normalize()
+        .unwrap_or_else(|| up.any_orthonormal_vector());
+    Some(Rotation::from_axis_angle(axis, angle.min(most)))
+}
+
+/// Turn a controller at `position` toward the up there.
+fn stand_up(sim: &Sim, t: &mut Tracked, group: Group, position: &mut Pose, most: f32) {
+    let at = sim.space.world(group, position.translation);
+    if let Some(turn) = turn_up(sim, t.up(), at, most) {
+        t.stance = (turn * t.stance).normalize();
+        position.rotation = (turn * position.rotation).normalize();
+    }
+}
+
+/// `at`, turned so that its own +Y is `up`.
+fn upright(at: At, up: Vector) -> At {
+    let turn = Rotation::from_rotation_arc((at.rotation * Vector::Y).normalize(), up);
+    At {
+        rotation: (turn * at.rotation).normalize(),
+        ..at
+    }
 }
 
 /// A controller that moves by the steps of a player over the network
@@ -226,7 +380,7 @@ struct Pilot {
     orders: Orders,
     /// The newest step it took: those up to it are taken again.
     newest: u32,
-    /// Its speed over the ground, x and z.
+    /// Its speed over the ground, x and z as if it stood level.
     velocity: [f32; 2],
     /// Where it is shown, seen from where it is: after it went back it is
     /// brought there smoothly.
@@ -383,16 +537,12 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
         for row in rows.upsert {
             if let Some(t) = state.controllers.get_mut(&row.instance) {
                 if row.moved {
-                    if let Some(body) = sim
-                        .owner_body
-                        .get(&row.owner)
-                        .and_then(|&h| sim.bodies.get_mut(h))
-                    {
-                        body.set_position(
-                            pose(simulated(row.transform.position), row.transform.rotation),
-                            true,
-                        );
-                        sim.colliders.touch_body(body);
+                    let at = At::of(&row.transform);
+                    if let Some(turn) = turn_up(sim, t.up(), at.position, f32::MAX) {
+                        t.stance = (turn * t.stance).normalize();
+                    }
+                    if let Some(&body) = sim.owner_body.get(&row.owner) {
+                        sim.put(body, &upright(at, t.up()));
                     }
                     if let Some(pilot) = &mut t.pilot {
                         pilot.offset = Vector::ZERO;
@@ -415,18 +565,18 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
             if sim.owner_body.contains_key(&row.owner) {
                 continue;
             }
-            let body = RigidBodyBuilder::kinematic_position_based()
-                .pose(pose(
-                    simulated(row.transform.position),
-                    row.transform.rotation,
-                ))
-                .build();
-            let body = sim.insert_body(row.owner, body);
-            sim.walking
-                .insert(body, vector([0.0, row.cfg.vertical_velocity, 0.0]));
+            let at = At::of(&row.transform);
+            let stance = turn_up(sim, Vector::Y, at.position, f32::MAX);
+            let stance = stance.unwrap_or(Rotation::IDENTITY);
+            let up = stance * Vector::Y;
+            let body = RigidBodyBuilder::kinematic_position_based().build();
+            let body = sim.insert_body(row.owner, &upright(at, up), body);
+            sim.walking.insert(body, up * row.cfg.vertical_velocity);
             let capsule = row.cfg.capsule();
             let feet = capsule.height * 0.5;
-            let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet))).build();
+            let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet)))
+                .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS)
+                .build();
             let handle = sim
                 .colliders
                 .insert_with_parent(collider, body, &mut sim.bodies);
@@ -444,12 +594,17 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 collider: handle,
                 capsule,
                 feet,
+                stance,
                 vertical: row.cfg.vertical_velocity,
                 vertical_token: row.cfg.vertical_velocity,
                 vertical_seen: row.cfg.vertical_velocity,
                 grounded: row.cfg.grounded,
                 fell: 0.0,
+                water_depth: 0.0,
+                swimming: false,
                 platform: None,
+                stood: DVec3::ZERO,
+                drift: Vector::ZERO,
                 pilot: None,
                 mirrored: None,
                 cfg: row.cfg,
@@ -460,17 +615,36 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
     });
 }
 
+/// What is in `group`.
+fn in_group(group: Group) -> impl Fn(ColliderHandle, &Collider) -> bool {
+    move |_, collider| is_in(collider, group)
+}
+
 /// What stops a controller: the solid colliders its layer collides with.
 /// Triggers are walked through, not into.
-fn walls(sim: &Sim, t: &Tracked, body: RigidBodyHandle) -> QueryFilter<'static> {
+fn walls<'a>(
+    sim: &Sim,
+    t: &Tracked,
+    body: RigidBodyHandle,
+    here: &'a dyn Fn(ColliderHandle, &Collider) -> bool,
+) -> QueryFilter<'a> {
     let groups = sim
         .colliders
         .get(t.collider)
         .map_or_else(InteractionGroups::all, Collider::collision_groups);
-    QueryFilter::default()
-        .exclude_rigid_body(body)
-        .exclude_sensors()
-        .groups(groups)
+    QueryFilter {
+        predicate: (!sim.space.is_simple()).then_some(here),
+        ..QueryFilter::default()
+            .exclude_rigid_body(body)
+            .exclude_sensors()
+            .groups(groups)
+    }
+}
+
+fn group_of(sim: &Sim, body: RigidBodyHandle) -> Group {
+    sim.bodies
+        .get(body)
+        .map_or(Group::HOME, |body| Group::of(body.user_data))
 }
 
 /// Give a controller at `position` the capsule `wanted`, if that fits there.
@@ -488,7 +662,8 @@ fn resize(sim: &mut Sim, t: &mut Tracked, handle: RigidBodyHandle, position: &Po
         room.radius -= gap;
         room.segment.b.y += gap;
         let dispatcher = DefaultQueryDispatcher;
-        let filter = walls(sim, t, handle);
+        let here = in_group(group_of(sim, handle));
+        let filter = walls(sim, t, handle, &here);
         let queries =
             sim.broad_phase
                 .as_query_pipeline(&dispatcher, &sim.bodies, &sim.colliders, filter);
@@ -506,25 +681,27 @@ fn set_capsule(sim: &mut Sim, t: &mut Tracked, size: Size) {
     }
 }
 
-/// Push the dynamic bodies a controller walked into this run.
+/// Push the dynamic bodies a controller walked into this run, at `velocity`
+/// over ground that goes at `ground`.
 ///
 /// Rapier's own push tops a body up to the character's speed on every run,
 /// whatever its mass, so a crate of half a tonne moves like a ball. Here each
 /// body gets the impulse that would bring it to the character's walking speed
 /// (shared by the two masses), but never more than `push_force` over the
-/// run: friction and mass then decide how far it goes. The push is
-/// horizontal, at the character's side, so a box can tip and a ball rolls.
+/// run: friction and mass then decide how far it goes. The push is along the
+/// ground, at the character's side, so a box can tip and a ball rolls.
 fn push(
     sim: &mut Sim,
     cfg: &CharacterControllerComponent,
-    velocity: Vector,
+    up: Vector,
+    (velocity, ground): (Vector, Vector),
     hits: &[CharacterCollision],
     seconds: f32,
 ) {
     if cfg.mass <= 0.0 || cfg.push_force <= 0.0 || seconds <= 0.0 {
         return;
     }
-    let walk = Vector::new(velocity.x, 0.0, velocity.z);
+    let walk = velocity.reject_from_normalized(up);
     let mut pushed: HashSet<RigidBodyHandle> = HashSet::new();
     for hit in hits {
         let Some(collider) = sim.colliders.get(hit.handle) else {
@@ -543,7 +720,7 @@ fn push(
         }
         // The hit's normal is the obstacle's, facing the character; the push
         // runs the other way.
-        let normal = -Vector::new(hit.hit.normal1.x, 0.0, hit.hit.normal1.z);
+        let normal = -hit.hit.normal1.reject_from_normalized(up);
         // Standing on it, or touching it from above: no push.
         if normal.length() < 0.3 {
             continue;
@@ -559,13 +736,11 @@ fn push(
         let centre = hit.character_pos.translation;
         let side = centre + normal * cfg.radius.max(0.01);
         let mass_centre = body.center_of_mass();
-        let height = centre.y.clamp(bounds.mins.y, bounds.maxs.y);
-        let point = Vector::new(
-            side.x,
-            mass_centre.y + 0.5 * (height - mass_centre.y),
-            side.z,
-        );
-        let shortfall = speed - body.velocity_at_point(point).dot(normal);
+        let (middle, half) = (bounds.center().dot(up), bounds.half_extents().dot(up.abs()));
+        let height = centre.dot(up).clamp(middle - half, middle + half);
+        let level = mass_centre.dot(up);
+        let point = side.reject_from_normalized(up) + up * (level + 0.5 * (height - level));
+        let shortfall = speed - (body.velocity_at_point(point) - ground).dot(normal);
         if shortfall <= 0.0 {
             continue;
         }
@@ -580,38 +755,76 @@ fn push(
     }
 }
 
-/// Note where the platforms are before they move.
+/// Where in the world `body` is on its way to: where it was put, if it was.
+fn place(sim: &Sim, body: RigidBodyHandle) -> Option<DVec3> {
+    let at = sim.bodies.get(body)?.next_position().translation;
+    Some(sim.space.world(group_of(sim, body), at))
+}
+
+/// Note where the platforms are before they move, and weigh on them: a raft
+/// goes down under who stands on it, on that side.
 fn before_step(sim: &mut Sim, _out: &mut Output) {
+    sim.stands.clear();
     sim.with_state::<State, _>(|state, sim| {
-        for platform in state.controllers.values().filter_map(|t| t.platform) {
-            if let Some(body) = sim.bodies.get(platform) {
-                state
-                    .platform_starts
-                    .entry(platform)
-                    .or_insert(*body.position());
+        for t in state.controllers.values_mut() {
+            let handle = sim.owner_body.get(&t.owner).copied();
+            t.platform = t.platform.filter(|_| {
+                let at = handle.and_then(|handle| place(sim, handle));
+                at.is_some_and(|at| at.distance(t.stood) < 0.01)
+            });
+            let Some((platform, body)) = t.platform.and_then(|at| Some((at, sim.bodies.get(at)?)))
+            else {
+                continue;
+            };
+            state
+                .platform_starts
+                .entry(platform)
+                .or_insert(*body.position());
+            let stands = handle.and_then(|handle| Some((handle, sim.bodies.get(handle)?)));
+            if let Some((handle, on)) = stands.filter(|_| body.is_dynamic()) {
+                let at = on.position().translation;
+                let weight = pull(sim, group_of(sim, handle), at) * t.cfg.gravity_scale;
+                let feet = at - t.up() * t.feet;
+                sim.push_at(platform, weight * t.cfg.mass, feet);
+                sim.stands.insert(handle, platform);
             }
         }
     });
 }
 
-/// How far the platform under the point `feet` took it in this run's steps,
-/// less what the controller's own move adds for it.
+/// How far the platform under the point `feet` took it in this run's steps, and
+/// how much of that the controller's own move adds.
 ///
-/// Rapier carries a character by the platform's velocity now. A platform
+/// Rapier carries a character by a kinematic platform's velocity now. One
 /// moved by its transform reaches its target in the first step of a run and is
 /// still in the rest, so after two steps or more that velocity is zero.
-fn carry(sim: &Sim, platform: RigidBodyHandle, start: &Pose, feet: Vector, seconds: f32) -> Vector {
-    let Some(body) = sim.bodies.get(platform) else {
-        return Vector::ZERO;
+fn carry(body: &RigidBody, start: &Pose, feet: Vector, seconds: f32) -> (Vector, Vector) {
+    let at = start.inverse_transform_point(feet);
+    let moved = body.position().transform_point(at) - feet;
+    let added = if body.is_kinematic() {
+        body.velocity_at_point(feet) * seconds
+    } else {
+        Vector::ZERO
     };
-    let moved = body
-        .position()
-        .transform_point(start.inverse_transform_point(feet))
-        - feet;
-    moved - body.velocity_at_point(feet) * seconds
+    (moved, added)
 }
 
-/// The kinematic body right under a capsule standing at `position`.
+/// Take a controller at `position` along with the ground that moves under it,
+/// in the air above it too, and turn it as that turns. Returns how far.
+fn go_along(sim: &Sim, t: &mut Tracked, handle: RigidBodyHandle, position: &mut Pose) -> Vector {
+    let Some(motion) = sim.ground.carried(sim, handle) else {
+        return Vector::ZERO;
+    };
+    let from = sim.space.world(group_of(sim, handle), position.translation);
+    let (to, turn) = motion.carried(from);
+    let (by, turn) = (single(to - from), turn.as_quat());
+    position.translation += by;
+    position.rotation = (turn * position.rotation).normalize();
+    t.stance = (turn * t.stance).normalize();
+    by
+}
+
+/// The body that moves right under a capsule standing at `position`.
 fn platform_under(
     sim: &Sim,
     t: &Tracked,
@@ -619,15 +832,16 @@ fn platform_under(
     position: &Pose,
 ) -> Option<RigidBodyHandle> {
     let dispatcher = DefaultQueryDispatcher;
+    let here = in_group(group_of(sim, body));
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
         &sim.bodies,
         &sim.colliders,
-        walls(sim, t, body),
+        walls(sim, t, body, &here),
     );
     let (under, _) = queries.cast_shape(
         position,
-        -Vector::Y,
+        -t.up(),
         &t.capsule.standing(t.feet),
         ShapeCastOptions {
             max_time_of_impact: t.cfg.skin_width.max(0.001) + 0.05,
@@ -635,17 +849,21 @@ fn platform_under(
         },
     )?;
     let platform = sim.colliders.get(under)?.parent()?;
-    let kind = sim.bodies.get(platform)?.body_type();
-    (kind == RigidBodyType::KinematicPositionBased).then_some(platform)
+    (!sim.bodies.get(platform)?.is_fixed()).then_some(platform)
 }
 
 /// One controller's results.
 struct MoveOut {
     owner: Entity,
     instance: Entity,
-    position: [f32; 3],
+    position: [f64; 3],
+    stance: Rotation,
+    /// Where it is on ground that moves.
+    ride: Option<Ride>,
     vertical: f32,
     grounded: bool,
+    water_depth: f32,
+    swimming: bool,
     capsule_height: f32,
     /// Which time a piloted one went back, and how it stood after each step.
     stood: Option<(u32, Vec<(u32, Stand)>)>,
@@ -659,13 +877,16 @@ struct Walk {
     velocity: Vector,
     /// How far what it stands on takes it.
     carried: Vector,
+    /// How fast the ground it is on goes: it was taken along already.
+    ground: Vector,
     seconds: f32,
     /// It pushes what it walks into.
     pushes: bool,
 }
 
 /// Move a controller from `position`, collide, and push. Its vertical speed
-/// and whether it stands on something are kept in `t`. Returns where it is.
+/// and whether it stands on something are kept in `t`, which turns to the up
+/// there. Returns where it is.
 fn walk(
     sim: &mut Sim,
     t: &mut Tracked,
@@ -673,39 +894,78 @@ fn walk(
     position: &Pose,
     walk: &Walk,
 ) -> Pose {
-    let (cfg, seconds) = (&t.cfg, walk.seconds);
+    let seconds = walk.seconds;
+    let group = group_of(sim, handle);
+    let mut position = *position;
+    stand_up(sim, t, group, &mut position, TURNS * seconds);
+    let (cfg, up) = (&t.cfg, t.up());
     if t.grounded && t.vertical < 0.0 {
         t.vertical = 0.0;
     }
-    t.vertical += sim.gravity[1] * cfg.gravity_scale * seconds;
+    let water = water(sim, t, group, &position);
+    let swims = water.as_ref().filter(|water| water.swims);
+    let mut velocity = walk.velocity;
+    let mut controller = cfg.controller(up);
+    if let Some(water) = swims {
+        let wanted = velocity.dot(up);
+        t.vertical = swum(t, water.depth, t.vertical, wanted, seconds);
+        velocity += water.flow - up * wanted;
+        controller.snap_to_ground = None;
+    } else {
+        t.vertical += pull(sim, group, position.translation).dot(up) * cfg.gravity_scale * seconds;
+    }
     t.fell = t.vertical;
-    let desired = (walk.velocity + Vector::Y * t.vertical) * seconds + walk.carried;
+    let desired = (velocity + up * t.vertical) * seconds + walk.carried;
     let shape = t.capsule.standing(t.feet);
     let dispatcher = DefaultQueryDispatcher;
+    let here = in_group(group);
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
         &sim.bodies,
         &sim.colliders,
-        walls(sim, t, handle),
+        walls(sim, t, handle, &here),
     );
     let mut hits = Vec::new();
-    let movement =
-        cfg.controller()
-            .move_shape(seconds, &queries, &shape, position, desired, |hit| {
-                hits.push(hit)
-            });
+    let movement = controller.move_shape(seconds, &queries, &shape, &position, desired, |hit| {
+        hits.push(hit)
+    });
+    // A stroke up beside a boat or a quay takes it out of the water.
+    let level = |v: Vector| v - up * v.dot(up);
+    let ahead = level(walk.velocity).normalize_or_zero();
+    let stopped = level(movement.translation).dot(ahead) < 0.5 * level(desired).dot(ahead);
+    let leap = swims
+        .filter(|_| stopped && t.vertical > COMES_UP)
+        .and_then(|water| ledge(t, &queries, &position, ahead, water.depth + CLIMBS))
+        .map(|height| {
+            let pulls = pull(sim, group, position.translation).length() * cfg.gravity_scale;
+            // The water does not slow it: it has hold of what it climbs on.
+            (2.0 * pulls * (height + CLEARS)).sqrt() * (WATER_SLOWS * seconds).exp()
+        });
     // What it walked into takes the push (the move above only stops
     // at it), applied before the next step.
     if walk.pushes && cfg.push_dynamic_bodies {
-        push(sim, cfg, walk.velocity, &hits, seconds);
+        push(sim, cfg, up, (walk.velocity, walk.ground), &hits, seconds);
     }
+    // Rapier finds no contact right above a seam of two pieces of ground, but
+    // the way down ended there.
+    let steepest = cfg.slope_limit_degrees.to_radians().cos();
+    let landed = || {
+        let mut hits = hits.iter();
+        desired.dot(up) < 0.0 && hits.any(|hit| hit.hit.normal1.dot(up) > steepest)
+    };
+    let grounded = movement.grounded || landed();
     // Landing or hitting a ceiling stops vertical motion.
-    if (movement.grounded && t.vertical < 0.0)
-        || (!movement.grounded && movement.translation.y < desired.y - 1e-4 && t.vertical > 0.0)
+    if (grounded && t.vertical < 0.0)
+        || (!grounded && movement.translation.dot(up) < desired.dot(up) - 1e-4 && t.vertical > 0.0)
     {
         t.vertical = 0.0;
     }
-    t.grounded = movement.grounded;
+    if let Some(leap) = leap {
+        t.vertical = t.vertical.max(leap);
+    }
+    t.grounded = grounded;
+    t.swimming = swims.is_some();
+    t.water_depth = water.map_or(0.0, |water| water.depth);
     Pose::from_parts(
         position.translation + movement.translation,
         position.rotation,
@@ -720,14 +980,20 @@ fn follow(
     pilot: &mut Pilot,
     handle: RigidBodyHandle,
     mut position: Pose,
-    mut carried: Vector,
+    (mut carried, ground): (Vector, Vector),
 ) -> (Pose, Vec<(u32, Stand)>) {
+    let group = group_of(sim, handle);
     let before = position.translation;
     let orders = std::mem::take(&mut pilot.orders);
     pilot.orders.branch = orders.branch;
     let mut went_back = orders.back_to.is_some();
     if let Some(stand) = orders.back_to {
-        position.translation = vector(stand.position);
+        position.translation = sim.space.local(group, stand.position.into());
+        let stance = stand
+            .stance
+            .map_or(Rotation::IDENTITY, Rotation::from_array);
+        position.rotation = (stance * t.stance.inverse() * position.rotation).normalize();
+        t.stance = stance;
         pilot.velocity = stand.velocity;
         (t.vertical, t.grounded) = (stand.vertical, stand.grounded);
         let height = stand.height.max(2.0 * t.capsule.radius);
@@ -750,10 +1016,12 @@ fn follow(
             went_back = false;
             pilot.moved_back(before, position.translation);
         }
-        position = take(sim, t, pilot, handle, position, step, (&mut carried, again));
+        let along = (&mut carried, again, ground);
+        position = take(sim, t, pilot, handle, position, step, along);
         pilot.newest = pilot.newest.max(step.number);
         let stand = Stand {
-            position: array(position.translation),
+            position: sim.space.world(group, position.translation).to_array(),
+            stance: (t.stance != Rotation::IDENTITY).then(|| t.stance.to_array()),
             velocity: pilot.velocity,
             vertical: t.vertical,
             grounded: t.grounded,
@@ -772,28 +1040,30 @@ fn follow(
 }
 
 /// A controller that another machine moves: here it only takes its size and
-/// says whether it stands on something.
+/// says whether it stands on something. Returns how it is turned.
 fn stay(
     sim: &mut Sim,
     t: &mut Tracked,
     handle: RigidBodyHandle,
     position: &Pose,
-    velocity: [f32; 3],
+    velocity: Vector,
     seconds: f32,
-) {
+) -> Rotation {
     resize(sim, t, handle, position, t.cfg.capsule());
     t.vertical = 0.0;
     let still = Walk {
         velocity: Vector::ZERO,
         carried: Vector::ZERO,
+        ground: Vector::ZERO,
         seconds,
         pushes: false,
     };
-    walk(sim, t, handle, position, &still);
+    let rotation = walk(sim, t, handle, position, &still).rotation;
+    t.fell = velocity.dot(t.up());
     if !t.grounded {
-        t.vertical = velocity[1];
+        t.vertical = t.fell;
     }
-    t.fell = velocity[1];
+    rotation
 }
 
 /// One step of a piloted controller. `again`: it took it before, so nobody
@@ -805,24 +1075,44 @@ fn take(
     handle: RigidBodyHandle,
     position: Pose,
     step: &Step,
-    (carried, again): (&mut Vector, bool),
+    (carried, again, ground): (&mut Vector, bool, Vector),
 ) -> Pose {
     let radius = t.cfg.radius.max(0.01);
-    let height = step.height.max(2.0 * radius);
+    let water = water(sim, t, group_of(sim, handle), &position);
+    let swims = water.is_some_and(|water| water.swims);
+    // Swimming it goes down where walking it crouches.
+    let height = if swims {
+        step.standing_height
+    } else {
+        step.height
+    };
+    let height = height.max(2.0 * radius);
     resize(sim, t, handle, &position, Size { radius, height });
-    let crouched = step.crouch || t.capsule.height < step.standing_height - 0.001;
-    if step.jump > 0.0 && t.grounded && !crouched {
+    let low = t.capsule.height < step.standing_height - 0.001;
+    let gait = match (swims, step.crouch || low) {
+        (true, _) => Gait::Swims,
+        (false, true) => Gait::Crouches,
+        (false, false) => Gait::Walks,
+    };
+    let jumps = match gait {
+        Gait::Swims => true,
+        Gait::Crouches => false,
+        Gait::Walks => t.grounded,
+    };
+    if step.jump > 0.0 && jumps {
         t.vertical = step.jump;
     }
-    pilot.velocity = step.velocity(pilot.velocity, crouched);
+    pilot.velocity = step.velocity(pilot.velocity, gait);
     let [x, z] = pilot.velocity;
+    let rise = if swims { step.swim[1] } else { 0.0 };
     let next = Walk {
-        velocity: Vector::new(x, 0.0, z),
+        velocity: t.stance * Vector::new(x, rise, z),
         carried: if again {
             Vector::ZERO
         } else {
             std::mem::replace(carried, Vector::ZERO)
         },
+        ground,
         seconds: STEP_SECONDS,
         pushes: !again,
     };
@@ -833,58 +1123,83 @@ fn take(
 fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     let mut results = Vec::new();
     sim.with_state::<State, _>(|state, sim| {
+        if state.controllers.is_empty() {
+            return;
+        }
+        sim.ground.hold(&mut sim.bodies, true);
         for (&instance, t) in &mut state.controllers {
             let Some(&handle) = sim.owner_body.get(&t.owner) else {
                 continue;
             };
-            let Some(position) = sim.bodies.get(handle).map(|body| *body.position()) else {
+            let Some(mut position) = sim.bodies.get(handle).map(|body| *body.position()) else {
                 continue;
             };
+            let ground = if t.platform.is_none() {
+                go_along(sim, t, handle, &mut position) / seconds
+            } else {
+                Vector::ZERO
+            };
             let was_grounded = t.grounded;
-            let feet = position.translation - Vector::Y * t.feet;
-            let carried = t
-                .platform
-                .and_then(|platform| {
-                    let start = state.platform_starts.get(&platform)?;
-                    Some(carry(sim, platform, start, feet, seconds))
-                })
-                .unwrap_or(Vector::ZERO);
+            let feet = position.translation - t.up() * t.feet;
+            let ridden = t.platform.and_then(|platform| {
+                let start = state.platform_starts.get(&platform)?;
+                Some(carry(sim.bodies.get(platform)?, start, feet, seconds))
+            });
+            // Off it, it goes on as fast as that went, until it lands.
+            let (ridden, added) = ridden.unwrap_or((t.drift * seconds, Vector::ZERO));
+            let carried = ridden - added;
             let mut offset = Vector::ZERO;
             let (moved, velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
-                let (moved, stood) = follow(sim, t, &mut pilot, handle, position, carried);
+                let (moved, stood) =
+                    follow(sim, t, &mut pilot, handle, position, (carried, ground));
                 pilot.settle(seconds);
                 offset = pilot.offset;
-                let velocity = Vector::new(pilot.velocity[0], 0.0, pilot.velocity[1]);
+                let [x, z] = pilot.velocity;
+                let velocity = t.stance * Vector::new(x, 0.0, z);
                 let stood = (pilot.orders.branch, stood);
                 t.pilot = Some(pilot);
                 (moved, velocity, Some(stood))
             } else if let Some(velocity) = t.mirrored {
-                stay(sim, t, handle, &position, velocity, seconds);
-                let [x, _, z] = velocity;
-                (position, Vector::new(x, 0.0, z), None)
+                let velocity = vector(velocity);
+                let rotation = stay(sim, t, handle, &position, velocity, seconds);
+                let along = velocity.reject_from_normalized(t.up());
+                (
+                    Pose {
+                        rotation,
+                        ..position
+                    },
+                    along,
+                    None,
+                )
             } else {
                 resize(sim, t, handle, &position, t.cfg.capsule());
                 let next = Walk {
                     velocity: vector(t.cfg.desired_velocity),
                     carried,
+                    ground,
                     seconds,
                     pushes: true,
                 };
                 let moved = walk(sim, t, handle, &position, &next);
                 (moved, next.velocity, None)
             };
-            sim.walking
-                .insert(handle, velocity + Vector::Y * t.fell + carried / seconds);
-            let r = position.rotation;
-            let rotation = euler_degrees_from_quat([r.x, r.y, r.z, r.w]);
-            let target = pose(array(moved.translation), rotation);
+            sim.walking.insert(
+                handle,
+                velocity + t.up() * t.fell + carried / seconds + ground,
+            );
             t.platform = if t.grounded {
-                platform_under(sim, t, handle, &target)
+                platform_under(sim, t, handle, &moved)
             } else {
                 None
             };
+            t.drift = if t.grounded || t.swimming {
+                Vector::ZERO
+            } else {
+                ridden.reject_from_normalized(t.up()) / seconds
+            };
+            t.stood = sim.space.world(group_of(sim, handle), moved.translation);
             if let Some(body) = sim.bodies.get_mut(handle) {
-                body.set_next_kinematic_position(target);
+                body.set_next_kinematic_position(moved);
             }
 
             if t.grounded != was_grounded {
@@ -896,17 +1211,29 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 });
             }
             t.vertical_token = t.vertical;
+            let shown = At {
+                position: sim
+                    .space
+                    .world(group_of(sim, handle), moved.translation + offset),
+                rotation: moved.rotation,
+            };
+            let ride = sim.ground.ride(sim, handle, shown);
             results.push(MoveOut {
                 owner: t.owner,
                 instance,
-                position: array(moved.translation + offset),
+                position: shown.position.to_array(),
+                ride: ride.filter(|_| t.platform.is_none()),
+                stance: t.stance,
                 vertical: t.vertical,
                 grounded: t.grounded,
+                water_depth: t.water_depth,
+                swimming: t.swimming,
                 capsule_height: t.capsule.height,
                 stood,
                 mirrored: t.mirrored.is_some(),
             });
         }
+        sim.ground.hold(&mut sim.bodies, false);
         state.platform_starts.clear();
     });
     if !results.is_empty() {
@@ -925,9 +1252,13 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
                 piloted.finish(branch, stood);
             }
         }
-        let place = r.position.map(f64::from);
+        let place = r.position;
+        stand(world, r.owner, r.stance);
         if !r.mirrored && !ctx.write_transform(world, r.owner, |t| t.position = place) {
             continue;
+        }
+        if !r.mirrored {
+            ctx.ride(r.owner, r.ride, false);
         }
         if let Some(mut c) = world.get_mut::<CharacterControllerComponent>(r.instance) {
             if c.vertical_velocity != r.vertical {
@@ -936,10 +1267,28 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
             if c.grounded != r.grounded {
                 c.grounded = r.grounded;
             }
+            if c.water_depth != r.water_depth {
+                c.water_depth = r.water_depth;
+            }
+            if c.swimming != r.swimming {
+                c.swimming = r.swimming;
+            }
             if c.capsule_height != r.capsule_height {
                 c.capsule_height = r.capsule_height;
             }
         }
+    }
+}
+
+/// Says how `object` stands where that is not level.
+fn stand(world: &mut World, object: Entity, stance: Rotation) {
+    if Stance::of(world, object) == stance || !world.is_alive(object) {
+        return;
+    }
+    if stance == Rotation::IDENTITY {
+        world.remove::<Stance>(object);
+    } else {
+        world.insert(object, Stance(stance));
     }
 }
 
@@ -1001,7 +1350,7 @@ mod tests {
         owner: Entity,
         piloted: Piloted,
         /// Where it was shown after the last run.
-        shown: [f32; 3],
+        shown: [f64; 3],
     }
 
     impl Piloting {
@@ -1009,7 +1358,11 @@ mod tests {
             let mut world = World::new();
             let (instance, owner) = (world.spawn(), world.spawn());
             let mut sim = Sim::default();
-            let floor = sim.insert_body(world.spawn(), RigidBodyBuilder::fixed().build());
+            let floor = sim.insert_body(
+                world.spawn(),
+                &At::upright([0.0; 3]),
+                RigidBodyBuilder::fixed().build(),
+            );
             let slab = ColliderBuilder::cuboid(50.0, 0.5, 50.0).translation(-Vector::Y * 0.5);
             sim.colliders
                 .insert_with_parent(slab.build(), floor, &mut sim.bodies);
@@ -1018,7 +1371,7 @@ mod tests {
                 sim,
                 owner,
                 piloted,
-                shown: at.map(|axis| axis as f32),
+                shown: at,
             }
         }
 
@@ -1031,6 +1384,7 @@ mod tests {
                     direction: [x, z],
                     speed: 4.0,
                     crouched_speed: 2.0,
+                    swim: [1.5 * x, 0.5 * ask.pitch() / 90.0, 1.5 * z],
                     acceleration: 20.0,
                     jump: if ask.jump() { 5.0 } else { 0.0 },
                     crouch: ask.crouch(),
@@ -1082,12 +1436,12 @@ mod tests {
         let start = [0.0, 0.95, 0.0];
         let mut here = Piloting::new(start, Piloted::ahead());
         let mut there = Piloting::new(start, Piloted::followed());
-        let (mut corrections, mut farthest) = (0, 0.0_f32);
+        let (mut corrections, mut farthest) = (0, 0.0_f64);
         let mut late = std::collections::VecDeque::new();
         for tick in 0..400 {
             let before = here.shown;
             here.tick(play(tick));
-            let moved = vector(here.shown) - vector(before);
+            let moved = DVec3::from(here.shown) - DVec3::from(before);
             // 4 m/s, a jump, and half a metre away over a few ticks.
             farthest = farthest.max(moved.length());
             let asks: Vec<_> = here.piloted.unanswered().collect();
@@ -1113,12 +1467,254 @@ mod tests {
         // 160 ticks later nothing is left of it.
         let (_, stand) = here.piloted.stand().expect("it walked");
         let (_, servers) = there.piloted.stand().expect("it walked");
-        let apart = vector(stand.position) - vector(servers.position);
+        let apart = DVec3::from(stand.position) - DVec3::from(servers.position);
         assert!(
             apart.length() < 0.15,
             "a few steps ahead at most: {apart:?}"
         );
         assert_eq!(here.shown, stand.position);
+    }
+
+    /// The surface at `height` over everything.
+    fn flood(sim: &mut Sim, height: f64) {
+        use pulsar_liquids::{Liquid, Liquids, Pool, Surface};
+        let water = Pool {
+            object: Entity::DANGLING,
+            liquid: Liquid::named("water"),
+            surface: Surface::Flat(height),
+            basin: None,
+            flow: DVec3::ZERO,
+            density: 1000.0,
+        };
+        let waters = Liquids {
+            still: vec![water],
+            live: Vec::new(),
+        };
+        crate::floating::Floating::show(sim, waters);
+    }
+
+    /// In water too, going in, down, up and out.
+    #[test]
+    fn a_piloted_controller_swims_the_same_on_both_machines() {
+        let start = [0.0, 6.0, 0.0];
+        let mut here = Piloting::new(start, Piloted::ahead());
+        let mut there = Piloting::new(start, Piloted::followed());
+        for machine in [&mut here, &mut there] {
+            flood(&mut machine.sim, 4.0);
+        }
+        let mut late = std::collections::VecDeque::new();
+        for tick in 0..400u32 {
+            let pitch = if tick % 200 < 100 { -60.0 } else { 50.0 };
+            let held = Held {
+                jump: tick % 70 == 10,
+                crouch: tick % 90 > 70,
+                sprint: false,
+            };
+            here.tick(Ask::new([1.0, 0.0, 0.0], 0.0, pitch, held));
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            there.tick(Ask::default());
+            late.push_back(there.piloted.stand());
+            if late.len() > 8 {
+                if let Some((number, stand)) = late.pop_front().flatten() {
+                    assert!(!here.piloted.answer(number, stand), "at {tick}");
+                }
+            }
+        }
+        assert!(here.shown[0] > 5.0 && here.shown[1] > 1.0 && here.shown[1] < 5.0);
+    }
+
+    /// A controller in water 4 m deep, by its component alone.
+    struct Swimmer {
+        sim: Sim,
+        instance: Entity,
+        owner: Entity,
+        cfg: CharacterControllerComponent,
+    }
+
+    impl Swimmer {
+        fn new(at: [f64; 3], cfg: CharacterControllerComponent) -> Self {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let floor = ColliderBuilder::cuboid(50.0, 0.5, 50.0).translation(Vector::Y * -0.5);
+            sim.colliders.insert(floor.build(), Group::HOME);
+            // A quay half a metre over the water.
+            let quay =
+                ColliderBuilder::cuboid(5.0, 2.25, 5.0).translation(Vector::new(10.0, 2.25, 0.0));
+            sim.colliders.insert(quay.build(), Group::HOME);
+            flood(&mut sim, 4.0);
+            let mut start = standing(instance, owner, at);
+            start.rows.as_mut().unwrap().upsert[0].cfg = cfg.clone();
+            apply(&mut sim, Box::new(start));
+            Self {
+                sim,
+                instance,
+                owner,
+                cfg,
+            }
+        }
+
+        /// Goes at `velocity`, starting with `jump`.
+        fn go(&mut self, velocity: [f32; 3], jump: Option<f32>, seconds: f32) {
+            let (instance, owner) = (self.instance, self.owner);
+            self.cfg.vertical_velocity = self.tracked(|t| t.vertical_seen);
+            self.cfg.vertical_velocity = jump.unwrap_or(self.cfg.vertical_velocity);
+            self.cfg.desired_velocity = velocity;
+            let mut news = row(instance, owner, 0.0);
+            news.rows.as_mut().unwrap().upsert[0].cfg = self.cfg.clone();
+            apply(&mut self.sim, Box::new(news));
+            for _ in 0..(seconds * 60.0) as u32 {
+                self.sim.run(Vec::new(), STEP_SECONDS + 1e-5);
+            }
+        }
+
+        fn tracked<R>(&mut self, read: impl Fn(&Tracked) -> R) -> R {
+            let instance = self.instance;
+            let state = |state: &mut State, _: &mut Sim| read(&state.controllers[&instance]);
+            self.sim.with_state::<State, _>(state)
+        }
+
+        /// How far its feet are over the floor.
+        fn feet(&self) -> f32 {
+            let body = self.sim.owner_body[&self.owner];
+            self.sim.bodies[body].translation().y - 0.9
+        }
+    }
+
+    #[test]
+    fn a_controller_floats_with_its_head_out() {
+        for from in [12.0, 4.0, 1.5] {
+            let mut it = Swimmer::new([0.0, from, 0.0], Default::default());
+            it.go([0.0; 3], None, 12.0);
+            // 0.85 of 1.8 m under.
+            assert!((it.feet() - (4.0 - 1.53)).abs() < 0.02, "{}", it.feet());
+            assert!(it.tracked(|t| t.swimming && !t.grounded));
+            assert!((it.tracked(|t| t.water_depth) - 1.53).abs() < 0.02);
+        }
+    }
+
+    #[test]
+    fn a_controller_dives_and_comes_up_but_not_out() {
+        let mut it = Swimmer::new([0.0, 3.4, 0.0], Default::default());
+        it.go([0.0, -1.0, 0.0], None, 1.5);
+        assert!((it.feet() - 1.3).abs() < 0.5, "{}", it.feet());
+        it.go([0.0, -1.0, 0.0], None, 3.0);
+        assert!(
+            it.feet() < 0.05 && it.tracked(|t| t.swimming),
+            "on the floor"
+        );
+        it.go([0.0, 3.0, 0.0], None, 3.0);
+        assert!((it.feet() - 2.47).abs() < 0.02, "{}", it.feet());
+    }
+
+    #[test]
+    fn a_stroke_up_takes_a_controller_out_onto_a_quay() {
+        let mut it = Swimmer::new([4.0, 3.4, 0.0], Default::default());
+        it.go([2.0, 0.0, 0.0], None, 3.0);
+        assert!(
+            it.tracked(|t| t.swimming),
+            "the quay is too high to step on"
+        );
+        it.go([2.0, 0.0, 0.0], Some(5.0), 1.5);
+        assert!((it.feet() - 4.5).abs() < 0.05, "{}", it.feet());
+        assert!(it.tracked(|t| t.grounded && !t.swimming && t.water_depth == 0.0));
+    }
+
+    #[test]
+    fn a_controller_wades_where_it_can_stand_and_one_that_cannot_swim_walks() {
+        let mut it = Swimmer::new([0.0, 0.95, 0.0], Default::default());
+        flood(&mut it.sim, 1.0);
+        it.go([1.0, 0.0, 0.0], None, 2.0);
+        assert!(it.tracked(|t| t.grounded && !t.swimming));
+        assert!((it.tracked(|t| t.water_depth) - 1.0).abs() < 0.05);
+        let walks = CharacterControllerComponent {
+            swims: false,
+            ..Default::default()
+        };
+        let mut it = Swimmer::new([0.0, 0.95, 0.0], walks);
+        it.go([1.0, 0.0, 0.0], None, 2.0);
+        assert!(it.tracked(|t| t.grounded && !t.swimming));
+    }
+
+    /// Someone on the bow of a fast raft does not press it under.
+    #[test]
+    fn a_raft_stays_level_under_a_rider_at_speed() {
+        let mut it = Swimmer::new([-10.0, 5.6, 1.8], Default::default());
+        let raft = RigidBodyBuilder::dynamic().build();
+        let raft = it.sim.insert_free(&At::upright([-10.0, 4.2, 0.0]), raft);
+        let planks = ColliderBuilder::cuboid(1.6, 0.35, 2.6).mass(2200.0);
+        it.sim
+            .colliders
+            .insert_with_parent(planks, raft, &mut it.sim.bodies);
+        it.go([0.0; 3], None, 3.0);
+        for step in 0..900 {
+            it.sim.bodies[raft].apply_impulse(Vector::Z * 5000.0 / 60.0, true);
+            it.go([0.0; 3], None, 1.0 / 60.0 + 1.0e-3);
+            let bow = (*it.sim.bodies[raft].rotation() * Vector::Z).y;
+            assert!(bow.abs() < 0.01, "after {step} steps the bow is at {bow}");
+        }
+        let raft = &it.sim.bodies[raft];
+        assert!(raft.linvel().z > 4.5, "it is fast: {}", raft.linvel());
+        assert!(it.tracked(|t| t.grounded && t.platform.is_some()));
+    }
+
+    /// On a raft that sails it goes along, and does in a jump as well; the raft
+    /// lies deeper under it, on the side where it stands.
+    #[test]
+    fn a_controller_sails_on_a_raft() {
+        let mut it = Swimmer::new([-10.8, 5.4, 0.0], Default::default());
+        let raft = RigidBodyBuilder::dynamic().build();
+        let raft = it.sim.insert_free(&At::upright([-10.0, 4.0, 0.0]), raft);
+        let planks = ColliderBuilder::cuboid(1.5, 0.2, 1.5).density(500.0);
+        it.sim
+            .colliders
+            .insert_with_parent(planks, raft, &mut it.sim.bodies);
+        it.go([0.0; 3], None, 5.0);
+        assert!(it.tracked(|t| t.grounded && t.platform.is_some()));
+        // The planks are half under, and 80 kg on 9 m² take them deeper.
+        let lies = |it: &Swimmer| *it.sim.bodies[raft].position();
+        let deep = 4.0 - lies(&it).translation.y;
+        assert!((deep - 0.08 / 9.0).abs() < 0.005, "{deep}");
+        let west = lies(&it).transform_point(Vector::X * -1.5).y;
+        let east = lies(&it).transform_point(Vector::X * 1.5).y;
+        assert!(
+            east - west > 0.02,
+            "lists to where it stands: {west} {east}"
+        );
+
+        // Along z, past the quay.
+        let place = |it: &Swimmer| {
+            let body = it.sim.owner_body[&it.owner];
+            it.sim.bodies[body].translation().z - lies(it).translation.z
+        };
+        let before = place(&it);
+        let sail = |it: &mut Swimmer, jump: Option<f32>| {
+            for step in 0..60 {
+                it.sim.bodies[raft].set_linvel(Vector::Z * 4.0, true);
+                it.go([0.0; 3], jump.filter(|_| step == 0), 1.0 / 60.0 + 1.0e-3);
+            }
+        };
+        sail(&mut it, None);
+        assert!(lies(&it).translation.z > 3.0, "it sails");
+        assert!((place(&it) - before).abs() < 0.1, "{}", place(&it));
+        sail(&mut it, Some(3.0));
+        assert!((place(&it) - before).abs() < 0.3, "{}", place(&it));
+        assert!(it.tracked(|t| t.grounded && t.platform.is_some()));
+
+        // Put far away from it while it turns, the raft has no hold on it.
+        it.sim.bodies[raft].set_angvel(Vector::new(0.0, 1.0, 0.3), true);
+        let body = it.sim.owner_body[&it.owner];
+        let there = Vector::new(0.0, 30.0, -400.0);
+        it.sim.bodies[body].set_position(Pose::from_translation(there), true);
+        it.go([0.0; 3], None, 0.5);
+        let is = it.sim.bodies[body].translation();
+        assert!(
+            (is.x - there.x).abs() + (is.z - there.z).abs() < 0.01,
+            "{is}"
+        );
     }
 
     /// One that another machine moves stays where it is put, in the air too,
@@ -1130,7 +1726,7 @@ mod tests {
             let (instance, owner) = (world.spawn(), world.spawn());
             let mut sim = Sim::default();
             let floor = ColliderBuilder::cuboid(5.0, 0.5, 5.0).translation(Vector::Y * -0.5);
-            sim.colliders.insert(floor.build());
+            sim.colliders.insert(floor.build(), Group::HOME);
             let mut news = standing(instance, owner, [0.0, height, 0.0]);
             let mirrored = Mirrored {
                 velocity: [3.0, -2.0, 0.0],
@@ -1158,7 +1754,7 @@ mod tests {
     fn a_late_run_keeps_gravity_and_a_jump_still_applies() {
         let mut world = World::new();
         let (instance, owner) = (world.spawn(), world.spawn());
-        let mut sim = Sim::with_gravity([0.0, -10.0, 0.0]);
+        let mut sim = Sim::default();
         let speed = |sim: &mut Sim| {
             sim.with_state::<State, _>(|state, _| state.controllers[&instance].vertical)
         };
@@ -1167,7 +1763,11 @@ mod tests {
         // Nothing came back yet: the component is rewritten, still at 0.
         apply(&mut sim, Box::new(row(instance, owner, 0.0)));
         after_steps(&mut sim, 0.1, &mut Output::default());
-        assert!((speed(&mut sim) + 2.0).abs() < 1e-4, "{}", speed(&mut sim));
+        assert!(
+            (speed(&mut sim) + 0.2 * 9.81).abs() < 1e-4,
+            "{}",
+            speed(&mut sim)
+        );
         // A script jumps.
         apply(&mut sim, Box::new(row(instance, owner, 5.0)));
         assert_eq!(speed(&mut sim), 5.0);
@@ -1183,6 +1783,7 @@ mod tests {
             let mut sim = Sim::default();
             let platform = sim.insert_body(
                 world.spawn(),
+                &At::upright([0.0; 3]),
                 RigidBodyBuilder::kinematic_position_based().build(),
             );
             let slab = ColliderBuilder::cuboid(20.0, 0.5, 5.0).build();
@@ -1210,6 +1811,95 @@ mod tests {
             }
             let ridden = sim.bodies[body].translation().x - from;
             assert!((5.4..6.4).contains(&ridden), "{frame}: rode {ridden}");
+        }
+    }
+}
+
+/// A controller on its own, for tests of what it walks on.
+#[cfg(test)]
+pub(crate) mod character_tests {
+    use super::*;
+    use crate::behavior::Row;
+
+    pub struct Walker {
+        instance: Entity,
+        owner: Entity,
+        pub at: DVec3,
+        pub stance: Rotation,
+        pub grounded: bool,
+        pub ride: Option<Ride>,
+    }
+
+    impl Walker {
+        pub fn new(sim: &mut Sim, world: &mut World, at: DVec3) -> Self {
+            let mut walker = Self {
+                instance: world.spawn(),
+                owner: world.spawn(),
+                at,
+                stance: Rotation::IDENTITY,
+                grounded: false,
+                ride: None,
+            };
+            walker.tell(sim, Vector::ZERO, true);
+            walker
+        }
+
+        fn tell(&mut self, sim: &mut Sim, velocity: Vector, moved: bool) {
+            let mut transform =
+                pulsar_world_registry::pulsar_scene_model::TransformValue::default();
+            transform.position = self.at.to_array();
+            let vertical_velocity = sim.with_state::<State, _>(|state, _| {
+                state
+                    .controllers
+                    .get(&self.instance)
+                    .map_or(0.0, |t| t.vertical)
+            });
+            let rows = Rows {
+                replace: false,
+                upsert: vec![Row {
+                    instance: self.instance,
+                    owner: self.owner,
+                    transform,
+                    moved,
+                    cfg: CharacterControllerComponent {
+                        desired_velocity: velocity.to_array(),
+                        vertical_velocity,
+                        ..Default::default()
+                    },
+                }],
+                remove: Vec::new(),
+            };
+            let news = News {
+                rows: Some(rows),
+                piloted: Vec::new(),
+                mirrored: HashMap::new(),
+            };
+            apply(sim, Box::new(news));
+        }
+
+        pub fn jump(&self, sim: &mut Sim, speed: f32) {
+            sim.with_state::<State, _>(|state, _| {
+                if let Some(t) = state.controllers.get_mut(&self.instance) {
+                    t.vertical = speed;
+                }
+            });
+        }
+
+        /// One step at `velocity`, as if it stood level.
+        pub fn go(&mut self, sim: &mut Sim, velocity: Vector) {
+            self.tell(sim, self.stance * velocity, false);
+            for (name, batch) in sim.run(Vec::new(), STEP_SECONDS + 1e-6).batches {
+                if name != NAME {
+                    continue;
+                }
+                for out in *batch.downcast::<Vec<MoveOut>>().expect("its results") {
+                    if out.owner == self.owner {
+                        self.at = out.position.into();
+                        (self.stance, self.grounded) = (out.stance, out.grounded);
+                        self.ride = out.ride;
+                    }
+                }
+            }
         }
     }
 }

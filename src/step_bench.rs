@@ -11,7 +11,7 @@ use pulsar_scenedb::{Entity, World};
 use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
-use crate::math::vector;
+use crate::math::{vector, At};
 use crate::sim::{ColliderInfo, Sim};
 
 const STEP: f32 = 1.0 / 60.0;
@@ -22,7 +22,7 @@ fn collider(sim: &mut Sim, object: Entity, shape: ColliderBuilder) {
         Some(&body) => sim
             .colliders
             .insert_with_parent(shape, body, &mut sim.bodies),
-        None => sim.colliders.insert(shape),
+        None => sim.colliders.insert(shape, crate::space::Group::HOME),
     };
     let info = ColliderInfo {
         instance: object,
@@ -48,9 +48,13 @@ fn crates(awake: bool) -> (Sim, World) {
         let (stack, level) = (i / 3, i % 3);
         let (x, z) = ((stack % 40) as f32, (stack / 40) as f32);
         let at = [x * 3.0 - 60.0, 0.5 + level as f32 * 1.01, z * 3.0 - 90.0];
-        let body = RigidBodyBuilder::dynamic().translation(vector(at));
+        let body = RigidBodyBuilder::dynamic();
         let object = world.spawn();
-        sim.insert_body(object, body.can_sleep(!awake).build());
+        sim.insert_body(
+            object,
+            &At::upright(at.map(f64::from)),
+            body.can_sleep(!awake).build(),
+        );
         collider(&mut sim, object, ColliderBuilder::cuboid(0.5, 0.5, 0.5));
     }
     for _ in 0..240 {
@@ -152,8 +156,12 @@ mod driven {
             .map(|i| {
                 let object = world.spawn();
                 let at = [(i % 10) as f32 * 5.0, 0.7, 20.0 + (i / 10) as f32 * 6.0];
-                let body = RigidBodyBuilder::dynamic().translation(vector(at));
-                sim.insert_body(object, body.can_sleep(false).build());
+                let body = RigidBodyBuilder::dynamic();
+                sim.insert_body(
+                    object,
+                    &At::upright(at.map(f64::from)),
+                    body.can_sleep(false).build(),
+                );
                 let hull = ColliderBuilder::cuboid(0.9, 0.3, 2.0).density(280.0);
                 collider(&mut sim, object, hull);
                 object

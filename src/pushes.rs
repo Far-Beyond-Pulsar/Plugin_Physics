@@ -3,12 +3,15 @@
 
 use std::collections::HashSet;
 
+use glam::DVec3;
 use physics_api::world::{Blast, Push, PushKind};
+use pulsar_solids::Region;
 use rapier3d::parry::query::DefaultQueryDispatcher;
 use rapier3d::prelude::*;
 
-use crate::math::{simulated, vector};
+use crate::math::vector;
 use crate::sim::Sim;
+use crate::space::{is_in, Group};
 
 /// What was asked for in one frame.
 pub enum Asked {
@@ -61,7 +64,8 @@ fn one(sim: &mut Sim, push: &Push, seconds: f32) {
             body.apply_torque_impulse(amount, true);
         }
         (_, Some(point)) => {
-            body.apply_impulse_at_point(amount, vector(simulated(point.to_array())), true);
+            let point = sim.space.local(Group::of(body.user_data), point);
+            body.apply_impulse_at_point(amount, point, true);
         }
         (_, None) => body.apply_impulse(amount, true),
     }
@@ -72,7 +76,18 @@ fn around(sim: &mut Sim, blast: &Blast) {
     if radius.is_nan() || radius <= 0.0 || !blast.impulse.is_finite() || !blast.center.is_finite() {
         return;
     }
-    let center = vector(simulated(blast.center.to_array()));
+    let reaches = Region::around(blast.center, DVec3::splat(f64::from(radius)));
+    for shown in sim.space.shown() {
+        if shown.within.meets(&reaches) {
+            around_in(sim, blast, shown.group);
+        }
+    }
+}
+
+/// What a blast does in one group.
+fn around_in(sim: &mut Sim, blast: &Blast, group: Group) {
+    let radius = blast.radius;
+    let center = sim.space.local(group, blast.center);
     let bounds = Aabb::from_half_extents(center, Vector::splat(radius));
     let ignored = blast
         .ignore
@@ -87,7 +102,8 @@ fn around(sim: &mut Sim, blast: &Blast) {
         )
         .intersect_aabb_conservative(bounds)
         .filter(|(_, collider)| {
-            collider.collision_groups().memberships.bits() & blast.layers.0 != 0
+            is_in(collider, group)
+                && collider.collision_groups().memberships.bits() & blast.layers.0 != 0
         })
         .filter_map(|(_, collider)| collider.parent())
         .filter(|&body| Some(body) != ignored)

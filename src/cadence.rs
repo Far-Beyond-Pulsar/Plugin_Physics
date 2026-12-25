@@ -71,7 +71,11 @@ mod tests {
         }
         let report = c.record(at(1010), Duration::from_millis(4)).unwrap();
         assert_eq!(report.runs, 9);
-        assert_eq!(report.longest_gap, Duration::from_millis(710), "300 to 1010 is the stall");
+        assert_eq!(
+            report.longest_gap,
+            Duration::from_millis(710),
+            "300 to 1010 is the stall"
+        );
         assert_eq!(report.longest_run, Duration::from_millis(4));
     }
 }

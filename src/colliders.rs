@@ -11,6 +11,14 @@ use std::ops::Deref;
 
 use rapier3d::prelude::*;
 
+use crate::space::{dress, Group};
+
+fn group_of(bodies: &RigidBodySet, body: RigidBodyHandle) -> Group {
+    bodies
+        .get(body)
+        .map_or(Group::HOME, |body| Group::of(body.user_data))
+}
+
 #[derive(Default)]
 pub struct Colliders {
     set: ColliderSet,
@@ -33,7 +41,10 @@ impl Deref for Colliders {
 }
 
 impl Colliders {
-    pub fn insert(&mut self, collider: impl Into<Collider>) -> ColliderHandle {
+    /// Adds a collider without a body, posed as `group` has it.
+    pub fn insert(&mut self, collider: impl Into<Collider>, group: Group) -> ColliderHandle {
+        let mut collider = collider.into();
+        dress(&mut collider, group);
         let handle = self.set.insert(collider);
         self.touched.insert(handle);
         handle
@@ -45,6 +56,8 @@ impl Colliders {
         body: RigidBodyHandle,
         bodies: &mut RigidBodySet,
     ) -> ColliderHandle {
+        let mut collider = collider.into();
+        dress(&mut collider, group_of(bodies, body));
         let handle = self.set.insert_with_parent(collider, body, bodies);
         self.touched.insert(handle);
         self.reshaped.insert(body);
@@ -68,6 +81,9 @@ impl Colliders {
         self.note(handle);
         self.put_back(handle);
         self.set.set_parent(handle, body, bodies);
+        if let (Some(body), Some(collider)) = (body, self.set.get_mut(handle)) {
+            dress(collider, group_of(bodies, body));
+        }
         self.reshaped.extend(body);
     }
 

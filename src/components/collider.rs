@@ -21,8 +21,9 @@ use crate::behavior::{
 };
 use crate::components::collider_geometry::{self, Geometry};
 use crate::declare_events;
-use crate::math::{array, pose, quat_from_euler_degrees, simulated, vector};
+use crate::math::{array, quat_from_euler_degrees, vector, At};
 use crate::sim::{ColliderInfo, Sim, SimContact};
+use crate::space::Group;
 use crate::surfaces::Surface;
 use pulsar_events::contacts::ContactChange;
 
@@ -412,8 +413,8 @@ struct Tracked {
     parent: Option<RigidBodyHandle>,
     /// The collider's pose in its owner's space.
     local: Pose,
-    /// The owner's pose when the collider is not attached to a body.
-    owner_pose: Pose,
+    /// Its object while the collider is not attached to a body.
+    at: At,
     /// The layer and the material it names.
     layer: String,
     material: String,
@@ -511,7 +512,10 @@ fn place(sim: &mut Sim, t: &Tracked) {
         if t.parent.is_some() {
             collider.set_position_wrt_parent(t.local);
         } else {
-            collider.set_position(t.owner_pose * t.local);
+            let (group, at) = (Group::of(collider.user_data), t.at.then(&t.local));
+            let group = sim.space.moved(group, at.position);
+            collider.set_position(sim.space.pose(group, &at));
+            crate::space::dress(collider, group);
         }
     }
 }
@@ -565,12 +569,12 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     let Input { cfg, geometry } = &row.cfg;
     let parent = sim.owner_body.get(&row.owner).copied();
     let signature = cfg.signature();
-    let owner_pose = pose(simulated(row.transform.position), row.transform.rotation);
+    let at = At::of(&row.transform);
     if let Some(t) = state.colliders.get_mut(&row.instance) {
         t.publishes = publishes(cfg);
         if t.signature == signature {
             if row.moved {
-                t.owner_pose = owner_pose;
+                t.at = at;
                 place(sim, t);
             }
             if t.layer != cfg.layer || t.material != cfg.physics_material.0 {
@@ -591,9 +595,12 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
             sim.colliders
                 .insert_with_parent(builder.position(local).build(), body, &mut sim.bodies)
         }
-        None => sim
-            .colliders
-            .insert(builder.position(owner_pose * local).build()),
+        None => {
+            let at = at.then(&local);
+            let group = sim.space.group_at(at.position);
+            let builder = builder.position(sim.space.pose(group, &at));
+            sim.colliders.insert(builder.build(), group)
+        }
     };
     sim.collider_info.insert(
         handle,
@@ -610,7 +617,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
         signature,
         parent,
         local,
-        owner_pose,
+        at,
         layer: cfg.layer.clone(),
         material: cfg.physics_material.0.clone(),
         publishes: publishes(cfg),
@@ -643,7 +650,8 @@ fn settle(sim: &mut Sim) {
             // Keep the world pose across the switch.
             if parent.is_none() {
                 if let Some(c) = sim.colliders.get(t.handle) {
-                    t.owner_pose = *c.position() * t.local.inverse();
+                    let at = sim.space.at(Group::of(c.user_data), c.position());
+                    t.at = at.then(&t.local.inverse());
                 }
             }
             sim.colliders.set_parent(t.handle, parent, &mut sim.bodies);
@@ -836,6 +844,7 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::pose;
 
     /// A ball collider on a fresh body moving at `linvel` without gravity,
     /// tracked as the behavior tracks it; its instance entity.
@@ -849,8 +858,8 @@ mod tests {
         let (owner, instance) = (world.spawn(), world.spawn());
         let body = sim.insert_body(
             owner,
+            &At::upright(at.map(f64::from)),
             RigidBodyBuilder::dynamic()
-                .translation(vector(at))
                 .gravity_scale(0.0)
                 .linvel(vector(linvel))
                 .angvel(vector([0.0, 1.0, 0.0]))
@@ -880,7 +889,7 @@ mod tests {
                     signature: 0,
                     parent: Some(body),
                     local,
-                    owner_pose: pose([0.0; 3], [0.0; 3]),
+                    at: At::of(&Default::default()),
                     layer: String::new(),
                     material: String::new(),
                     publishes,

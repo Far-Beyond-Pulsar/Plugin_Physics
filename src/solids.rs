@@ -24,7 +24,9 @@ use rapier3d::parry::shape::TriMesh;
 use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
+use crate::math::single;
 use crate::sim::Sim;
+use crate::space::Group;
 
 /// Metres between two faces of a mesh under which it is a sheet with two
 /// sides, not a solid.
@@ -44,6 +46,8 @@ struct Solid {
     shape: SharedShape,
     pose: Pose,
     bounds: Aabb,
+    /// From the simulation, which the two above are in, to the world.
+    shift: DVec3,
     surface: &'static str,
     /// What of it is thin and upright, found when somebody first asks.
     panels: Arc<OnceLock<Vec<Panel>>>,
@@ -114,7 +118,8 @@ impl ColliderSolids {
                         Vec3::new(v.x, v.y, v.z)
                     };
                     Mover {
-                        centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into()),
+                        centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into())
+                            + sim.space.shift(Group::of(collider.user_data)),
                         half: [
                             axis(Vector::new(half.x, 0.0, 0.0)),
                             axis(Vector::new(0.0, half.y, 0.0)),
@@ -147,17 +152,25 @@ impl ColliderSolids {
         });
         for (handle, collider) in sim.colliders.iter().filter(|(_, collider)| fixed(collider)) {
             let (shape, pose) = (collider.shared_shape(), collider.position());
+            let shift = sim.space.shift(Group::of(collider.user_data));
             let surface = surface_of(sim, handle);
-            let is_same = |old: &Solid| {
-                old.pose == *pose && old.surface == surface && Arc::ptr_eq(&old.shape.0, &shape.0)
+            let stays = |old: &Solid| {
+                let at = pose.translation + single(shift - old.shift);
+                // Another shift rounds it elsewhere, which is no move.
+                let near = if shift == old.shift { 0.0 } else { 1.0e-2 };
+                old.surface == surface
+                    && Arc::ptr_eq(&old.shape.0, &shape.0)
+                    && old.pose.rotation == pose.rotation
+                    && old.pose.translation.distance(at) <= near
             };
-            if solids.get(&handle).is_some_and(is_same) {
+            if solids.get(&handle).is_some_and(stays) {
                 continue;
             }
             let solid = Solid {
                 shape: shape.clone(),
                 pose: *pose,
                 bounds: collider.compute_aabb(),
+                shift,
                 surface,
                 panels: Arc::default(),
             };
@@ -172,7 +185,7 @@ impl ColliderSolids {
 /// Whether it is in anything's way, and this plugin's to tell of: the ground
 /// of others (`crate::ground`) is theirs.
 fn is_solid(collider: &Collider) -> bool {
-    !crate::ground::is_ground(collider) && collider.is_enabled() && !collider.is_sensor()
+    !crate::ground::is_ground(collider.user_data) && collider.is_enabled() && !collider.is_sensor()
 }
 
 /// The surface type a collider's material names. The default one says
@@ -198,21 +211,21 @@ impl ColliderSolids {
 
 impl SolidSource for ColliderSolids {
     fn columns(&self, area: &ColumnArea, out: &mut SolidColumns) -> bool {
-        let [x, z] = area.min;
         let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
-        let over = |solid: &Solid| {
-            let bounds = &solid.bounds;
-            f64::from(bounds.maxs.x) >= x
-                && f64::from(bounds.maxs.z) >= z
-                && f64::from(bounds.mins.x) <= far[0]
-                && f64::from(bounds.mins.z) <= far[1]
+        let over = Region {
+            min: DVec3::new(area.min[0], f64::NEG_INFINITY, area.min[1]),
+            max: DVec3::new(far[0], f64::INFINITY, far[1]),
         };
-        let Some(near) = self.near(over) else {
+        let Some(near) = self.near(|solid| over.meets(&solid.region())) else {
             return false;
         };
         for solid in near {
+            let area = &ColumnArea {
+                min: [area.min[0] - solid.shift.x, area.min[1] - solid.shift.z],
+                ..*area
+            };
             match solid.shape.as_trimesh() {
-                Some(mesh) => mesh_columns(mesh, &solid, area, far, out),
+                Some(mesh) => mesh_columns(mesh, &solid, area, out),
                 None => convex_columns(&solid, area, out),
             }
         }
@@ -242,7 +255,8 @@ impl SolidSource for ColliderSolids {
     }
 }
 
-/// A convex shape is one interval of a column: where a ray from above and one
+/// Both take the area as the simulation has it. A convex shape is one
+/// interval of a column: where a ray from above and one
 /// from below meet it.
 fn convex_columns(solid: &Solid, area: &ColumnArea, out: &mut SolidColumns) {
     let (low, high) = (solid.bounds.mins.y - 1.0, solid.bounds.maxs.y + 1.0);
@@ -259,8 +273,13 @@ fn convex_columns(solid: &Solid, area: &ColumnArea, out: &mut SolidColumns) {
             solid.shape.cast_ray(&solid.pose, &ray, high - low, true)
         };
         if let (Some(above), Some(below)) = (cast(high, -1.0), cast(low, 1.0)) {
-            let (bottom, top) = (f64::from(low + below), f64::from(high - above));
-            out.add_of(column, bottom, top, solid.surface);
+            let world = |height: f32| f64::from(height) + solid.shift.y;
+            out.add_of(
+                column,
+                world(low + below),
+                world(high - above),
+                solid.surface,
+            );
         }
     }
 }
@@ -281,7 +300,7 @@ fn sizes(bounds: &Aabb) -> [(f32, Vector); 3] {
 fn panel(solid: &Solid, corners: [Vector; 4], thick: f32) -> Option<Panel> {
     let corners = corners.map(|corner| {
         let corner = solid.pose * corner;
-        DVec3::new(corner.x.into(), corner.y.into(), corner.z.into())
+        DVec3::new(corner.x.into(), corner.y.into(), corner.z.into()) + solid.shift
     });
     let [a, b, c, d] = corners;
     let normal = (c - a).cross(d - b);
@@ -370,13 +389,8 @@ fn side(a: [f64; 2], b: [f64; 2], p: [f64; 2]) -> bool {
 
 /// A mesh is solid under a face that looks up, down to the face that looks
 /// down below it.
-fn mesh_columns(
-    mesh: &TriMesh,
-    solid: &Solid,
-    area: &ColumnArea,
-    far: [f64; 2],
-    out: &mut SolidColumns,
-) {
+fn mesh_columns(mesh: &TriMesh, solid: &Solid, area: &ColumnArea, out: &mut SolidColumns) {
+    let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
     let within = Aabb::new(
         Vector::new(area.min[0] as f32, solid.bounds.mins.y, area.min[1] as f32),
         Vector::new(far[0] as f32, solid.bounds.maxs.y, far[1] as f32),
@@ -420,7 +434,7 @@ fn mesh_columns(
                 }
                 let height = a.y - (normal.x * (p[0] - a.x) + normal.z * (p[1] - a.z)) / normal.y;
                 let column = j as usize * area.size[0] as usize + i as usize;
-                faces.push((column, height, normal.y > 0.0));
+                faces.push((column, height + solid.shift.y, normal.y > 0.0));
             }
         }
     }
@@ -496,7 +510,7 @@ mod tests {
     fn noted(colliders: Vec<Collider>) -> ColliderSolids {
         let mut sim = Sim::default();
         for collider in colliders {
-            sim.colliders.insert(collider);
+            sim.colliders.insert(collider, Group::HOME);
         }
         let solids = ColliderSolids::default();
         solids.note(&sim);
@@ -528,7 +542,8 @@ mod tests {
         let leaf = ColliderBuilder::cuboid(0.5, 1.0, 0.02).translation(Vector::new(0.5, 0.0, 0.0));
         sim.colliders
             .insert_with_parent(leaf, body, &mut sim.bodies);
-        sim.colliders.insert(ColliderBuilder::cuboid(9.0, 0.5, 9.0));
+        let floor = ColliderBuilder::cuboid(9.0, 0.5, 9.0);
+        sim.colliders.insert(floor, Group::HOME);
         let solids = ColliderSolids::default();
         solids.note(&sim);
         assert_eq!(solids.state().solids.len(), 1);
@@ -645,7 +660,7 @@ mod tests {
     /// Ground that another plugin tells of is not told of twice.
     #[test]
     fn other_plugins_ground_is_not_a_collider_of_this_one() {
-        let ground = ColliderBuilder::cuboid(2.0, 0.5, 2.0).user_data(1);
+        let ground = ColliderBuilder::cuboid(2.0, 0.5, 2.0).user_data(crate::ground::GROUND);
         close(&open(&noted(vec![ground.build()]), 0.5, 0.5), &[]);
     }
 
@@ -742,14 +757,15 @@ mod tests {
         let slab = || ColliderBuilder::cuboid(2.0, 0.5, 2.0);
         sim.colliders
             .insert_with_parent(slab().build(), falling, &mut sim.bodies);
-        sim.colliders.insert(slab().sensor(true).build());
+        sim.colliders
+            .insert(slab().sensor(true).build(), Group::HOME);
         solids.note(&sim);
         close(&open(&solids, 0.5, 0.5), &[]);
 
         let mut changed = Vec::new();
         let cursor = solids.changes(0, &mut changed);
         changed.clear();
-        let handle = sim.colliders.insert(slab().build());
+        let handle = sim.colliders.insert(slab().build(), Group::HOME);
         solids.note(&sim);
         solids.note(&sim);
         let cursor = solids.changes(cursor, &mut changed);

@@ -33,11 +33,14 @@ mod drivers;
 mod editors;
 mod examples;
 mod file_types;
+mod floating;
 mod ground;
 mod groups;
 mod handle;
 mod lifecycle;
+mod loose;
 mod math;
+mod motion;
 mod natives;
 mod physics_events;
 mod problems;
@@ -49,10 +52,12 @@ mod runtime;
 mod settings;
 mod sim;
 pub mod solids;
+mod space;
 #[cfg(test)]
 mod step_bench;
 mod surfaces;
 mod sweep;
+mod voxels;
 pub use components::*;
 #[cfg(feature = "editor")]
 pub use editors::{

@@ -21,8 +21,10 @@ use crate::behavior::{
     read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
-use crate::math::{array, euler_degrees_from_quat, near, pose, simulated, vector};
+use crate::ground::Ride;
+use crate::math::{array, euler_degrees_from_quat, near, vector, At};
 use crate::sim::{Sim, Weight};
+use crate::space::Group;
 
 /// The class name scripts and level files use.
 pub const RIGID_BODY_CLASS_NAME: &str = "RigidBodyComponent";
@@ -300,7 +302,7 @@ fn apply(sim: &mut Sim, part: Part) {
             forget(state, sim, instance);
         }
         for row in rows.upsert {
-            let target = pose(simulated(row.transform.position), row.transform.rotation);
+            let target = At::of(&row.transform);
             let cfg = &row.cfg;
             if let Some(tracked) = state.bodies.get_mut(&row.instance) {
                 let handle = sim.owner_body.get(&tracked.owner).copied();
@@ -316,9 +318,11 @@ fn apply(sim: &mut Sim, part: Part) {
                     sim.colliders.reshape(handle);
                 }
                 match cfg.body_type {
-                    BodyType::Kinematic => body.set_next_kinematic_position(target),
+                    BodyType::Kinematic => {
+                        let group = Group::of(body.user_data);
+                        body.set_next_kinematic_position(sim.space.pose(group, &target));
+                    }
                     _ if row.moved => {
-                        body.set_position(target, true);
                         body.set_linvel(vector(cfg.linear_velocity), true);
                         body.set_angvel(vector(cfg.angular_velocity), true);
                     }
@@ -334,6 +338,9 @@ fn apply(sim: &mut Sim, part: Part) {
                     }
                 }
                 sim.colliders.touch_body(body);
+                if row.moved && cfg.body_type != BodyType::Kinematic {
+                    sim.put(handle, &target);
+                }
                 tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
                 sim.set_weight(handle, cfg.weight());
                 continue;
@@ -344,12 +351,11 @@ fn apply(sim: &mut Sim, part: Part) {
                 continue;
             }
             let mut body = RigidBodyBuilder::new(rapier_type(cfg.body_type))
-                .pose(target)
                 .linvel(vector(cfg.linear_velocity))
                 .angvel(vector(cfg.angular_velocity))
                 .build();
             cfg.configure(&mut body);
-            let body = sim.insert_body(row.owner, body);
+            let body = sim.insert_body(row.owner, &target, body);
             sim.set_weight(body, cfg.weight());
             state.bodies.insert(
                 row.instance,
@@ -373,21 +379,19 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
 struct BodyOut {
     owner: Entity,
     instance: Entity,
-    position: [f32; 3],
+    position: [f64; 3],
     rotation: [f32; 3],
     linear: [f32; 3],
     angular: [f32; 3],
+    ride: Option<Ride>,
 }
 
 fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
     let mut results = Vec::new();
     sim.with_state::<State, _>(|state, sim| {
         for (&instance, tracked) in &mut state.bodies {
-            let Some(body) = sim
-                .owner_body
-                .get(&tracked.owner)
-                .and_then(|&h| sim.bodies.get(h))
-            else {
+            let handle = sim.owner_body.get(&tracked.owner);
+            let Some((handle, body)) = handle.and_then(|&h| Some((h, sim.bodies.get(h)?))) else {
                 continue;
             };
             let owner = tracked.owner;
@@ -408,10 +412,12 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             let linear = array(body.linvel());
             let angular = array(body.angvel());
             tracked.velocity_token = (linear, angular);
+            let at = sim.at(body);
             results.push(BodyOut {
                 owner,
                 instance,
-                position: array(body.translation()),
+                position: at.position.to_array(),
+                ride: sim.ground.ride(sim, handle, at),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -430,12 +436,13 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
     };
     for body in *results {
         let written = ctx.write_transform(world, body.owner, |t| {
-            t.position = body.position.map(f64::from);
+            t.position = body.position;
             t.rotation = body.rotation;
         });
         if !written {
             continue;
         }
+        ctx.ride(body.owner, body.ride, true);
         if let Some(mut component) = world.get_mut::<RigidBodyComponent>(body.instance) {
             let mut changed = false;
             if component.linear_velocity != body.linear {
@@ -480,10 +487,11 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
         .map(|&(owner, instance)| BodyOut {
             owner,
             instance,
-            position: [step, 1.0, 0.0],
+            position: [f64::from(step), 1.0, 0.0],
             rotation: [0.0, step, 0.0],
             linear: [step, 0.0, 0.0],
             angular: [0.0, step, 0.0],
+            ride: None,
         })
         .collect();
     Box::new(results)

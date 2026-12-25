@@ -3,16 +3,17 @@
 
 use std::collections::HashMap;
 
-use glam::{DVec3, Mat3, Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use physics_api::drive::{BodyState, Member, Motion, Step, StepPush, StepScene};
 use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
 use pulsar_scenedb::Entity;
 use rapier3d::prelude::*;
 
 use crate::groups::Layers;
-use crate::math::{array, simulated, vector};
+use crate::math::{array, single, vector};
 use crate::queries::Snapshot;
 use crate::sim::Sim;
+use crate::space::{Group, Space};
 
 /// The furthest from its body a driver is given ground, metres: a mistaken
 /// reach must not make colliders of a whole terrain.
@@ -32,10 +33,8 @@ pub fn gather(sim: &mut Sim) {
         let Some(&handle) = sim.owner_body.get(&object) else {
             continue;
         };
-        if reach > 0.0 {
-            let known = sim.reaches.entry(handle).or_insert(0.0);
-            *known = known.max(reach.min(MAX_REACH));
-        }
+        let known = sim.reaches.entry(handle).or_insert(0.0);
+        *known = known.max(reach.min(MAX_REACH));
     }
 }
 
@@ -52,11 +51,12 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
     let step = Step {
         index: sim.steps(),
         seconds,
-        gravity: Vec3::from_array(sim.gravity),
+        gravity: sim.gravity.level.as_vec3(),
     };
     let scene = Scene {
         snapshot: &snapshot,
         bodies: &sim.bodies,
+        space: &sim.space,
         owner_body: &sim.owner_body,
         walking: &sim.walking,
         layers: &sim.layers,
@@ -68,6 +68,7 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
     for push in pushes {
         apply(sim, &push);
     }
+    fall_first(sim, seconds);
     // One that comes to rest in this step moves in it.
     sim.touch_awake();
 }
@@ -93,7 +94,7 @@ fn apply(sim: &mut Sim, push: &StepPush) {
     let impulse = vector(push.impulse.to_array());
     match push.point {
         Some(point) => {
-            let point = vector(simulated(point.to_array()));
+            let point = sim.space.local(Group::of(body.user_data), point);
             body.apply_impulse_at_point(impulse, point, push.wake);
         }
         None => body.apply_impulse(impulse, push.wake),
@@ -101,10 +102,35 @@ fn apply(sim: &mut Sim, push: &StepPush) {
     body.apply_torque_impulse(vector(push.twist.to_array()), push.wake);
 }
 
+/// Gives the driven bodies this step's gravity at once, as they got their
+/// pushes. The solver gives it bit by bit while they move: what a driver holds
+/// up exactly then rose first and fell back, and a car parked on a hill crept
+/// up it.
+fn fall_first(sim: &mut Sim, seconds: f32) {
+    let driven: Vec<_> = sim.reaches.keys().copied().collect();
+    for handle in driven {
+        let Some(body) = sim.bodies.get(handle) else {
+            continue;
+        };
+        if !body.is_dynamic() || body.is_sleeping() {
+            continue;
+        }
+        let at = sim
+            .space
+            .world(Group::of(body.user_data), body.center_of_mass());
+        let weight = single(sim.gravity.at(at)) * (body.mass() * body.gravity_scale());
+        sim.push(handle, -weight, false);
+        if let Some(body) = sim.bodies.get_mut(handle) {
+            body.apply_impulse(weight * seconds, false);
+        }
+    }
+}
+
 /// The simulation between two steps.
 struct Scene<'a> {
     snapshot: &'a Snapshot,
     bodies: &'a RigidBodySet,
+    space: &'a Space,
     owner_body: &'a HashMap<Entity, RigidBodyHandle>,
     walking: &'a HashMap<RigidBodyHandle, Vector>,
     layers: &'a Layers,
@@ -113,10 +139,6 @@ struct Scene<'a> {
 
 fn vec3(v: Vector) -> Vec3 {
     Vec3::from_array(array(v))
-}
-
-fn dvec3(v: Vector) -> DVec3 {
-    vec3(v).as_dvec3()
 }
 
 fn quat(q: &Rotation) -> Quat {
@@ -165,10 +187,11 @@ impl StepScene for Scene<'_> {
         } else {
             (0.0, Mat3::ZERO)
         };
+        let group = Group::of(body.user_data);
         Some(BodyState {
-            position: dvec3(body.translation()),
+            position: self.space.world(group, body.translation()),
             rotation: quat(body.rotation()),
-            center_of_mass: dvec3(body.center_of_mass()),
+            center_of_mass: self.space.world(group, body.center_of_mass()),
             linear,
             angular,
             mass,
@@ -196,12 +219,14 @@ impl StepScene for Scene<'_> {
 mod tests {
     use std::sync::{Arc, Mutex};
 
+    use glam::DVec3;
     use physics_api::drive::BodyDriver;
     use physics_api::world::Shape;
     use pulsar_scenedb::World;
 
     use super::*;
     use crate::assets::material::SurfaceType;
+    use crate::math::At;
     use crate::sim::{ColliderInfo, Weight};
 
     const STEP: f32 = 1.0 / 60.0;
@@ -243,7 +268,7 @@ mod tests {
             Some(&body) => sim
                 .colliders
                 .insert_with_parent(shape, body, &mut sim.bodies),
-            None => sim.colliders.insert(shape),
+            None => sim.colliders.insert(shape, Group::HOME),
         };
         let info = ColliderInfo {
             instance: object,
@@ -257,8 +282,8 @@ mod tests {
 
     /// A ball of radius 0.5 and `mass` at `at`.
     fn ball(sim: &mut Sim, object: Entity, at: [f32; 3], mass: f32) -> RigidBodyHandle {
-        let body = RigidBodyBuilder::dynamic().translation(vector(at));
-        let handle = sim.insert_body(object, body.build());
+        let body = RigidBodyBuilder::dynamic();
+        let handle = sim.insert_body(object, &At::upright(at.map(f64::from)), body.build());
         collider(sim, object, ColliderBuilder::ball(0.5));
         let weight = Weight {
             mass,
@@ -338,6 +363,39 @@ mod tests {
         assert!((turned - spin).length() < 1.0e-3, "{turned} {spin}");
     }
 
+    /// On a planet far from the level's origin a driver sees the body where it
+    /// is, to the millimetre, its rays meet it, and a push acts at its point.
+    #[test]
+    fn a_driver_far_from_the_origin_works_as_near_it() {
+        let mut sim = Sim::with_gravity([0.0; 3]);
+        let [object] = objects();
+        let place = DVec3::new(1.2e7, -3.4e6, 8.1e6);
+        let body = RigidBodyBuilder::dynamic();
+        let body = sim.insert_body(object, &At::upright(place), body.build());
+        collider(&mut sim, object, ColliderBuilder::ball(0.5));
+        let (states, seen) = seen();
+        sim.drivers = vec![does("hit", move |step, scene, out| {
+            let state = scene.body(object).unwrap();
+            let ray = Ray::new(place + DVec3::Y * 5.0, Vec3::NEG_Y, 10.0);
+            let hit = scene.raycast(&ray, &Filter::default()).unwrap();
+            if step.index == 0 {
+                let point = state.center_of_mass + DVec3::X * 0.5;
+                out.push(StepPush::at(object, Vec3::Y * 0.01, point));
+            }
+            seen.lock().unwrap().push((state, hit.distance));
+        })];
+        run(&mut sim, 1);
+        let (state, distance) = states.lock().unwrap()[0];
+        assert!(state.position.distance(place) < 1.0e-3, "{state:?}");
+        assert!((distance - 4.5).abs() < 1.0e-3, "{distance}");
+        let spin = state.inverse_inertia * Vec3::Z * 0.005;
+        let turned = vec3(sim.bodies[body].angvel());
+        assert!(
+            (turned - spin).length() < 1.0e-3 * spin.length().max(1.0),
+            "{turned} {spin}"
+        );
+    }
+
     /// Neither sees the other's push of the same step.
     #[test]
     fn the_order_of_drivers_does_not_matter() {
@@ -396,10 +454,8 @@ mod tests {
         let mut sim = Sim::with_gravity([0.0; 3]);
         let [ground, moving] = objects();
         floor(&mut sim, ground);
-        let body = RigidBodyBuilder::dynamic()
-            .translation(vector([0.0, 5.0, 0.0]))
-            .linvel(vector([0.0, 6.0, 0.0]));
-        sim.insert_body(moving, body.build());
+        let body = RigidBodyBuilder::dynamic().linvel(vector([0.0, 6.0, 0.0]));
+        sim.insert_body(moving, &At::upright([0.0, 5.0, 0.0]), body.build());
         collider(&mut sim, moving, ColliderBuilder::ball(0.5));
         let (hits, seen) = seen();
         sim.drivers = vec![does("look", move |_, scene, _| {
@@ -437,7 +493,7 @@ mod tests {
         let mut sim = Sim::with_gravity([0.0; 3]);
         let [lift] = objects();
         let body = RigidBodyBuilder::kinematic_position_based();
-        let body = sim.insert_body(lift, body.build());
+        let body = sim.insert_body(lift, &At::upright([0.0; 3]), body.build());
         collider(&mut sim, lift, ColliderBuilder::cuboid(2.0, 0.1, 2.0));
         let turn = 0.6 * STEP;
         let next = Pose::from_parts(

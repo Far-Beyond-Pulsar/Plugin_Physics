@@ -24,8 +24,9 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{read_rows_with, Output, Part, PhysicsBehavior, Touched, WriteCtx};
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{pose, simulated, vector};
+use crate::math::{pose, vector, At};
 use crate::sim::Sim;
+use crate::space::Group;
 
 const NAME: &str = "skeletal_rig";
 /// The same rigs over skinned meshes that hold their own pose.
@@ -164,7 +165,7 @@ struct TrackedRig {
     /// Its pose is the skinned mesh's own, not an animator's.
     of_mesh: bool,
     owner: Entity,
-    root_pose: Pose,
+    root: At,
     root_scale: [f32; 3],
     asset: Option<SkeletalPhysicsAsset>,
     bone_ids: Vec<String>,
@@ -210,7 +211,7 @@ fn apply(sim: &mut Sim, part: Part) {
                 forget(state, sim, row.instance, true);
                 continue;
             }
-            let root = pose(simulated(row.transform.position), row.transform.rotation);
+            let root = At::of(&row.transform);
             let rebuild = state.rigs.get(&row.instance).is_none_or(|rig| {
                 rig.owner != row.owner
                     || rig.asset.as_ref() != Some(&asset)
@@ -222,7 +223,7 @@ fn apply(sim: &mut Sim, part: Part) {
                 let mut rig = TrackedRig {
                     of_mesh: rows.of_mesh,
                     owner: row.owner,
-                    root_pose: root,
+                    root,
                     root_scale: row.root_scale,
                     asset: Some(asset.clone()),
                     bone_ids: row.bone_ids.clone(),
@@ -244,14 +245,13 @@ fn apply(sim: &mut Sim, part: Part) {
             } else if let Some(rig) = state.rigs.get_mut(&row.instance) {
                 rig.bone_pose = row.bone_pose.clone();
                 if row.moved {
-                    let delta = root * rig.root_pose.inverse();
-                    for handle in rig.bodies.values() {
-                        if let Some(body) = sim.bodies.get_mut(*handle) {
-                            body.set_position(delta * *body.position(), true);
-                            sim.colliders.touch_body(body);
+                    for &handle in rig.bodies.values() {
+                        if let Some(body) = sim.bodies.get(handle) {
+                            let there = root.then(&rig.root.sees(&sim.at(body)));
+                            sim.put(handle, &there);
                         }
                     }
-                    rig.root_pose = root;
+                    rig.root = root;
                 }
                 // Dynamic bodies own their pose after creation. Kinematic
                 // bodies continue following the animated source pose.
@@ -273,9 +273,10 @@ fn apply(sim: &mut Sim, part: Part) {
                             continue;
                         };
                         if let Some(body) = sim.bodies.get_mut(*handle) {
-                            body.set_next_kinematic_position(
-                                root * scale_local_pose(pose_from_matrix(matrix), row.root_scale),
-                            );
+                            let bone = scale_local_pose(pose_from_matrix(matrix), row.root_scale);
+                            let group = Group::of(body.user_data);
+                            let there = sim.space.pose(group, &root.then(&bone));
+                            body.set_next_kinematic_position(there);
                         }
                     }
                 }
@@ -311,15 +312,8 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity, release_pose: bool
         sim.colliders
             .remove(collider, &mut sim.islands, &mut sim.bodies, true);
     }
-    for handle in rig.bodies.values() {
-        sim.bodies.remove(
-            *handle,
-            &mut sim.islands,
-            sim.colliders.raw(),
-            &mut sim.impulse_joints,
-            &mut sim.multibody_joints,
-            true,
-        );
+    for &handle in rig.bodies.values() {
+        sim.remove(handle);
     }
     if release_pose {
         state.released.push((instance, rig.of_mesh));
@@ -332,7 +326,7 @@ fn create_rig(
     asset: &SkeletalPhysicsAsset,
     bone_ids: &[String],
     bone_pose: &[[[f32; 4]; 4]],
-    root: Pose,
+    root: At,
     root_scale: [f32; 3],
 ) {
     let indices: HashMap<_, _> = bone_ids
@@ -350,11 +344,11 @@ fn create_rig(
             SkeletalMotion::Kinematic => RigidBodyType::KinematicPositionBased,
             SkeletalMotion::Fixed => RigidBodyType::Fixed,
         };
-        let mut builder = RigidBodyBuilder::new(body_type).pose(root * local);
+        let mut builder = RigidBodyBuilder::new(body_type);
         if cfg.mass.is_finite() && cfg.mass > 0.0 {
             builder = builder.additional_mass(cfg.mass);
         }
-        let handle = sim.bodies.insert(builder.build());
+        let handle = sim.insert_at(&root.then(&local), builder.build());
         rig.bodies.insert(cfg.bone_id.clone(), handle);
 
         let dims = cfg.dimensions.map(|value| {
@@ -551,7 +545,6 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 .enumerate()
                 .map(|(index, id)| (id.as_str(), index))
                 .collect();
-            let inverse_root = rig.root_pose.inverse();
             for body in &asset.bodies {
                 if body.motion != SkeletalMotion::Dynamic {
                     continue;
@@ -565,7 +558,7 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 let Some(rigid_body) = sim.bodies.get(*handle) else {
                     continue;
                 };
-                let local = inverse_root * *rigid_body.position();
+                let local = rig.root.sees(&sim.at(rigid_body));
                 let rotation = local.rotation;
                 let translation = local.translation;
                 let translation = unscale_vector(

@@ -81,6 +81,7 @@ pub struct Step {
     pub seconds: f32,
     /// Metres per second squared; what the simulation adds to every body's
     /// velocity in this step, times its gravity scale.
+    /// The level's: what a planet pulls with is not in it.
     pub gravity: Vec3,
 }
 

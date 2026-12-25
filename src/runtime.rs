@@ -19,7 +19,7 @@
 //! session's scope (`SessionScope`). The five physics components
 //! (`crate::lifecycle`) call [`begin`] from `begin_play` and [`end`] from
 //! `end_play`: the first `begin` starts the simulation thread (reading the
-//! level's `gravity` and `physics_enabled` from the session's settings;
+//! level's `physics_enabled` from the session's settings;
 //! disabled registers nothing), the last `end` stops and joins it, and the end
 //! of the session drops the resource, which joins it too. Nothing is keyed by
 //! an address and nothing is pruned by time. Property changes of a running
@@ -59,17 +59,23 @@ use physics_api::drive::BodyDriver;
 use physics_api::world::PhysicsHere;
 use pulsar_events::contacts::ContactChange;
 use pulsar_events::EventHub;
+use pulsar_gravity::Gravity;
+use pulsar_liquids::Liquids;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
 use pulsar_settings::project::Watch;
+use pulsar_solids::loose::PlacedLoose;
+use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
-use crate::behavior::{behaviors, Output, Part, PhysEvent, Touched, WriteCtx};
+use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
+use crate::floating::Floating;
 use crate::ground::Sources;
 use crate::groups::Layers;
 use crate::handle::Handle;
+use crate::math::euler_degrees_from_quat;
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
 use crate::queries::Snapshot;
@@ -93,6 +99,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+/// What other plugins have in the scene that bodies meet.
+struct Around {
+    solids: Sources,
+    /// The bodies that are no objects.
+    loose: Vec<PlacedLoose>,
+    gravity: Gravity,
+    waters: Liquids,
+}
+
 #[derive(Default)]
 struct Inbox {
     parts: Vec<(usize, Part)>,
@@ -101,8 +116,8 @@ struct Inbox {
     /// The project's settings, when they changed: how it steps and the
     /// layer table's path.
     config: Option<(SimConfig, String)>,
-    /// What is solid in the scene, as of the last submission.
-    solids: Option<Sources>,
+    /// What is around the bodies, as of the last submission.
+    around: Option<Around>,
     /// Who else pushes bodies, as of the last submission.
     drivers: Option<Vec<Arc<dyn BodyDriver>>>,
     dt: f32,
@@ -141,7 +156,7 @@ impl Shared {
     fn submit(
         &self,
         parts: Vec<(usize, Part)>,
-        solids: Sources,
+        around: Around,
         drivers: Vec<Arc<dyn BodyDriver>>,
         dt: f32,
     ) -> u64 {
@@ -150,7 +165,7 @@ impl Shared {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.pushes.extend(pushes);
-            inbox.solids = Some(solids);
+            inbox.around = Some(around);
             inbox.drivers = Some(drivers);
             inbox.dt += dt;
             self.submitted.fetch_add(1, Ordering::AcqRel) + 1
@@ -172,6 +187,8 @@ struct Streams {
     self_writes: HashMap<Entity, TransformValue>,
     /// Writes from runs before this submission are stale for the object.
     fences: HashMap<Entity, u64>,
+    /// What is on ground that moves.
+    rides: HashMap<Entity, Riding>,
     scratch: Vec<ComponentChange>,
     /// Component writes the write-back made this frame, by behavior and
     /// instance (`WriteCtx::wrote_component`); consumed by the next
@@ -200,7 +217,7 @@ pub(crate) struct PhysicsSession {
 }
 
 impl PhysicsSession {
-    fn spawn(gravity: [f32; 3]) -> Self {
+    fn spawn() -> Self {
         let shared = Arc::new(Shared::default());
         let worker = Arc::clone(&shared);
         let config = settings();
@@ -215,7 +232,7 @@ impl PhysicsSession {
             // Idle between frames with nothing to do; a busy step beats
             // at least this often.
             .heartbeat(Duration::from_secs(5)),
-            move |ctx| simulation_thread(worker, ctx, gravity, config),
+            move |ctx| simulation_thread(worker, ctx, config),
         )
         .map_err(|error| tracing::error!("could not start the physics thread: {error}"))
         .ok();
@@ -255,9 +272,9 @@ fn read_layers(sim: &mut Sim, handle: &Handle, path: &str) {
     handle.set_layers(sim.layers.clone());
 }
 
-/// A simulation as the project and the level set it up.
-fn new_sim(handle: &Handle, gravity: [f32; 3], config: &(SimConfig, String)) -> Sim {
-    let mut sim = Sim::with_gravity(gravity);
+/// A simulation as the project sets it up.
+fn new_sim(handle: &Handle, config: &(SimConfig, String)) -> Sim {
+    let mut sim = Sim::default();
     sim.configure(config.0);
     // The last one's problems go with it.
     sim.problems.clear();
@@ -279,15 +296,10 @@ impl Drop for PhysicsSession {
     }
 }
 
-fn simulation_thread(
-    shared: Arc<Shared>,
-    ctx: &TaskContext,
-    gravity: [f32; 3],
-    mut config: (SimConfig, String),
-) {
+fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimConfig, String)) {
     profiling::set_thread_name("Pulsar-Physics");
     let mut files = crate::project_files::changes();
-    let mut sim = new_sim(&shared.handle, gravity, &config);
+    let mut sim = new_sim(&shared.handle, &config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
@@ -295,7 +307,7 @@ fn simulation_thread(
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, solids, drivers, changed, dt, handled) = {
+        let (parts, pushes, around, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -316,7 +328,7 @@ fn simulation_thread(
             (
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.pushes),
-                inbox.solids.take(),
+                inbox.around.take(),
                 inbox.drivers.take(),
                 inbox.config.take(),
                 std::mem::take(&mut inbox.dt),
@@ -344,8 +356,11 @@ fn simulation_thread(
         let told = !parts.is_empty() || edited;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
-            if let Some(solids) = solids {
-                sim.ground.show(solids);
+            if let Some(around) = around {
+                sim.ground.show(around.solids);
+                sim.loose.show(around.loose);
+                sim.pull(around.gravity);
+                Floating::show(&mut sim, around.waters);
             }
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
@@ -367,7 +382,7 @@ fn simulation_thread(
                 tracing::error!(
                     "the physics simulation panicked; it restarts from the scene on the next change"
                 );
-                sim = new_sim(&shared.handle, gravity, &config);
+                sim = new_sim(&shared.handle, &config);
             }
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
@@ -406,25 +421,6 @@ fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq
 // The session's simulation: registered by the components' lifecycle
 // ---------------------------------------------------------------------------
 
-/// The level's gravity (m/s²) in the session's settings: `[x, y, z]` (the
-/// World Settings vector) or `{x, y, z}`; the default when absent.
-fn gravity_of(scope: &SessionScope) -> [f32; 3] {
-    let Some(value) = scope.setting("gravity") else {
-        return crate::sim::GRAVITY;
-    };
-    let component = |index: usize, key: &str| {
-        value
-            .get(index)
-            .or_else(|| value.get(key))
-            .and_then(serde_json::Value::as_f64)
-            .map(|v| v as f32)
-    };
-    match (component(0, "x"), component(1, "y"), component(2, "z")) {
-        (Some(x), Some(y), Some(z)) => [x, y, z],
-        _ => crate::sim::GRAVITY,
-    }
-}
-
 /// Whether the level simulates physics (World Settings' `physics_enabled`,
 /// on by default).
 fn physics_enabled(scope: &SessionScope) -> bool {
@@ -446,16 +442,14 @@ pub(crate) fn begin(cx: &mut ActorCx<'_>, instance: Entity) {
     session_of(scope).members.insert(instance);
 }
 
-/// The session's simulation, started with the level's gravity if there is
-/// none; it takes over the components a level switch carried over.
+/// The session's simulation, started if there is none; it takes over the components a level switch carried over.
 fn session_of(scope: &mut SessionScope) -> &mut PhysicsSession {
-    let gravity = gravity_of(scope);
     let carried = if scope.resource::<PhysicsSession>().is_none() {
         scope.remove_resource::<CarriedMembers>()
     } else {
         None
     };
-    let session = scope.get_or_insert_with(|| PhysicsSession::spawn(gravity));
+    let session = scope.get_or_insert_with(|| PhysicsSession::spawn());
     if let Some(CarriedMembers(members)) = carried {
         session.members.extend(members);
     }
@@ -466,8 +460,8 @@ fn session_of(scope: &mut SessionScope) -> &mut PhysicsSession {
 /// level's simulation.
 struct CarriedMembers(HashSet<Entity>);
 
-/// The game left a level for another one: the simulation, built with that
-/// level's gravity and read of its objects, ends (its thread is joined). The
+/// The game left a level for another one: the simulation, read of that
+/// level's objects, ends (its thread is joined). The
 /// next level's starts afresh, so it waits for its own mesh collider geometry
 /// again; components that persist join it.
 pub(crate) fn level_ended(world: &mut World, scope: &mut SessionScope) {
@@ -526,9 +520,14 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     let events: &EventHub = ctx.events;
     let delta_seconds = ctx.delta_seconds;
     let scope = ctx.runtime.scope_mut();
+    let gravity = Gravity::of(world, scope);
     // Carried over a level switch with no new physics component to start the
     // simulation for them.
     if scope.resource::<CarriedMembers>().is_some() && physics_enabled(scope) {
+        session_of(scope);
+    }
+    // What falls needs no physics component in the level.
+    if scope.resource::<PhysicsSession>().is_none() && physics_enabled(scope) && falls(world) {
         session_of(scope);
     }
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
@@ -549,6 +548,13 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     }
 
     show_solids(world, session);
+    let around = Around {
+        // In this order: what broke off the ground is told of once that is.
+        solids: pulsar_solids::sources(world),
+        loose: pulsar_solids::loose::sources(world),
+        gravity,
+        waters: Liquids::of(world),
+    };
 
     let PhysicsSession {
         shared,
@@ -571,6 +577,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
         }
+        go_along(world, streams, &around.solids, &moved);
     }
     let parts = {
         profiling::profile_scope!("Physics::Read");
@@ -579,15 +586,21 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
-    let seq = shared.submit(
-        parts,
-        pulsar_solids::sources(world),
-        physics_api::drive::drivers(world),
-        delta_seconds,
-    );
+    let drivers = physics_api::drive::drivers(world);
+    let seq = shared.submit(parts, around, drivers, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
+}
+
+/// Whether something of another plugin falls by itself.
+fn falls(world: &World) -> bool {
+    let _ = pulsar_solids::sources(world);
+    let mut falling = Vec::new();
+    for placed in pulsar_solids::loose::sources(world) {
+        placed.source.falling(&mut falling);
+    }
+    !falling.is_empty()
 }
 
 /// Keeps the session's fixed colliders on one of its components, where other
@@ -757,6 +770,7 @@ fn apply(
         let mut ctx = WriteCtx {
             stale: &stale,
             written: &mut streams.self_writes,
+            rides: &mut streams.rides,
             component_writes: &mut streams.self_component_writes,
         };
         write_back(world, batch, &mut ctx);
@@ -771,6 +785,41 @@ fn apply(
         physics_events::publish(events, ids, event);
     }
     events.report_contacts(PRODUCER, &finished.contacts);
+}
+
+/// Puts what is on moving ground where it is on it now: the simulation has
+/// both a little behind the scene.
+fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &HashSet<Entity>) {
+    if streams.rides.is_empty() {
+        return;
+    }
+    let frames: HashMap<Entity, Placement> = solids
+        .iter()
+        .filter_map(|(_, placed)| Some((placed.of?.object, placed.source.frame()?)))
+        .collect();
+    let written = &mut streams.self_writes;
+    streams.rides.retain(|&owner, riding| {
+        let Some(ground) = frames.get(&riding.ride.ground) else {
+            return false;
+        };
+        if moved.contains(&owner) {
+            return false;
+        }
+        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
+            return false;
+        };
+        let at = ground.then(&riding.ride.at);
+        let mut value = transform.load();
+        value.position = at.position.to_array();
+        if riding.turns {
+            value.rotation = euler_degrees_from_quat(at.rotation.as_quat().to_array());
+        }
+        if value != transform.load() {
+            *transform.get_mut() = value;
+            written.insert(owner, value);
+        }
+        true
+    });
 }
 
 fn read_parts(
@@ -948,6 +997,62 @@ mod tests {
 
     fn y(world: &World, e: Entity) -> f64 {
         world.get::<Transform>(e).unwrap().load().position[1]
+    }
+
+    /// Between two results of the simulation, what is on moving ground goes
+    /// with it, and what someone moves is let go.
+    #[test]
+    fn what_rides_goes_where_its_ground_goes() {
+        use pulsar_solids::{ColumnArea, Owner, PlacedSource, Region, SolidColumns, SolidSource};
+        struct Moving(Placement);
+        impl SolidSource for Moving {
+            fn columns(&self, _: &ColumnArea, _: &mut SolidColumns) -> bool {
+                true
+            }
+            fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+                1
+            }
+            fn frame(&self) -> Option<Placement> {
+                Some(self.0)
+            }
+        }
+        let mut world = World::new();
+        let ground = object(&mut world, [0.0; 3]);
+        let [body, walker] = [0, 1].map(|_| object(&mut world, [0.0; 3]));
+        let mut streams = Streams::default();
+        for (owner, turns) in [(body, true), (walker, false)] {
+            let at = Placement {
+                position: glam::DVec3::Z,
+                ..Placement::IDENTITY
+            };
+            let ride = crate::ground::Ride { ground, at };
+            streams.rides.insert(owner, Riding { ride, turns });
+        }
+        let at = |x: f64, degrees: f64| {
+            let at = Placement {
+                position: glam::DVec3::new(x, 0.0, 0.0),
+                rotation: glam::DQuat::from_rotation_y(degrees.to_radians()),
+            };
+            let of = Some(Owner {
+                object: ground,
+                component: ground,
+            });
+            let source = Arc::new(Moving(at));
+            vec![("moving", PlacedSource { id: 1, of, source })] as Sources
+        };
+        let load = |world: &World, e| world.get::<Transform>(e).unwrap().load();
+        go_along(&mut world, &mut streams, &at(1.0e7, 90.0), &HashSet::new());
+        for (owner, yaw) in [(body, 90.0), (walker, 0.0)] {
+            let value = load(&world, owner);
+            assert!((value.position[0] - (1.0e7 + 1.0)).abs() < 1.0e-6);
+            assert!((value.rotation[1] - yaw).abs() < 1.0e-3, "{value:?}");
+            assert_eq!(streams.self_writes.get(&owner), Some(&value));
+        }
+        let moved = HashSet::from([body]);
+        go_along(&mut world, &mut streams, &at(5.0, 0.0), &moved);
+        assert!(load(&world, body).position[0] > 1.0e6);
+        assert_eq!(load(&world, walker).position, [5.0, 0.0, 1.0]);
+        assert_eq!(streams.rides.len(), 1);
     }
 
     fn slab(world: &mut World) -> Entity {

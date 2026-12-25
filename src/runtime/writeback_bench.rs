@@ -24,9 +24,13 @@ fn scene(n: usize) -> Scene {
         let owner = world.spawn();
         world.insert(
             owner,
-            Transform::new(TransformValue { position: [i as f64, 0.0, 0.0], ..TransformValue::default() }),
+            Transform::new(TransformValue {
+                position: [i as f64, 0.0, 0.0],
+                ..TransformValue::default()
+            }),
         );
-        let instance = attachments::spawn_instance(&mut world, owner, NewInstance::new("bench")).unwrap();
+        let instance =
+            attachments::spawn_instance(&mut world, owner, NewInstance::new("bench")).unwrap();
         world.insert(instance, RigidBodyComponent::default());
         bodies.push((owner, instance));
     }
@@ -34,7 +38,11 @@ fn scene(n: usize) -> Scene {
     // First frame: opens the cursors and asks for a full read; drain it.
     let (moved, rescan) = read_moves(&world, &mut streams);
     let _ = read_parts(&mut world, &mut streams, &moved, rescan);
-    Scene { world, bodies, streams }
+    Scene {
+        world,
+        bodies,
+        streams,
+    }
 }
 
 fn write_back_of(name: &str) -> fn(&mut World, Part, &mut WriteCtx) {
@@ -59,6 +67,7 @@ fn frame_costs(n: usize, frames: usize, legacy: bool) -> (f64, f64, f64, usize) 
             let mut ctx = WriteCtx {
                 stale: &stale,
                 written: &mut s.streams.self_writes,
+                rides: &mut s.streams.rides,
                 component_writes: &mut s.streams.self_component_writes,
             };
             write_back(&mut s.world, batch, &mut ctx);
@@ -82,7 +91,12 @@ fn frame_costs(n: usize, frames: usize, legacy: bool) -> (f64, f64, f64, usize) 
         }
     }
     let f = frames as f64;
-    (t_apply / f * 1e3, t_moves / f * 1e3, t_parts / f * 1e3, rows / frames)
+    (
+        t_apply / f * 1e3,
+        t_moves / f * 1e3,
+        t_parts / f * 1e3,
+        rows / frames,
+    )
 }
 
 #[test]
@@ -100,7 +114,10 @@ fn writeback_frame_cost() {
         for (label, mut runs) in [("legacy", legacy), ("new   ", new)] {
             runs.sort_by(|a, b| (a.0 + a.1 + a.2).total_cmp(&(b.0 + b.1 + b.2)));
             let (a, m, p, rows) = runs[runs.len() / 2];
-            println!("{n:>7} {frames:>6} | {label} | {a:>9.3} {m:>13.3} {p:>13.3} | {:>8.3} | {rows}", a + m + p);
+            println!(
+                "{n:>7} {frames:>6} | {label} | {a:>9.3} {m:>13.3} {p:>13.3} | {:>8.3} | {rows}",
+                a + m + p
+            );
         }
     }
 }
@@ -113,6 +130,7 @@ fn frame(s: &mut Scene, step: f32) -> Vec<Entity> {
     let mut ctx = WriteCtx {
         stale: &stale,
         written: &mut s.streams.self_writes,
+        rides: &mut s.streams.rides,
         component_writes: &mut s.streams.self_component_writes,
     };
     write_back(&mut s.world, batch, &mut ctx);
@@ -144,7 +162,10 @@ fn an_edit_made_in_the_same_frame_as_the_write_back_is_still_read() {
     s.world.get_mut::<RigidBodyComponent>(edited).unwrap().mass = 7.0;
     let sent = frame(&mut s, 2.0);
     assert_eq!(sent, vec![edited], "only the edited body, and it is read");
-    assert!(frame(&mut s, 3.0).is_empty(), "and the next frame is quiet again");
+    assert!(
+        frame(&mut s, 3.0).is_empty(),
+        "and the next frame is quiet again"
+    );
 }
 
 #[test]
@@ -153,6 +174,9 @@ fn an_edit_that_changes_nothing_physics_wrote_is_read_too() {
     assert!(frame(&mut s, 1.0).is_empty());
     let (_, edited) = s.bodies[2];
     // Same value physics is about to write: still one foreign entry plus ours.
-    s.world.get_mut::<RigidBodyComponent>(edited).unwrap().linear_velocity = [2.0, 0.0, 0.0];
+    s.world
+        .get_mut::<RigidBodyComponent>(edited)
+        .unwrap()
+        .linear_velocity = [2.0, 0.0, 0.0];
     assert_eq!(frame(&mut s, 2.0), vec![edited]);
 }

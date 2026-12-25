@@ -73,6 +73,10 @@ pulsar_events = { workspace = true }
 # Fixed colliders are solid ground for other plugins (`crate::solids`), and
 # theirs for bodies (`crate::ground`).
 pulsar_solids = { workspace = true }
+# Which way things fall, and where planets pull them.
+pulsar_gravity = { workspace = true }
+# What floats in the scene's waters.
+pulsar_liquids = { workspace = true }
 # The `project.physics` settings.
 pulsar_settings = { workspace = true }
 profiling = { workspace = true }

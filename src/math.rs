@@ -1,5 +1,8 @@
 //! Conversions between SceneDB's `Transform` and Rapier's types.
 
+use glam::DVec3;
+use pulsar_solids::Placement;
+use pulsar_world_registry::pulsar_scene_model::TransformValue;
 use rapier3d::prelude::{Pose, Rotation, Vector};
 
 /// A `Transform`'s rotation (degrees, applied Y then X then Z as the
@@ -27,17 +30,83 @@ pub fn euler_degrees_from_quat([x, y, z, w]: [f32; 4]) -> [f32; 3] {
     [pitch.to_degrees(), yaw.to_degrees(), roll.to_degrees()]
 }
 
-/// A scene position (f64, `Transform::position`) as the simulation's f32:
-/// physics runs in f32 world space (to the f32's precision far from the
-/// world's origin).
-pub fn simulated(position: [f64; 3]) -> [f32; 3] {
-    position.map(|v| v as f32)
+/// Something's pose in the world, exact anywhere. Rapier's own are in the
+/// simulation, moved by what [`crate::space`] says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct At {
+    pub position: DVec3,
+    pub rotation: Rotation,
 }
 
-/// A pose from a `Transform`'s position (as simulated) and rotation (degrees).
-pub fn pose(position: [f32; 3], rotation: [f32; 3]) -> Pose {
-    let [x, y, z, w] = quat_from_euler_degrees(rotation);
-    Pose::from_parts(vector(position), Rotation::from_xyzw(x, y, z, w))
+impl At {
+    /// Upright at `position`.
+    pub fn upright(position: impl Into<DVec3>) -> Self {
+        Self {
+            position: position.into(),
+            rotation: Rotation::IDENTITY,
+        }
+    }
+
+    pub fn of(transform: &TransformValue) -> Self {
+        Self {
+            position: transform.position.into(),
+            rotation: rotation(transform.rotation),
+        }
+    }
+
+    /// `local`, seen from here.
+    pub fn then(&self, local: &Pose) -> Self {
+        Self {
+            position: self.position + metres(self.rotation * local.translation),
+            rotation: self.rotation * local.rotation,
+        }
+    }
+
+    /// Where `other` is, seen from here.
+    pub fn sees(&self, other: &Self) -> Pose {
+        let back = self.rotation.inverse();
+        Pose::from_parts(
+            back * single(other.position - self.position),
+            back * other.rotation,
+        )
+    }
+}
+
+impl From<At> for Placement {
+    fn from(at: At) -> Self {
+        Self {
+            position: at.position,
+            rotation: at.rotation.as_dquat(),
+        }
+    }
+}
+
+impl From<Placement> for At {
+    fn from(at: Placement) -> Self {
+        Self {
+            position: at.position,
+            rotation: at.rotation.as_quat(),
+        }
+    }
+}
+
+pub fn metres(v: Vector) -> DVec3 {
+    v.as_dvec3()
+}
+
+pub fn single(v: DVec3) -> Vector {
+    v.as_vec3()
+}
+
+/// A `Transform`'s rotation (degrees).
+pub fn rotation(degrees: [f32; 3]) -> Rotation {
+    let [x, y, z, w] = quat_from_euler_degrees(degrees);
+    Rotation::from_xyzw(x, y, z, w)
+}
+
+/// A pose from a position and a rotation (degrees).
+pub fn pose(position: [f32; 3], degrees: [f32; 3]) -> Pose {
+    Pose::from_parts(vector(position), rotation(degrees))
 }
 
 pub fn vector(v: [f32; 3]) -> Vector {
@@ -53,8 +122,8 @@ pub fn near(a: [f32; 3], b: [f32; 3]) -> bool {
     a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-5)
 }
 
-pub fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+pub fn length(v: [f32; 3]) -> f32 {
+    vector(v).length()
 }
 
 #[cfg(test)]
