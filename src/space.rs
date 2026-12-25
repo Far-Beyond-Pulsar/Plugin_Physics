@@ -616,7 +616,7 @@ mod tests {
     use pulsar_gravity::{Gravity, Well};
     use pulsar_scenedb::{Entity, World};
     use pulsar_solids::{
-        Block, BlockId, ColumnArea, Frame, PlacedSource, Placement, SolidColumns, SolidSource,
+        Block, BlockId, ColumnArea, Owner, PlacedSource, Placement, SolidColumns, SolidSource,
         Surface,
     };
 
@@ -684,11 +684,8 @@ mod tests {
             1
         }
 
-        fn frame(&self) -> Option<Frame> {
-            Some(Frame {
-                at: self.0,
-                object: Entity::DANGLING,
-            })
+        fn frame(&self) -> Option<Placement> {
+            Some(self.0)
         }
 
         fn block_changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
@@ -738,8 +735,12 @@ mod tests {
             }],
         });
         let source = Arc::new(Round(at));
+        let of = Some(Owner {
+            object: Entity::DANGLING,
+            component: Entity::DANGLING,
+        });
         sim.ground
-            .show(vec![("round", PlacedSource { id: 1, source })]);
+            .show(vec![("round", PlacedSource { id: 1, of, source })]);
     }
 
     fn planet() -> Sim {

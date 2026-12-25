@@ -25,16 +25,19 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use glam::{DVec3, IVec3};
+use glam::{DVec3, IVec3, Vec3};
 use pulsar_gravity::Well;
 use pulsar_scenedb::Entity;
-use pulsar_solids::{Block, BlockId, PlacedSource, Placement, Region, SolidSource, Surface};
+use pulsar_solids::{
+    Block, BlockId, Owner, PlacedSource, Placement, Region, SolidSource, Surface, UNNAMED,
+};
 use rapier3d::prelude::*;
 
+use crate::assets::material::SurfaceType;
 use crate::groups::DEFAULT_LAYER;
 use crate::math::{metres, single, At};
 use crate::motion::{Aim, Motion};
-use crate::sim::Sim;
+use crate::sim::{ColliderInfo, Sim};
 use crate::space::{Group, Space, NEAR};
 
 /// The seconds of its motion for which a body's blocks are asked in advance,
@@ -66,12 +69,19 @@ type Part = (u32, IVec3, Group);
 struct Source {
     name: &'static str,
     id: u64,
+    of: Option<Owner>,
     source: Arc<dyn SolidSource>,
     /// Which changes were heard.
     cursor: u64,
     motion: Motion,
-    /// What it moves with; none while it has no blocks.
-    object: Option<Entity>,
+    /// It said where it is; before that it has no blocks.
+    there: bool,
+}
+
+impl Source {
+    fn object(&self) -> Option<Entity> {
+        self.of.map(|of| of.object)
+    }
 }
 
 struct Held {
@@ -116,18 +126,37 @@ pub struct Ground {
     waited: f32,
 }
 
-/// A source of ground as scene queries see it.
+/// A source of ground where a run left it, as scene queries see it.
 #[derive(Clone)]
 pub struct Shown {
+    /// Its key in [`Ground::sources`].
+    pub key: u32,
     pub source: Arc<dyn SolidSource>,
-    pub object: Option<Entity>,
+    pub of: Option<Owner>,
     pub at: Placement,
+}
+
+impl Shown {
+    /// The surface type at `point` of the world, where `out` faces out of it.
+    pub fn surface(&self, point: DVec3, out: Vec3) -> &'static str {
+        made_of(&*self.source, &self.at, point, out)
+    }
+}
+
+/// What `source`, which is `at`, is made of at `point` of the world: the
+/// default surface type where it does not say.
+fn made_of(source: &dyn SolidSource, at: &Placement, point: DVec3, out: Vec3) -> &'static str {
+    let out = (at.rotation.inverse() * out.as_dvec3()).as_vec3();
+    match source.surface_at(at.to_local(point), out) {
+        UNNAMED => SurfaceType::Default.id(),
+        surface => surface,
+    }
 }
 
 impl PartialEq for Shown {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.source, &other.source)
-            && (self.object, self.at) == (other.object, other.at)
+            && (self.key, self.of, self.at) == (other.key, other.of, other.at)
     }
 }
 
@@ -246,8 +275,7 @@ impl Ground {
     pub fn show(&mut self, sources: Sources) {
         for (name, placed) in &sources {
             let frame = placed.source.frame();
-            let object = frame.map(|frame| frame.object);
-            let at = frame.map_or(Placement::IDENTITY, |frame| frame.at);
+            let at = frame.unwrap_or(Placement::IDENTITY);
             let known = self
                 .sources
                 .values_mut()
@@ -258,10 +286,11 @@ impl Ground {
                     Source {
                         name,
                         id: placed.id,
+                        of: placed.of,
                         source: placed.source.clone(),
                         cursor: 0,
                         motion: Motion::new(at),
-                        object,
+                        there: frame.is_some(),
                     },
                 );
                 self.next_source += 1;
@@ -272,11 +301,11 @@ impl Ground {
                 known.source = placed.source.clone();
                 known.cursor = 0;
             }
-            if known.object.is_none() {
+            if !known.there {
                 known.motion = Motion::new(at);
             }
-            known.object = object.or(known.object);
             if frame.is_some() {
+                known.there = true;
                 known.motion.next = at;
             }
         }
@@ -383,7 +412,7 @@ impl Ground {
     pub fn draw_along(&self, told: &[Well], wells: &mut [Well]) {
         for source in self.sources.values().filter(|s| s.motion.moves()) {
             for (told, well) in told.iter().zip(&mut *wells) {
-                if source.object == Some(told.object) {
+                if source.object() == Some(told.object) {
                     let local = source.motion.next.to_local(told.centre);
                     well.centre = source.motion.now().to_world(local);
                 }
@@ -424,7 +453,7 @@ impl Ground {
             let puller = sim
                 .gravity
                 .puller(sim.at(sim.bodies.get(handle)?).position)?;
-            let pulls = |source: &Source| source.object == Some(puller.object);
+            let pulls = |source: &Source| source.object() == Some(puller.object);
             self.sources
                 .iter()
                 .find(|(_, source)| pulls(source))
@@ -450,7 +479,7 @@ impl Ground {
     pub fn ride(&self, sim: &Sim, handle: RigidBodyHandle, at: At) -> Option<Ride> {
         let source = self.carrier(sim, handle)?;
         Some(Ride {
-            ground: source.object?,
+            ground: source.object()?,
             at: source.motion.now().sees(&at.into()),
         })
     }
@@ -550,7 +579,7 @@ impl Ground {
             }
             // Ground that moves comes to a body that sleeps.
             let looks = |near: Option<&Near>, source: &Source| {
-                source.object.is_some()
+                source.there
                     && (!body.is_sleeping()
                         || source.motion.moves()
                         || near.is_none_or(|near| near.region == NOWHERE))
@@ -688,12 +717,21 @@ impl Ground {
                 let at = single(surface.origin - middle);
                 if let Some(collider) = collider(surface, at, *groups, key.0) {
                     let on = anchor(sim, anchors, &source.motion, (key.0, cell, key.2));
+                    let handle = sim
+                        .colliders
+                        .insert_with_parent(collider, on, &mut sim.bodies);
+                    if let Some(Owner { object, component }) = source.of {
+                        let info = ColliderInfo {
+                            instance: component,
+                            owner: object,
+                            sensor: false,
+                            // It has one for each place.
+                            surface: SurfaceType::Default,
+                        };
+                        sim.collider_info.insert(handle, info);
+                    }
                     held.cell = cell;
-                    held.collider = Some(sim.colliders.insert_with_parent(
-                        collider,
-                        on,
-                        &mut sim.bodies,
-                    ));
+                    held.collider = Some(handle);
                 }
             }
             if std::mem::replace(&mut held.known, true) {
@@ -786,20 +824,23 @@ impl Ground {
         }
     }
 
-    /// The object whose ground a collider with this `user_data` is.
-    pub fn object(&self, user_data: u128) -> Option<Entity> {
-        self.sources.get(&source_of(user_data)?)?.object
+    /// The surface type of `collider` at `point` of the world, where `out`
+    /// faces out of it; `None` when it is no ground.
+    pub fn surface(&self, collider: &Collider, point: DVec3, out: Vec3) -> Option<&'static str> {
+        let source = self.sources.get(&source_of(collider.user_data)?)?;
+        Some(made_of(&*source.source, source.motion.now(), point, out))
     }
 
     /// The sources, for lines that go on past the colliders, each where it is
     /// now.
     pub fn shown(&self) -> Vec<Shown> {
-        let shown = |source: &Source| Shown {
+        let shown = |(&key, source): (&u32, &Source)| Shown {
+            key,
             source: source.source.clone(),
-            object: source.object,
+            of: source.of,
             at: *source.motion.now(),
         };
-        self.sources.values().map(shown).collect()
+        self.sources.iter().map(shown).collect()
     }
 
     /// Blocks that are colliders now.
@@ -819,7 +860,7 @@ pub const GROUND: u128 = 1;
 const SOURCE: u32 = 32;
 
 /// The key of the source that a collider of ground is of.
-fn source_of(user_data: u128) -> Option<u32> {
+pub fn source_of(user_data: u128) -> Option<u32> {
     is_ground(user_data).then_some((user_data >> SOURCE) as u32)
 }
 
@@ -867,6 +908,7 @@ fn release(anchors: &mut HashMap<Part, Anchor>, part: &Part) {
 /// Takes away the collider of the block `key`.
 fn take_off(sim: &mut Sim, anchors: &mut HashMap<Part, Anchor>, key: &Key, held: &mut Held) {
     if let Some(collider) = held.collider.take() {
+        sim.forget_info(collider);
         sim.remove_collider(collider);
         release(anchors, &(key.0, held.cell, key.2));
     }
@@ -923,9 +965,10 @@ fn collider(
 mod tests {
     use super::*;
     use glam::Vec3;
-    use physics_api::world::{Filter, LayerMask};
+    use physics_api::world::{Filter, LayerMask, Ray as WorldRay};
+    use pulsar_events::contacts::ContactChange;
     use pulsar_scenedb::Entity;
-    use pulsar_solids::{ChangeLog, ColumnArea, Frame, Met, Ray, SolidColumns};
+    use pulsar_solids::{ChangeLog, ColumnArea, Met, Ray, SolidColumns};
     use std::sync::Mutex;
 
     const SIZE: f64 = 2.0;
@@ -982,12 +1025,9 @@ mod tests {
             1
         }
 
-        fn frame(&self) -> Option<Frame> {
+        fn frame(&self) -> Option<Placement> {
             let state = self.0.lock().unwrap();
-            state.coming.is_none().then_some(Frame {
-                at: state.at,
-                object: Entity::DANGLING,
-            })
+            state.coming.is_none().then_some(state.at)
         }
 
         fn coming(&self) -> Option<Region> {
@@ -1045,6 +1085,23 @@ mod tests {
                 normal: DVec3::Y,
             })
         }
+
+        /// Planks, and snow from an x of 0 down.
+        fn surface_at(&self, point: DVec3, out: Vec3) -> &'static str {
+            assert!(out.y > 0.99 && point.y.abs() < 0.05, "{point} {out}");
+            if point.x < 0.0 {
+                "snow"
+            } else {
+                "wood"
+            }
+        }
+    }
+
+    fn floors_owner() -> Owner {
+        Owner {
+            object: Entity::from_bits(7),
+            component: Entity::from_bits(8),
+        }
     }
 
     fn scene() -> (Arc<Floor>, Sim) {
@@ -1056,8 +1113,14 @@ mod tests {
 
     fn show(sim: &mut Sim, floor: &Arc<Floor>) {
         let source: Arc<dyn SolidSource> = floor.clone();
-        sim.ground
-            .show(vec![("floor", PlacedSource { id: 1, source })]);
+        sim.ground.show(vec![(
+            "floor",
+            PlacedSource {
+                id: 1,
+                of: Some(floors_owner()),
+                source,
+            },
+        )]);
     }
 
     fn body(
@@ -1107,7 +1170,10 @@ mod tests {
             hit.point.distance(DVec3::new(4001.0, 0.0, 1.0)) < 0.01,
             "{hit:?}"
         );
-        assert_eq!((hit.object, hit.normal), (Some(Entity::DANGLING), Vec3::Y));
+        assert_eq!(
+            (hit.object, hit.normal),
+            (Some(floors_owner().object), Vec3::Y)
+        );
         assert_eq!(snapshot.raycast_all(&slanted, &everything).len(), 1);
         let nothing = [
             Filter {
@@ -1115,7 +1181,7 @@ mod tests {
                 ..everything
             },
             Filter {
-                ignore: &[Entity::DANGLING],
+                ignore: &[floors_owner().object],
                 ..everything
             },
             Filter::on(LayerMask::NONE),
@@ -1140,7 +1206,7 @@ mod tests {
         let at: Vec<f32> = hits.iter().map(|hit| hit.distance).collect();
         assert_eq!(at.len(), 2, "{at:?}");
         assert!((at[0] - 4.5).abs() < 0.02 && (at[1] - 5.0).abs() < 0.02);
-        assert_eq!(hits[1].object, Some(Entity::DANGLING));
+        assert_eq!(hits[1].object, Some(floors_owner().object));
         let first = snapshot.raycast(&down, &everything).expect("the body");
         assert_eq!(first.distance, at[0]);
 
@@ -1225,6 +1291,51 @@ mod tests {
         sim.ground.show(Vec::new());
         run(&mut sim, 0.1);
         assert_eq!(sim.ground.colliders(), 0);
+    }
+
+    /// What falls on ground hits the object it belongs to, on what it is made
+    /// of there, and a ray finds the same.
+    #[test]
+    fn what_hits_ground_is_told_whose_it_is_and_what_it_is_made_of() {
+        let (_, mut sim) = scene();
+        let thing = Entity::from_bits(3);
+        for (x, surface) in [(1.0, "wood"), (-1.0, "snow")] {
+            let ball = ColliderBuilder::ball(0.25).active_events(ActiveEvents::COLLISION_EVENTS);
+            let ball = body(&mut sim, [x, 1.0, 1.0], [0.0; 3], ball);
+            let info = ColliderInfo {
+                instance: thing,
+                owner: thing,
+                sensor: false,
+                surface: SurfaceType::Metal,
+            };
+            let collider = sim.bodies[ball].colliders()[0];
+            sim.collider_info.insert(collider, info);
+            let contacts = (0..60).flat_map(|_| sim.run(Vec::new(), 1.0 / 60.0).contacts);
+            let hits: Vec<_> = contacts
+                .filter_map(|contact| match contact {
+                    ContactChange::Hit { a, b, impact } => Some((a, b, impact)),
+                    _ => None,
+                })
+                .collect();
+            let (a, b, impact) = hits[0];
+            let mut met = [(a, impact.surfaces[0]), (b, impact.surfaces[1])];
+            met.sort_unstable();
+            assert_eq!(met, [(3, "metal"), (7, surface)]);
+
+            let filter = Filter {
+                ignore: &[thing],
+                ..Filter::default()
+            };
+            // Beside it, where the ground is a collider, and far from it.
+            for away in [0.0, 1000.0_f64.copysign(f64::from(x))] {
+                let from = DVec3::new(f64::from(x) + away, 2.0, 1.0);
+                let ray = WorldRay::new(from, Vec3::NEG_Y, 5.0);
+                let hit = sim.scene().raycast(&ray, &filter).expect("ground");
+                assert_eq!(hit.surface, surface);
+                assert_eq!(hit.object, Some(floors_owner().object));
+                assert_eq!(hit.component, Some(floors_owner().component));
+            }
+        }
     }
 
     /// Time stands still while the ground a body is about to touch loads, and

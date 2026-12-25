@@ -293,6 +293,9 @@ if let Some(hit) = physics.raycast(&ray, &filter) {
 }
 ```
 
+`physics.bulk(object)` says how large an object's solid colliders are together, and
+how low they reach.
+
 Scripts and Blueprints have the same under **Physics**:
 
 | Function | Answers or does |
@@ -390,9 +393,11 @@ that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
 loading, or a source that is still being made will be there
 (`SolidSource::coming`), the run waits (at most 30 s), so nothing falls through.
+What hits it is told whose it is and what it is made of where it was hit (`Hit`,
+and what a ray or a sweep finds): the terrain's object, and "wood" on planks.
 
 Blocks are in their source's own frame, and hang on a few bodies that are where
-the source is (`Frame`), so a planet moves without asking for a block again. It
+the source is (`SolidSource::frame`), so a planet moves without asking for a block again. It
 goes toward where the scene last had it at a steady speed (`motion.rs`), which
 rubs along what lies on it. Results for what is on moving ground say where on it
 (`Ride`), and the driver puts it there in every frame: the simulation is a little
@@ -534,7 +539,7 @@ stops with the last component and with the session.
 - Rays meet other plugins' ground and loose bodies at any distance, asking them
   (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
   overlaps meet them only where a body or a character is near, since only there
-  they are colliders. A hit on such ground belongs to no object.
+  they are colliders.
 - Object scale and parent transforms are ignored; bodies use the object's
   own `Transform`. So a still body is not part of a planet that moves.
 - On ground that goes at hundreds of metres a second, or turns once in a few

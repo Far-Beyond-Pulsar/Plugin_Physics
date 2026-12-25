@@ -18,14 +18,14 @@
 //! words for each collider.
 
 use std::cmp::Ordering;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::{DVec3, Vec3};
-use physics_api::world::{Filter, Found, Hit, LayerMask, Placed, Ray, Shape};
+use physics_api::world::{Bulk, Filter, Found, Hit, LayerMask, Placed, Ray, Shape};
 use pulsar_scenedb::Entity;
 use pulsar_solids::loose::PlacedLoose;
-use pulsar_solids::{Met, Region};
+use pulsar_solids::{Met, Owner, Region};
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
@@ -61,6 +61,9 @@ struct Slot {
     component: Option<Entity>,
     layers: u32,
     surface: SurfaceType,
+    /// The source it is a block of, when it is ground: that says what each
+    /// place of it is made of.
+    ground: Option<u32>,
     trigger: bool,
     dynamic: bool,
 }
@@ -86,13 +89,11 @@ impl Slot {
             shape: collider.shared_shape().clone(),
             pose,
             group: Group::of(collider.user_data),
-            object: match info {
-                Some(info) => Some(info.owner),
-                None => sim.ground.object(collider.user_data),
-            },
+            object: info.map(|info| info.owner),
             component: info.map(|info| info.instance),
             layers: collider.collision_groups().memberships.bits(),
             surface: info.map_or(SurfaceType::Default, |info| info.surface),
+            ground: ground::source_of(collider.user_data),
             trigger: collider.is_sensor(),
             dynamic: body.is_some_and(|body| body.is_dynamic()),
         };
@@ -124,6 +125,9 @@ pub struct Snapshot {
     /// By the collider's index, which is also its leaf in `tree`.
     slots: Vec<Option<Slot>>,
     tree: Bvh,
+    /// The leaves of each object. They change as colliders come and go, not
+    /// as they move.
+    objects: HashMap<Entity, Vec<u32>>,
     /// Where each group is.
     places: Vec<Shown>,
     sources: Sources,
@@ -175,10 +179,10 @@ impl Sources {
             way: way.as_dvec3().normalize(),
             reach: f64::from(reach),
         };
-        let hit = move |object: Option<Entity>, component: Option<Entity>, met: Met| Hit {
+        let hit = move |of: Option<Owner>, met: Met| Hit {
             found: Found {
-                object,
-                component,
+                object: of.map(|of| of.object),
+                component: of.map(|of| of.component),
                 layers: LayerMask(self.layers),
                 surface: SurfaceType::Default.id(),
             },
@@ -189,11 +193,13 @@ impl Sources {
         let ground = self
             .ground
             .iter()
-            .filter(move |ground| !filter.only_dynamic && passes(ground.object))
+            .filter(move |ground| !filter.only_dynamic && passes(ground.of.map(|of| of.object)))
             .filter_map(move |ground| {
                 let mut met = ground.source.raycast(&line.seen_from(&ground.at))?;
                 met.normal = ground.at.rotation * met.normal;
-                Some(hit(ground.object, None, met))
+                let mut hit = hit(ground.of, met);
+                hit.found.surface = ground.surface(hit.point, hit.normal);
+                Some(hit)
             });
         let loose = self
             .loose
@@ -201,7 +207,11 @@ impl Sources {
             .filter(move |loose| passes(Some(loose.object)))
             .filter_map(move |loose| {
                 let (_, met) = loose.source.raycast(&line)?;
-                Some(hit(Some(loose.object), Some(loose.component), met))
+                let of = Owner {
+                    object: loose.object,
+                    component: loose.component,
+                };
+                Some(hit(Some(of), met))
             });
         ground.chain(loose)
     }
@@ -238,7 +248,15 @@ impl Snapshot {
                     if self.slots.len() <= at as usize {
                         self.slots.resize(at as usize + 1, None);
                     }
-                    self.slots[at as usize] = Some(slot);
+                    let object = slot.object;
+                    let before = self.slots[at as usize].replace(slot);
+                    let before = before.and_then(|slot| slot.object);
+                    if before != object {
+                        self.take_leaf(before, at);
+                        if let Some(object) = object {
+                            self.objects.entry(object).or_default().push(at);
+                        }
+                    }
                     if many {
                         self.tree.insert_or_update_partially(bounds, at, MARGIN);
                     } else {
@@ -250,10 +268,10 @@ impl Snapshot {
                 None => {
                     let slot = self.slots.get_mut(at as usize);
                     if let Some(slot) =
-                        slot.filter(|s| s.as_ref().is_some_and(|s| s.handle == handle))
+                        slot.and_then(|slot| slot.take_if(|slot| slot.handle == handle))
                     {
-                        *slot = None;
                         self.tree.remove(at);
+                        self.take_leaf(slot.object, at);
                     }
                 }
             }
@@ -261,6 +279,27 @@ impl Snapshot {
         if many {
             self.tree.refit(workspace);
         }
+    }
+
+    /// `leaf` is no longer one of `object`'s.
+    fn take_leaf(&mut self, object: Option<Entity>, leaf: u32) {
+        let Some(object) = object else { return };
+        if let Some(leaves) = self.objects.get_mut(&object) {
+            leaves.retain(|other| *other != leaf);
+            if leaves.is_empty() {
+                self.objects.remove(&object);
+            }
+        }
+    }
+
+    /// What `slot` is, hit at `point`, where `out` faces out of it.
+    fn found_at(&self, slot: &Slot, point: DVec3, out: Vec3) -> Found {
+        let mut found = slot.found();
+        let ground = |key| self.sources.ground.iter().find(|shown| shown.key == key);
+        if let Some(ground) = slot.ground.and_then(ground) {
+            found.surface = ground.surface(point, out);
+        }
+        found
     }
 
     fn slot(&self, leaf: u32) -> Option<&Slot> {
@@ -298,7 +337,14 @@ impl Snapshot {
                     ray.length - start,
                     true,
                 )?;
-                Some(ray_hit(self.slot(leaf)?, from, start, direction, &hit))
+                Some(ray_hit(
+                    self,
+                    self.slot(leaf)?,
+                    from,
+                    start,
+                    direction,
+                    &hit,
+                ))
             })
             .min_by(nearer);
         let reach = met.as_ref().map_or(ray.length, |hit| hit.distance);
@@ -323,7 +369,7 @@ impl Snapshot {
                         let hit = slot
                             .shape
                             .cast_ray_and_get_normal(&slot.pose, &local, length, true)?;
-                        Some(ray_hit(slot, from, start, direction, &hit))
+                        Some(ray_hit(self, slot, from, start, direction, &hit))
                     }),
             );
         }
@@ -368,14 +414,35 @@ impl Snapshot {
                     ShapeCastOptions::with_max_time_of_impact(length - start),
                 )?;
                 let distance = start + hit.time_of_impact;
+                let point = metres(hit.witness1) + place.shift;
+                let normal = facing(hit.normal1, distance, direction);
                 Some(Hit {
-                    found: self.slot(leaf)?.found(),
-                    point: metres(hit.witness1) + place.shift,
-                    normal: facing(hit.normal1, distance, direction),
+                    found: self.found_at(self.slot(leaf)?, point, normal),
+                    point,
+                    normal,
                     distance,
                 })
             })
             .min_by(|a, b| a.distance.total_cmp(&b.distance))
+    }
+
+    pub fn bulk(&self, object: Entity) -> Option<Bulk> {
+        let leaves = self.objects.get(&object)?.iter();
+        let solid = || {
+            let slots = leaves.clone().filter_map(|leaf| self.slot(*leaf));
+            slots.filter(|slot| !slot.trigger)
+        };
+        let first = solid().next()?;
+        let mut around = Aabb::new_invalid();
+        let mut bottom = f32::INFINITY;
+        for slot in solid() {
+            around.merge(&slot.shape.compute_aabb(&first.pose.inv_mul(&slot.pose)));
+            bottom = bottom.min(slot.shape.compute_aabb(&slot.pose).mins.y);
+        }
+        Some(Bulk {
+            size: around.extents(),
+            bottom: f64::from(bottom),
+        })
     }
 
     pub fn overlaps(&self, with: &Placed, filter: &Filter) -> Vec<Found> {
@@ -477,13 +544,22 @@ fn facing(normal: Vec3, distance: f32, direction: Vec3) -> Vec3 {
 }
 
 /// A hit of a line that is at `from` after `start` metres.
-fn ray_hit(slot: &Slot, from: DVec3, start: f32, direction: Vec3, hit: &RayIntersection) -> Hit {
+fn ray_hit(
+    of: &Snapshot,
+    slot: &Slot,
+    from: DVec3,
+    start: f32,
+    direction: Vec3,
+    hit: &RayIntersection,
+) -> Hit {
     let distance = start + hit.time_of_impact;
+    // From the f64 origin, so a point near it is as exact as it is.
+    let point = from + direction.as_dvec3() * f64::from(hit.time_of_impact);
+    let normal = facing(hit.normal, distance, direction);
     Hit {
-        found: slot.found(),
-        // From the f64 origin, so a point near it is as exact as it is.
-        point: from + direction.as_dvec3() * f64::from(hit.time_of_impact),
-        normal: facing(hit.normal, distance, direction),
+        found: of.found_at(slot, point, normal),
+        point,
+        normal,
         distance,
     }
 }
@@ -602,7 +678,7 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder};
+    use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, Rotation, Vector};
 
     /// Numbers that look random and are the same every time.
     struct Dice(u64);
@@ -721,5 +797,46 @@ mod tests {
         assert!(sim.snapshot().is_some());
         sim.run(Vec::new(), 1.0 / 60.0);
         assert!(sim.snapshot().is_none());
+    }
+
+    /// A box on its corner with a trigger around it and a stick on it, which
+    /// then loses the stick.
+    #[test]
+    fn an_object_is_as_large_as_its_solid_colliders() {
+        let mut world = pulsar_scenedb::World::new();
+        let (object, instance) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let askew = Rotation::from_rotation_x(std::f32::consts::FRAC_PI_4);
+        let pose = Pose::from_parts(Vector::new(0.0, 10.0, 0.0), askew);
+        let body = RigidBodyBuilder::dynamic().pose(pose).gravity_scale(0.0);
+        let body = sim.bodies.insert(body);
+        let mut add = |collider: ColliderBuilder| {
+            let handle = (sim.colliders).insert_with_parent(collider, body, &mut sim.bodies);
+            let info = crate::sim::ColliderInfo {
+                instance,
+                owner: object,
+                sensor: false,
+                surface: SurfaceType::Wood,
+            };
+            sim.collider_info.insert(handle, info);
+            handle
+        };
+        add(ColliderBuilder::cuboid(1.0, 0.5, 0.5));
+        add(ColliderBuilder::ball(5.0).sensor(true));
+        let up = Vector::new(0.0, 1.5, 0.0);
+        let stick = add(ColliderBuilder::cuboid(0.1, 1.0, 0.1).translation(up));
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let bulk = sim.snapshot().unwrap().bulk(object).unwrap();
+        let off = bulk.size - Vec3::new(2.0, 3.0, 1.0);
+        assert!(off.length() < 1.0e-3, "{bulk:?}");
+        let corner = 10.0 - 0.5_f64.sqrt();
+        assert!((bulk.bottom - corner).abs() < 1.0e-3, "{bulk:?}");
+
+        sim.colliders
+            .remove(stick, &mut sim.islands, &mut sim.bodies, true);
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let bulk = sim.snapshot().unwrap().bulk(object).unwrap();
+        assert_eq!(bulk.size.y, 1.0, "{bulk:?}");
+        assert!(sim.scene().bulk(instance).is_none());
     }
 }

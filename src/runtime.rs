@@ -795,8 +795,7 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
     }
     let frames: HashMap<Entity, Placement> = solids
         .iter()
-        .filter_map(|(_, placed)| placed.source.frame())
-        .map(|frame| (frame.object, frame.at))
+        .filter_map(|(_, placed)| Some((placed.of?.object, placed.source.frame()?)))
         .collect();
     let written = &mut streams.self_writes;
     streams.rides.retain(|&owner, riding| {
@@ -1004,8 +1003,8 @@ mod tests {
     /// with it, and what someone moves is let go.
     #[test]
     fn what_rides_goes_where_its_ground_goes() {
-        use pulsar_solids::{ColumnArea, Frame, PlacedSource, Region, SolidColumns, SolidSource};
-        struct Moving(Frame);
+        use pulsar_solids::{ColumnArea, Owner, PlacedSource, Region, SolidColumns, SolidSource};
+        struct Moving(Placement);
         impl SolidSource for Moving {
             fn columns(&self, _: &ColumnArea, _: &mut SolidColumns) -> bool {
                 true
@@ -1013,7 +1012,7 @@ mod tests {
             fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
                 1
             }
-            fn frame(&self) -> Option<Frame> {
+            fn frame(&self) -> Option<Placement> {
                 Some(self.0)
             }
         }
@@ -1034,8 +1033,12 @@ mod tests {
                 position: glam::DVec3::new(x, 0.0, 0.0),
                 rotation: glam::DQuat::from_rotation_y(degrees.to_radians()),
             };
-            let source = Arc::new(Moving(Frame { at, object: ground }));
-            vec![("moving", PlacedSource { id: 1, source })] as Sources
+            let of = Some(Owner {
+                object: ground,
+                component: ground,
+            });
+            let source = Arc::new(Moving(at));
+            vec![("moving", PlacedSource { id: 1, of, source })] as Sources
         };
         let load = |world: &World, e| world.get::<Transform>(e).unwrap().load();
         go_along(&mut world, &mut streams, &at(1.0e7, 90.0), &HashSet::new());

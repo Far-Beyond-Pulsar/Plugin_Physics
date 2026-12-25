@@ -475,6 +475,7 @@ pub fn sources(world: &World, out: &mut Vec<PlacedSource>) {
             .next()
             .map(|(_, here)| PlacedSource {
                 id: 0,
+                of: None,
                 source: here.0.clone(),
             }),
     );

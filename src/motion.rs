@@ -1,7 +1,7 @@
 //! How ground goes through a run while the scene moves it.
 //!
 //! The scene says once a frame where a source of ground is
-//! ([`pulsar_solids::Frame`]). The simulation takes steps of its own length, a
+//! ([`pulsar_solids::SolidSource::frame`]). The simulation takes steps of its own length, a
 //! little behind. So ground goes toward where it was last said to be at the
 //! speed that brings it there when the simulation has come as far, and what is
 //! on it feels one steady motion.
