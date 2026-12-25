@@ -16,8 +16,7 @@ pub struct CollisionPhysicsProps {
     pub create_physics_state: bool,
     #[property(category = "Collision")]
     pub complex_as_simple: bool,
-    /// The channels this body is on, a bit set of `u64::from(CollisionChannel)`
-    /// (`CollisionChannel::WaterSim`, bit 8: it disturbs simulated water).
+    /// The channels this body is on, a bit set of `u64::from(CollisionChannel)`.
     #[property(min = 0.0, max = 65535.0, step = 1.0, category = "Collision")]
     pub collision_channel: u64,
     #[property(category = "Collision")]

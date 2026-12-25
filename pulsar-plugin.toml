@@ -12,7 +12,6 @@ provides = [
 ]
 requires = [
     { id = "pulsar.animation.api", optional = true },
-    { id = "pulsar.water.api", optional = true },
 ]
 
 # The plugin's root crate (the package in this directory): the one place it

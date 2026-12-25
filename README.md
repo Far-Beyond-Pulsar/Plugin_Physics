@@ -36,7 +36,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 
 The crate (`physics_plugin`) is the plugin's root crate: `src/registrations.rs`
 is the one place it submits what it contributes (the component classes, the
-water hitbox rows, the simulation's component tick, its still colliders as solid
+simulation's component tick, its still colliders as solid
 ground, the events offered to scripts and, with the `editor` feature, the editor
 provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
@@ -48,10 +48,8 @@ bone edits against it).
 
 `src/components/legacy` holds the first physics model, `PhysicsComponent` and
 `RigidbodyComponent` (moved from Pulsar-Native's `pulsar_physics`,
-Pulsar-Native#1605). Levels still carry them and a `PhysicsComponent` on the
-`WaterSim` channel pushes simulated water (its `WaterHitboxSourceRow`, under
-the water plugin's api), but the simulation reads the five components above;
-they go once `level_migrate` moves levels to them. Every `ColliderComponent`
+Pulsar-Native#1605). Levels still carry them, but the simulation reads the
+five components above; they go once `level_migrate` moves levels to them. Every `ColliderComponent`
 also derives a collision source row, the frame's contract for colliders as
 effects see them (`helio_frame_api::collision`: shape, centre, which effects
 may use it, and the body's velocity while it moves). Its **Effects** flags say
