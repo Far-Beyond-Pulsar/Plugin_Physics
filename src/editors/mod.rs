@@ -21,17 +21,17 @@ pub fn editors() -> Vec<EditorMetadata> {
     vec![
         EditorMetadata {
             id: EditorId::new(material::EDITOR_ID),
-            display_name: "Physics Material Editor".into(),
+            display_name: "Physics Material Editor".to_string(),
             supported_file_types: vec![FileTypeId::new(PHYSICS_MATERIAL_ID)],
         },
         EditorMetadata {
             id: EditorId::new(layers::EDITOR_ID),
-            display_name: "Collision Layers Editor".into(),
+            display_name: "Collision Layers Editor".to_string(),
             supported_file_types: vec![FileTypeId::new(COLLISION_LAYERS_ID)],
         },
         EditorMetadata {
             id: EditorId::new(rig::EDITOR_ID),
-            display_name: "Skeletal Physics Editor".into(),
+            display_name: "Skeletal Physics Editor".to_string(),
             supported_file_types: vec![FileTypeId::new(SKELETAL_PHYSICS_ID)],
         },
     ]
