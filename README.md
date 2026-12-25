@@ -431,6 +431,8 @@ water also slows what moves through it, along each of the body's own axes. Both
 are taken as they will be at the end of the step, so foam of a thousandth of the
 water's weight floats still too. Nothing far from water costs more than a look.
 What sleeps in water wakes when the water rises, falls or starts to flow.
+Each frame simulated water is told of the bodies in it, by the same cells, and makes
+room for them.
 
 A character controller goes along with whatever moves under it, a raft or a crate as
 much as a lift, and keeps that speed when it jumps off. On a dynamic body it weighs

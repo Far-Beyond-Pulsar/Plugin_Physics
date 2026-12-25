@@ -10,11 +10,14 @@
 //! Both are taken at the end of a step instead of its start. The lift of
 //! something light is hundreds of times its weight, and as a plain force would
 //! throw it out of the water.
+//!
+//! Water that is simulated is told where the bodies in it are, by the same
+//! cells, and makes room for them.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use pulsar_liquids::{Liquids, Wet};
+use pulsar_liquids::{Liquids, Solid, SolidPart, Wet};
 use rapier3d::prelude::*;
 
 use crate::math::single;
@@ -175,6 +178,45 @@ impl Floating {
         sim.wake(woken.into_iter());
         sim.floating.asleep = asleep;
         sim.floating.waters = waters;
+        Self::make_room(sim);
+    }
+
+    /// Tells simulated waters what stands in them.
+    fn make_room(sim: &mut Sim) {
+        let live = sim.floating.waters.live.clone();
+        for water in live {
+            let mut floating = std::mem::take(&mut sim.floating);
+            let bodies = sim.bodies.iter().map(|(_, body)| body);
+            let solids = bodies
+                .filter(|body| body.is_enabled() && !body.is_fixed())
+                .filter(|body| {
+                    let group = Group::of(body.user_data);
+                    let at = sim.space.world(group, body.center_of_mass());
+                    water.is_near(at, f64::from(reach(sim, body)))
+                })
+                .map(|body| floating.solid(sim, body))
+                .collect();
+            sim.floating = floating;
+            water.make_room(solids);
+        }
+    }
+
+    /// `body` by its cells, as the world has it.
+    fn solid(&mut self, sim: &Sim, body: &RigidBody) -> Solid {
+        let group = Group::of(body.user_data);
+        let mut parts = Vec::new();
+        for collider in solid_colliders(sim, body) {
+            let cells = self.cells(collider.shared_shape());
+            let pose = *collider.position();
+            let turned = Matrix::from_quat(pose.rotation);
+            let half = (turned.abs() * cells.side * 0.5).as_dvec3();
+            parts.extend(cells.cells.iter().map(|cell| SolidPart {
+                centre: sim.space.world(group, pose.transform_point(cell.centre)),
+                half,
+                volume: f64::from(cell.volume),
+            }));
+        }
+        parts
     }
 
     fn cells(&mut self, shape: &SharedShape) -> Arc<Cells> {
@@ -197,13 +239,7 @@ impl Floating {
         let centre = body.center_of_mass();
         let pull = single(sim.gravity.at(sim.space.world(group, centre)));
         let mut lift = Lift::default();
-        for &collider in body.colliders() {
-            let Some(collider) = sim.colliders.get(collider) else {
-                continue;
-            };
-            if collider.is_sensor() || !collider.is_enabled() {
-                continue;
-            }
+        for collider in solid_colliders(sim, body) {
             let cells = self.cells(collider.shared_shape());
             let pose = *collider.position();
             let turned = Matrix::from_quat(pose.rotation);
@@ -276,6 +312,14 @@ impl Floating {
         }
         sim.floating = floating;
     }
+}
+
+/// The colliders of `body` that take water's place.
+fn solid_colliders<'a>(sim: &'a Sim, body: &'a RigidBody) -> impl Iterator<Item = &'a Collider> {
+    let colliders = body.colliders().iter();
+    colliders
+        .filter_map(|&collider| sim.colliders.get(collider))
+        .filter(|collider| collider.is_enabled() && !collider.is_sensor())
 }
 
 /// How much of a cell `height` high is under the surface.
