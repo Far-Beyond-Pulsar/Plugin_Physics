@@ -10,8 +10,8 @@ use std::collections::HashMap;
 
 use engine_class_derive::{engine_class, world_component};
 use glam::Vec3;
+pub use physics_api::body::BodyType;
 use physics_api::world::{Push, PushKind};
-use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::ComponentOwner;
 use rapier3d::prelude::*;
@@ -28,19 +28,6 @@ use crate::space::Group;
 
 /// The class name scripts and level files use.
 pub const RIGID_BODY_CLASS_NAME: &str = "RigidBodyComponent";
-
-/// How a body takes part in the simulation.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
-pub enum BodyType {
-    /// Moved by forces, gravity and collisions.
-    #[default]
-    Dynamic,
-    /// Follows its object's `Transform`; pushes dynamic bodies but is never
-    /// pushed back.
-    Kinematic,
-    /// Never moves; collides with everything else.
-    Static,
-}
 
 #[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
 #[category("Body", category_color = "#FF6B6B")]

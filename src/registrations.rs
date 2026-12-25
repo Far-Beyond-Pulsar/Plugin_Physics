@@ -259,12 +259,13 @@ mod tests {
         }
     }
 
-    /// What other plugins use of the character controller is there, with the
-    /// types they were told: a renamed or retyped property fails here and not
-    /// silently in the plugin that uses it.
+    /// What other plugins use of these components is there, with the types they
+    /// were told: a renamed or retyped property fails here and not silently in
+    /// the plugin that uses it.
     #[test]
-    fn the_character_controller_api_resolves() {
+    fn the_component_apis_resolve() {
         assert!(physics_api::character::CharacterController::resolve().is_some());
+        assert!(physics_api::body::RigidBody::resolve().is_some());
     }
 
     /// Every event a component declares is offered to scripts, once.
