@@ -41,8 +41,9 @@ ground, the events offered to scripts and, with the `editor` feature, the editor
 provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
 pushing the simulated scene (`physics_api::world`), driving bodies inside its
-steps (`physics_api::drive`), the character controllers of a level
-(`physics_api::character`, typed and with no names looked up in a frame), the shape and place of a collider component without a
+steps (`physics_api::drive`), the character controllers and rigid bodies of a
+level (`physics_api::character`, `physics_api::body`: typed, and with no names
+looked up in a frame), the shape and place of a collider component without a
 simulation (`physics_api::collider`), and the `.physasset`
 skeletal physics schema (the animation plugin's editor draws rigs and checks
 bone edits against it).
