@@ -8,11 +8,14 @@
 //!
 //! [`collider`]: the shape and place of a collider component, simulated or not.
 //!
+//! [`character`]: driving a character controller.
+//!
 //! The rest is the skeletal physics schema (`.physasset`): a rig's bodies,
 //! shapes and joints for one skeletal mesh, and their skeleton-driven
 //! defaults. The physics plugin simulates it and edits it; the animation
 //! plugin's editor draws it and checks bone edits against it.
 
+pub mod character;
 pub mod collider;
 pub mod drive;
 pub mod world;
