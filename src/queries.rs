@@ -517,20 +517,43 @@ fn placed(shape: &Placed) -> Option<At> {
     })
 }
 
-fn shape(shape: &Shape) -> Box<dyn RapierShape> {
+/// A [`Shape`] as Rapier has it, on the stack: a question allocates nothing.
+enum Asked {
+    Ball(Ball),
+    Cuboid(Cuboid),
+    Capsule(Capsule),
+    Cylinder(Cylinder),
+    Cone(Cone),
+}
+
+impl std::ops::Deref for Asked {
+    type Target = dyn RapierShape;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Ball(shape) => shape,
+            Self::Cuboid(shape) => shape,
+            Self::Capsule(shape) => shape,
+            Self::Cylinder(shape) => shape,
+            Self::Cone(shape) => shape,
+        }
+    }
+}
+
+fn shape(shape: &Shape) -> Asked {
     let size = |v: f32| v.max(1.0e-4);
     match *shape {
-        Shape::Sphere { radius } => Box::new(Ball::new(size(radius))),
+        Shape::Sphere { radius } => Asked::Ball(Ball::new(size(radius))),
         Shape::Box { half_extents } => {
-            Box::new(Cuboid::new(vector(half_extents.to_array().map(size))))
+            Asked::Cuboid(Cuboid::new(vector(half_extents.to_array().map(size))))
         }
         Shape::Capsule { radius, height } => {
-            Box::new(Capsule::new_y(height.max(0.0) * 0.5, size(radius)))
+            Asked::Capsule(Capsule::new_y(height.max(0.0) * 0.5, size(radius)))
         }
         Shape::Cylinder { radius, height } => {
-            Box::new(Cylinder::new(size(height * 0.5), size(radius)))
+            Asked::Cylinder(Cylinder::new(size(height * 0.5), size(radius)))
         }
-        Shape::Cone { radius, height } => Box::new(Cone::new(size(height * 0.5), size(radius))),
+        Shape::Cone { radius, height } => Asked::Cone(Cone::new(size(height * 0.5), size(radius))),
     }
 }
 
