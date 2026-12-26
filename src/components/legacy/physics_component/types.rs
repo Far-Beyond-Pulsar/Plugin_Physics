@@ -23,8 +23,8 @@ pub enum CollisionChannel {
     Character,
     /// Custom user-defined channel
     Custom,
-    /// Disturbs simulated water (Pulsar-Native#1080): a body on this channel
-    /// pushes the water volumes it moves through.
+    /// Read by nothing: every body makes room in simulated water
+    /// (`crate::floating`). Saved levels have it.
     WaterSim,
 }
 
@@ -285,3 +285,17 @@ fn deserialize_motion_type_json(value: serde_json::Value) -> ReflectResult<Motio
     deserialize_json_with = deserialize_motion_type_json
 )]
 pub type RegisteredMotionType = MotionType;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Saved channels are their index: WaterSim follows Custom (8), so
+    /// channels saved before it keep their meaning.
+    #[test]
+    fn the_water_sim_channel_is_saved_after_the_existing_ones() {
+        assert_eq!(CollisionChannel::Custom as u64, 8);
+        assert_eq!(CollisionChannel::WaterSim as u64, 9);
+        assert_eq!(u64::from(CollisionChannel::WaterSim), 1 << 8);
+    }
+}

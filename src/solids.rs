@@ -15,8 +15,9 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use glam::{DVec3, Vec3};
 use pulsar_scenedb::World;
+use pulsar_solids::round::{OnFace, RoundArea, FACES};
 use pulsar_solids::{
-    ChangeLog, ColumnArea, Mover, Panel, PlacedSource, Region, SolidColumns, SolidSource,
+    ChangeLog, ColumnArea, Mover, Panel, PlacedSource, Placement, Region, SolidColumns, SolidSource,
 };
 use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
 use rapier3d::parry::query::Ray;
@@ -232,6 +233,20 @@ impl SolidSource for ColliderSolids {
         true
     }
 
+    fn columns_around(&self, ball: &Placement, area: &RoundArea, out: &mut SolidColumns) -> bool {
+        let cone = Cone::of(area);
+        let Some(near) = self.near(|solid| cone.may_meet(&ball.around(&solid.region()))) else {
+            return false;
+        };
+        for solid in near {
+            match solid.shape.as_trimesh() {
+                Some(mesh) => mesh_columns_around(mesh, &solid, ball, area, &cone, out),
+                None => convex_columns_around(&solid, ball, area, out),
+            }
+        }
+        true
+    }
+
     fn changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
         self.state().changes.since(cursor, out)
     }
@@ -438,6 +453,12 @@ fn mesh_columns(mesh: &TriMesh, solid: &Solid, area: &ColumnArea, out: &mut Soli
             }
         }
     }
+    between(faces, solid, out);
+}
+
+/// Adds what lies between the faces of a mesh: `faces` are the column, the
+/// height, and whether the face looks up.
+fn between(mut faces: Vec<(usize, f64, bool)>, solid: &Solid, out: &mut SolidColumns) {
     // Down each column; at one height the face that looks up comes first.
     faces.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)).then(b.2.cmp(&a.2)));
     for column in faces.chunk_by(|a, b| a.0 == b.0) {
@@ -461,6 +482,154 @@ fn mesh_columns(mesh: &TriMesh, solid: &Solid, area: &ColumnArea, out: &mut Soli
             out.add_sheet_of(column[0].0, top, solid.surface);
         }
     }
+}
+
+/// The columns of a [`RoundArea`]: around the one in its middle.
+struct Cone {
+    middle: DVec3,
+    /// The most any of them leans from it, in radians.
+    lean: f64,
+}
+
+/// A region in a ball's frame: how far its middle is out and how far it goes
+/// around that. None for one without an end.
+fn sphere(region: &Region) -> Option<(DVec3, f64)> {
+    let half = (region.max - region.min) * 0.5;
+    half.is_finite().then(|| (region.min + half, half.length()))
+}
+
+impl Cone {
+    fn of(area: &RoundArea) -> Self {
+        let far = [0, 1].map(|axis| area.min[axis] + f64::from(area.size[axis]) * area.cell);
+        let up = |angles| {
+            let face = area.face;
+            OnFace { face, angles }.up()
+        };
+        let middle = up([0, 1].map(|axis| (area.min[axis] + far[axis]) * 0.5));
+        let corners = [area.min, [far[0], area.min[1]], [area.min[0], far[1]], far];
+        let lean = corners.map(|corner| up(corner).angle_between(middle));
+        Self {
+            middle,
+            lean: lean.into_iter().fold(0.0, f64::max),
+        }
+    }
+
+    fn may_meet(&self, region: &Region) -> bool {
+        sphere(region).is_none_or(|(centre, reach)| {
+            let far = centre.length();
+            far <= reach || self.middle.angle_between(centre) <= self.lean + (reach / far).asin()
+        })
+    }
+}
+
+/// [`convex_columns`] out of a ball's middle.
+fn convex_columns_around(
+    solid: &Solid,
+    ball: &Placement,
+    area: &RoundArea,
+    out: &mut SolidColumns,
+) {
+    let Some((centre, reach)) = sphere(&ball.around(&solid.region())) else {
+        return;
+    };
+    for (column, there) in area.centres() {
+        let up = there.up();
+        let along = centre.dot(up);
+        if along + reach <= 0.0 || (centre - up * along).length() > reach {
+            continue;
+        }
+        let (low, high) = (along - reach - 1.0, along + reach + 1.0);
+        let cast = |from: f64, way: DVec3| {
+            let start = ball.to_world(up * from) - solid.shift;
+            let ray = Ray::new(single(start), single(ball.rotation * way));
+            solid
+                .shape
+                .cast_ray(&solid.pose, &ray, (high - low) as f32, true)
+        };
+        if let (Some(above), Some(below)) = (cast(high, -up), cast(low, up)) {
+            let (bottom, top) = (low + f64::from(below), high - f64::from(above));
+            out.add_of(column, bottom, top, solid.surface);
+        }
+    }
+}
+
+/// Which side of the plane through the ball's middle and the line from `a` to
+/// `b` a way out is on: [`side`] for columns that are not parallel.
+fn side_around(a: DVec3, b: DVec3, way: DVec3) -> bool {
+    let turned = a.to_array() > b.to_array();
+    let (from, to) = if turned { (b, a) } else { (a, b) };
+    (way.dot(from.cross(to)) >= 0.0) != turned
+}
+
+/// [`mesh_columns`] out of a ball's middle.
+fn mesh_columns_around(
+    mesh: &TriMesh,
+    solid: &Solid,
+    ball: &Placement,
+    area: &RoundArea,
+    cone: &Cone,
+    out: &mut SolidColumns,
+) {
+    let Some((centre, reach)) = sphere(&ball.around(&solid.region())) else {
+        return;
+    };
+    // The part of the cone the mesh reaches: around the line in its middle.
+    let (low, high) = ((centre.length() - reach).max(0.0), centre.length() + reach);
+    let mut within = Aabb::new_invalid();
+    for height in [low, high] {
+        let wide = Vector::splat((height * cone.lean.sin()) as f32 + 0.01);
+        let point = single(ball.to_world(cone.middle * height) - solid.shift);
+        within.merge(&Aabb::new(point - wide, point + wide));
+        let point = single(ball.to_world(cone.middle * height * cone.lean.cos()) - solid.shift);
+        within.merge(&Aabb::new(point - wide, point + wide));
+    }
+    let within = within.transform_by(&solid.pose.inverse());
+
+    let [forward, a, b] = FACES[usize::from(area.face)];
+    let ways: Vec<DVec3> = area.centres().map(|(_, there)| there.up()).collect();
+    let mut faces: Vec<(usize, f64, bool)> = Vec::new();
+    for index in mesh.bvh().intersect_aabb(&within) {
+        let triangle = mesh.triangle(index);
+        let corners = [triangle.a, triangle.b, triangle.c].map(|corner| {
+            let corner = solid.pose * corner;
+            let corner = DVec3::new(corner.x.into(), corner.y.into(), corner.z.into());
+            ball.to_local(corner + solid.shift)
+        });
+        let normal = (corners[1] - corners[0]).cross(corners[2] - corners[0]);
+        // The columns it may be in, by the angles of its corners. Of one that
+        // goes behind the middle, all.
+        let ahead = corners.iter().all(|corner| corner.dot(forward) > 0.0);
+        let cells = [(0, a), (1, b)].map(|(axis, side)| {
+            let last = f64::from(area.size[axis]);
+            if !ahead {
+                return 0..area.size[axis];
+            }
+            let index = corners.map(|corner| {
+                let angle = corner.dot(side).atan2(corner.dot(forward));
+                (angle - area.min[axis]) / area.cell - 0.5
+            });
+            let low = index.into_iter().fold(f64::INFINITY, f64::min);
+            let high = index.into_iter().fold(f64::NEG_INFINITY, f64::max);
+            low.floor().clamp(0.0, last) as u32..(high.ceil() + 1.0).clamp(0.0, last) as u32
+        });
+        for j in cells[1].clone() {
+            for i in cells[0].clone() {
+                let column = j as usize * area.size[0] as usize + i as usize;
+                let way = ways[column];
+                let [p, q, r] = corners;
+                let first = side_around(p, q, way);
+                if side_around(q, r, way) != first || side_around(r, p, way) != first {
+                    continue;
+                }
+                let lean = normal.dot(way);
+                let height = normal.dot(p) / lean;
+                if height.is_finite() && height > 0.0 {
+                    faces.push((column, height, lean > 0.0));
+                }
+            }
+        }
+    }
+    between(faces, solid, out);
 }
 
 /// The session's fixed colliders, on one of its components: how other plugins
@@ -702,6 +871,87 @@ mod tests {
         let solids = noted(vec![slab, ball]);
         close(&open(&solids, 0.5, 0.5), &[[0.5, 4.0], [6.0, SKY]]);
         close(&open(&solids, -1.5, -1.5), &[[0.5, SKY]]);
+    }
+
+    /// A wall on a planet far away that is turned, as a box and as triangles,
+    /// in the middle of a face and over an edge.
+    #[test]
+    fn what_stands_on_a_ball_is_solid_out_of_its_middle() {
+        const RADIUS: f64 = 300.0;
+        let ball = Placement {
+            position: DVec3::new(-250.0, 40.0, 90.0),
+            rotation: glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.4, -1.1, 2.0),
+        };
+        for angles in [[0.1, -0.3], [RoundArea::EDGE - 0.002, 0.2]] {
+            let up = OnFace { face: 2, angles }.up();
+            let turn = glam::DQuat::from_rotation_arc(DVec3::Y, ball.rotation * up);
+            let place = ball.to_world(up * (RADIUS + 1.0));
+            let turned = |builder: ColliderBuilder| {
+                let rotation = turn.as_quat().to_scaled_axis();
+                let builder = builder.translation(single(place));
+                builder.rotation(single(rotation.as_dvec3())).build()
+            };
+            // 8 m long, 5 m high and 1 m thick, 1.5 m of it in the ground.
+            let (vertices, triangles) = block([-4.0, -2.5, -0.5], [4.0, 2.5, 0.5]);
+            let shapes = [
+                ColliderBuilder::cuboid(4.0, 2.5, 0.5),
+                ColliderBuilder::trimesh(vertices, triangles).unwrap(),
+            ];
+            let cell = 0.5 / RADIUS;
+            let area = RoundArea {
+                face: 2,
+                min: angles.map(|angle| angle - 16.0 * cell),
+                cell,
+                size: [32; 2],
+            };
+            let found = shapes.map(|shape| {
+                let (mut out, mut columns) = (SolidColumns::default(), Vec::new());
+                assert!(noted(vec![turned(shape)]).columns_around(&ball, &area, &mut out));
+                out.solid(area.len(), |solids| columns.push(solids.to_vec()));
+                columns
+            });
+            let mut covered = 0;
+            for (index, there) in area.centres() {
+                let local = turn.inverse() * (ball.rotation * there.up());
+                // Where the line out of the middle is at the wall's middle.
+                let at = local * ((RADIUS + 1.0) / local.y);
+                let [boxed, meshed] = [&found[0][index], &found[1][index]];
+                let off = (at.x.abs() - 4.0).max(at.z.abs() - 0.5);
+                if off > 0.05 {
+                    assert!(
+                        boxed.is_empty() && meshed.is_empty(),
+                        "{at}: {boxed:?} {meshed:?}"
+                    );
+                } else if off < -0.05 {
+                    covered += 1;
+                    for solids in [boxed, meshed] {
+                        let [solid] = solids[..] else {
+                            panic!("{at}: {solids:?}")
+                        };
+                        let [bottom, top] = [-1.5, 3.5].map(|y| (RADIUS + y) / local.y);
+                        assert!(
+                            (solid.bottom - bottom).abs() < 1.0e-3,
+                            "{solid:?}, {bottom}"
+                        );
+                        assert!((solid.top - top).abs() < 1.0e-3, "{solid:?}, {top}");
+                    }
+                }
+            }
+            assert!(covered >= 24, "{covered}");
+            // On the other side there is nothing.
+            let behind = RoundArea { face: 3, ..area };
+            let mut out = SolidColumns::default();
+            let wall = noted(vec![turned(ColliderBuilder::cuboid(4.0, 2.5, 0.5))]);
+            assert!(wall.columns_around(&ball, &behind, &mut out) && out.is_empty());
+        }
+        let unknown = ColliderSolids::default();
+        let area = RoundArea {
+            face: 0,
+            min: [0.0; 2],
+            cell: 0.01,
+            size: [2; 2],
+        };
+        assert!(!unknown.columns_around(&ball, &area, &mut SolidColumns::default()));
     }
 
     #[test]

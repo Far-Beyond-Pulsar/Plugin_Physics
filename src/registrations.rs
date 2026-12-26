@@ -51,7 +51,7 @@ component_events!(
 const STEP: System = System::new("pulsar.physics.step", crate::runtime::run).after(&[COMPONENTS]);
 
 /// Everything the runtime part registers: the component classes (the rigid
-/// body's with the simulation step), the water hitbox rows.
+/// body's with the simulation step) and the colliders' rows.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     // ── Component classes ───────────────────────────────────────────────────
 
@@ -156,19 +156,6 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
 /// The rows physics gives the renderer.
 #[cfg(feature = "gpu")]
 fn build_rows(p: &mut pulsar_plugins::PluginBuilder) {
-    // Bodies that push simulated water: each `PhysicsComponent` on the
-    // `WaterSim` channel derives a hitbox source row under water's api
-    // (`helio_water_api::WATER_HITBOX_SOURCES_BUFFER`), which the water plugin's
-    // join reads. Physics only provides the rows; it has no join of its own.
-    p.add(engine_backend::scene::SceneRowsRegistration {
-        origin: p.origin(),
-        name: "physics.water_hitboxes",
-        register_columns: |store, device| {
-            crate::legacy::WaterHitboxSourceRow::register_gpu_columns_growable(store, 64, device);
-        },
-        derivation: None,
-    });
-
     // The colliders as every effect reads them: each `ColliderComponent`
     // derives a collision source row under the frame's contract
     // (`helio_frame_api::collision::COLLISION_SOURCES`), with its body's
