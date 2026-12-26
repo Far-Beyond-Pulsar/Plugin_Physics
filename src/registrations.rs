@@ -11,7 +11,7 @@
 
 use engine_backend::scene::class_spec::ActorTable;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use pulsar_world_registry::{systems::COMPONENTS, ComponentEventRegistration, System};
+use pulsar_world_registry::{systems::COMPONENTS, ComponentEventRegistration, Presentation, System};
 
 use crate::components::*;
 
@@ -83,7 +83,12 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             ..ClassSpec::default()
         })
         .class::<legacy::PhysicsComponent>(ClassSpec::default())
-        .class::<legacy::RigidbodyComponent>(ClassSpec::default());
+        // Levels that carry it still load; nobody adds another beside
+        // `RigidBodyComponent`.
+        .class::<legacy::RigidbodyComponent>(ClassSpec {
+            presentation: Presentation::Internal,
+            ..ClassSpec::default()
+        });
 
     // The simulation reports contacts (`BeginOverlap`, `EndOverlap`, `Hit`).
     p.add(
