@@ -196,8 +196,8 @@ impl Mover {
     pub fn of(sim: &Sim, handle: RigidBodyHandle) -> Option<Self> {
         let body = sim.bodies.get(handle)?;
         let group = Group::of(body.user_data);
-        // A character is there in the next step, and with the ground until
-        // then: that went on in the last one.
+        // A character's own place is a step behind the ground it goes with,
+        // and where it goes is not.
         let (from, to) = (body.position(), body.next_position());
         let ahead = metres(to.translation - from.translation);
         let touches = body
@@ -341,7 +341,7 @@ impl Ground {
             .filter(|&handle| needs_ground(sim, handle))
             .filter_map(|handle| {
                 let key = self.over(sim, &pull, handle)?;
-                Some((handle, news.get(&key)?, self.sources[&key].motion))
+                Some((handle, news.get(&key)?, &self.sources[&key].motion))
             })
             .collect();
         for (handle, aim, motion) in on_it {
