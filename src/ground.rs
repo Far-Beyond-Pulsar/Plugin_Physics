@@ -356,6 +356,12 @@ impl Ground {
                     body.set_angvel(body.angvel() + single(motion.spin()), true);
                 }
             }
+            // Only a step moves colliders along, and none runs while the run
+            // waits: ground would be asked for where the bodies were.
+            if matches!(aim, Aim::Jumped(_)) {
+                sim.bodies
+                    .propagate_modified_body_positions_to_colliders(sim.colliders.raw());
+            }
             for (&(_, cell, group), anchor) in self.anchors.iter().filter(|(part, _)| part.0 == key)
             {
                 let Some(body) = sim.bodies.get_mut(anchor.body) else {
@@ -982,6 +988,9 @@ mod tests {
         /// Where it will be, while there is none of it.
         coming: Option<Region>,
         loading: bool,
+        /// A block is made only once it was asked for.
+        slow: bool,
+        made: HashSet<[i32; 2]>,
         holes: HashSet<[i32; 2]>,
         changes: ChangeLog,
         answered: usize,
@@ -993,6 +1002,8 @@ mod tests {
                 at: Placement::IDENTITY,
                 coming: None,
                 loading: false,
+                slow: false,
+                made: HashSet::new(),
                 holes: HashSet::new(),
                 changes: ChangeLog::default(),
                 answered: 0,
@@ -1054,7 +1065,7 @@ mod tests {
 
         fn block(&self, BlockId([x, z, ..]): BlockId) -> Block {
             let mut state = self.0.lock().unwrap();
-            if state.loading {
+            if state.loading || (state.slow && state.made.insert([x, z])) {
                 return Block::Loading;
             }
             state.answered += 1;
@@ -1256,6 +1267,35 @@ mod tests {
         let away = body(&mut sim, [90.0, 2.0, 1.0], [0.0; 3], cube());
         run(&mut sim, 0.5);
         assert!(at(&sim, away).y < 1.5);
+    }
+
+    /// Ground that jumps on every run and is made where it is asked for: what
+    /// lies on it went along, so it asks for the ground it has, and nothing
+    /// waits.
+    #[test]
+    fn ground_that_goes_on_jumping_does_not_stop_the_simulation() {
+        let (floor, mut sim) = scene();
+        floor.0.lock().unwrap().slow = true;
+        let cube = || ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        let rests = body(&mut sim, [1.0, 0.25, 1.0], [0.0; 3], cube());
+        run(&mut sim, 0.5);
+        let falls = body(&mut sim, [1.0, 1000.0, 1.0], [0.0; 3], cube());
+        run(&mut sim, 0.1);
+        let height = |sim: &Sim| sim.at(&sim.bodies[falls]).position.y;
+        let before = height(&sim);
+
+        const JUMP: f64 = 500.0;
+        for jump in 1..=60 {
+            floor.0.lock().unwrap().at.position.x = f64::from(jump) * JUMP;
+            show(&mut sim, &floor);
+            run(&mut sim, 0.02);
+            let off = sim.at(&sim.bodies[rests]).position.x - f64::from(jump) * JUMP;
+            assert!((off - 1.0).abs() < 0.1, "{off} m on it after {jump} jumps");
+        }
+        let fell = before - height(&sim);
+        assert!(fell > 4.0, "it fell {fell} m in a second");
+        let y = sim.at(&sim.bodies[rests]).position.y;
+        assert!((y - 0.25).abs() < 0.05, "it lies at {y}");
     }
 
     /// A body comes to rest on ground made only around it, which stays while
