@@ -104,6 +104,11 @@ pub struct CharacterControllerComponent {
     /// less while something overhead keeps it from growing to that.
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Motion")]
     pub capsule_height: f32,
+    /// Shows the character between its moves, which are a physics step apart,
+    /// so it and a camera on it move evenly at any frame rate. Its `Transform`
+    /// position is then up to one step behind the capsule.
+    #[property(category = "Motion")]
+    pub smooth_motion: bool,
     /// It is [`Piloted`] or [`Mirrored`], and the simulation was told.
     #[serde(skip)]
     guided: bool,
@@ -130,6 +135,7 @@ impl Default for CharacterControllerComponent {
             water_depth: 0.0,
             swimming: false,
             capsule_height: 1.8,
+            smooth_motion: false,
             guided: false,
         }
     }
@@ -246,6 +252,31 @@ struct Tracked {
     pilot: Option<Pilot>,
     /// Another machine moves it ([`Mirrored`]), this fast.
     mirrored: Option<[f32; 3]>,
+    /// [`CharacterControllerComponent::smooth_motion`]: the last move to
+    /// show it along; `None` when it was put somewhere since, goes with
+    /// moving ground, or is not smoothed.
+    stride: Option<Stride>,
+    /// The object was last shown short of where its capsule is.
+    behind: bool,
+}
+
+/// Where a controller was shown before and after its last move, in the world,
+/// and the seconds of steps that move covered.
+#[derive(Clone, Copy)]
+struct Stride {
+    from: DVec3,
+    to: DVec3,
+    seconds: f32,
+}
+
+impl Stride {
+    /// Where to show it when the frame reaches `part` (0 to 1) into the next
+    /// step of `step` seconds: one step behind the capsule's time, as a
+    /// smoothed rigid body is.
+    fn at(&self, part: f32, step: f32) -> DVec3 {
+        let along = 1.0 - (1.0 - part) * step / self.seconds.max(step);
+        self.from.lerp(self.to, f64::from(along.clamp(0.0, 1.0)))
+    }
 }
 
 /// How fast a controller turns to a new up, radians per second.
@@ -547,6 +578,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                     if let Some(pilot) = &mut t.pilot {
                         pilot.offset = Vector::ZERO;
                     }
+                    // Not shown on the way there.
+                    t.stride = None;
                 }
                 let held = row.cfg.vertical_velocity;
                 if held != t.vertical_token && held != t.vertical_seen {
@@ -607,6 +640,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 drift: Vector::ZERO,
                 pilot: None,
                 mirrored: None,
+                stride: None,
+                behind: false,
                 cfg: row.cfg,
             };
             dress(sim, &tracked);
@@ -1140,6 +1175,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 Vector::ZERO
             };
             let was_grounded = t.grounded;
+            let before = position.translation + t.pilot.as_ref().map_or(Vector::ZERO, |p| p.offset);
             let feet = position.translation - t.up() * t.feet;
             let ridden = t.platform.and_then(|platform| {
                 let start = state.platform_starts.get(&platform)?;
@@ -1218,6 +1254,13 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 rotation: moved.rotation,
             };
             let ride = sim.ground.ride(sim, handle, shown);
+            // What rides moving ground is placed with the ground.
+            let smooth = t.cfg.smooth_motion && ride.is_none() && t.mirrored.is_none();
+            t.stride = smooth.then(|| Stride {
+                from: sim.space.world(group_of(sim, handle), before),
+                to: shown.position,
+                seconds,
+            });
             results.push(MoveOut {
                 owner: t.owner,
                 instance,
@@ -1241,10 +1284,48 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     }
 }
 
+/// A smoothed controller's position between two moves.
+struct Between {
+    owner: Entity,
+    position: [f64; 3],
+}
+
+/// Show each smoothed controller along its last move.
+fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
+    let step = sim.step_seconds();
+    let mut shown = Vec::new();
+    sim.with_state::<State, _>(|state, _| {
+        for t in state.controllers.values_mut() {
+            let Some(stride) = t.stride else { continue };
+            let moved = stride.from != stride.to;
+            if !moved && !t.behind {
+                continue;
+            }
+            t.behind = moved;
+            shown.push(Between {
+                owner: t.owner,
+                position: stride.at(part, step).to_array(),
+            });
+        }
+    });
+    if !shown.is_empty() {
+        out.batches.push((NAME, Box::new(shown)));
+    }
+}
+
 /// Game thread: write the controllers' new positions and state into SceneDB.
 fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
-    let Ok(results) = batch.downcast::<Vec<MoveOut>>() else {
-        return;
+    let results = match batch.downcast::<Vec<MoveOut>>() {
+        Ok(results) => results,
+        Err(batch) => {
+            let Ok(shown) = batch.downcast::<Vec<Between>>() else {
+                return;
+            };
+            for one in *shown {
+                ctx.write_transform(world, one.owner, |t| t.position = one.position);
+            }
+            return;
+        }
     };
     for r in *results {
         if let Some((branch, stood)) = r.stood {
@@ -1304,7 +1385,7 @@ inventory::submit! {
         settle: Some(settle),
         before_step: Some(before_step),
         after_steps: Some(after_steps),
-        every_run: None,
+        every_run: Some(between_steps),
         write_back: Some(write_back),
     }
 }
@@ -1886,6 +1967,31 @@ pub(crate) mod character_tests {
             });
         }
 
+        /// Walk at `velocity` with smoothing for `frames` frames of 1/150 s;
+        /// the x it was shown at.
+        pub fn shown_at_150(
+            &mut self,
+            sim: &mut Sim,
+            velocity: Vector,
+            frames: usize,
+        ) -> Vec<f64> {
+            self.tell(sim, velocity, false);
+            sim.with_state::<State, _>(|state, _| {
+                if let Some(t) = state.controllers.get_mut(&self.instance) {
+                    t.cfg.smooth_motion = true;
+                }
+            });
+            let mut shown = Vec::new();
+            for _ in 0..frames {
+                for (_, batch) in sim.run(Vec::new(), 1.0 / 150.0).batches {
+                    if let Ok(batch) = batch.downcast::<Vec<Between>>() {
+                        shown.extend(batch.iter().map(|one| one.position[0]));
+                    }
+                }
+            }
+            shown
+        }
+
         /// One step at `velocity`, as if it stood level.
         pub fn go(&mut self, sim: &mut Sim, velocity: Vector) {
             self.tell(sim, self.stance * velocity, false);
@@ -1902,5 +2008,43 @@ pub(crate) mod character_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod smooth_tests {
+    use super::*;
+
+    #[test]
+    fn a_smoothed_character_walks_evenly_between_steps() {
+        let mut sim = Sim::default();
+        let mut world = World::new();
+        let shown = character_tests::Walker::new(&mut sim, &mut world, DVec3::ZERO)
+            .shown_at_150(&mut sim, Vector::new(6.0, 0.0, 0.0), 12);
+        assert!(shown.len() >= 8, "{shown:?}");
+        // 6 m/s at 150 frames a second is 4 cm a frame.
+        for pair in shown.windows(2) {
+            assert!((pair[1] - pair[0] - 0.04).abs() < 0.002, "{shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_stride_is_shown_one_step_behind() {
+        let step = 1.0 / 60.0;
+        let one = Stride {
+            from: DVec3::ZERO,
+            to: DVec3::X,
+            seconds: step,
+        };
+        for part in [0.0, 0.25, 1.0] {
+            assert!((one.at(part, step).x - f64::from(part)).abs() < 1e-6);
+        }
+        // A run that took three steps at once: still one step behind.
+        let three = Stride {
+            seconds: 3.0 * step,
+            ..one
+        };
+        assert!((three.at(0.0, step).x - 2.0 / 3.0).abs() < 1e-6);
+        assert!((three.at(1.0, step).x - 1.0).abs() < 1e-6);
     }
 }

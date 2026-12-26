@@ -18,5 +18,7 @@ pulsar_world_registry::component_api! {
         pub grounded: bool,
         /// Whether it swims. Only the simulation writes it.
         pub swimming: bool,
+        /// Shows the character between physics steps, so it moves evenly.
+        pub smooth_motion: bool,
     }
 }

@@ -282,6 +282,11 @@ impl Sim {
         }
     }
 
+    /// The length of one fixed step.
+    pub fn step_seconds(&self) -> f32 {
+        self.config.step_seconds()
+    }
+
     /// The length of one solver substep: what the impulses left on a joint or
     /// contact cover.
     pub fn substep_seconds(&self) -> f32 {

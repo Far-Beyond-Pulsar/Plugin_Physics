@@ -136,6 +136,7 @@ step height, slope limit, snap-to-ground and skin width. Scripts drive it:
 | `height`, `radius` | in | The capsule asked for; both may change while it runs |
 | `layer` | in | The collision layer it is on: what stops it, and what queries find it as |
 | `capsule_height` | out | The capsule's height now: `height`, or less while there is no room for it |
+| `smooth_motion` | in | Shows the character between its moves, so it and its camera move evenly at any frame rate. The `Transform` position is then up to one step behind. Off by default |
 
 A change of size keeps the feet and the object's origin where they are, so
 nothing the object carries (a mesh, a camera) jumps: a shorter capsule loses
