@@ -9,8 +9,9 @@
 //! Each body keeps the blocks around it, asked for again once it nears the
 //! end of them; a sleeping body keeps its own. A block that changes keeps its
 //! collider until the new surface is known, then the bodies near it wake. A
-//! body never falls through ground that is still loading: the run waits
-//! ([`Ground::ready`]), as it does where a source is still being made.
+//! body never falls through ground that is still loading: it is held where it is
+//! ([`Ground::lacking`], [`crate::holds`]), as it is where a source is still
+//! being made. Everything else goes on.
 //!
 //! # Ground that moves
 //!
@@ -48,7 +49,7 @@ const AROUND: f64 = 1.0;
 /// How close to a body, beyond what it moves in the run, ground must be known.
 const TOUCH: f64 = 0.1;
 
-/// How long the simulation waits, at most, for ground a body needs.
+/// How long a body waits, at most, for ground it needs.
 const MAX_WAIT_SECONDS: f32 = 30.0;
 
 /// The share of what an anchor is off, by rounding, that a step corrects: all
@@ -123,7 +124,8 @@ pub struct Ground {
     asked: HashSet<Key>,
     /// What it collides with: ground is on the default layer.
     groups: InteractionGroups,
-    waited: f32,
+    /// How long each body has waited for ground.
+    waited: HashMap<RigidBodyHandle, f32>,
 }
 
 /// A source of ground where a run left it, as scene queries see it.
@@ -500,11 +502,21 @@ impl Ground {
 
     /// The ground that moves and takes `handle` with it, if any does.
     fn carrier(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<&Source> {
+        self.sources.get(&self.carrier_key(sim, handle)?)
+    }
+
+    /// The key of the ground that moves and takes `handle` along.
+    pub fn carrier_key(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<u32> {
         if !self.sources.values().any(|s| s.motion.moves()) {
             return None;
         }
-        let source = self.sources.get(&self.over(sim, &sim.gravity, handle)?)?;
-        source.motion.moves().then_some(source)
+        let key = self.over(sim, &sim.gravity, handle)?;
+        self.motion(key)?.moves().then_some(key)
+    }
+
+    /// How the source with `key` goes.
+    pub fn motion(&self, key: u32) -> Option<&Motion> {
+        Some(&self.sources.get(&key)?.motion)
     }
 
     /// How moving ground takes `handle` along.
@@ -521,13 +533,14 @@ impl Ground {
         })
     }
 
-    /// Bring the colliders up to what bodies are near, for a run of `seconds`.
-    /// Whether every block a body may touch in it is known; the run waits
-    /// while not.
-    pub fn ready(&mut self, sim: &mut Sim, seconds: f32) -> bool {
+    /// Bring the colliders up to what bodies are near, for a run that ends
+    /// `seconds` from now and `long` after the last. Returns the bodies that
+    /// may touch something in it that is not known yet.
+    pub fn lacking(&mut self, sim: &mut Sim, seconds: f32, long: f32) -> HashSet<RigidBodyHandle> {
         profiling::profile_scope!("Physics::Ground");
         if self.sources.is_empty() && self.blocks.is_empty() {
-            return true;
+            self.waited.clear();
+            return HashSet::new();
         }
         self.dress(sim);
         self.hear_changes();
@@ -541,22 +554,24 @@ impl Ground {
             }
             used
         });
-        let known = self.asked.is_empty() || !self.lacks(sim, seconds);
-        if known && !self.awaits(sim, seconds) {
-            self.waited = 0.0;
-            return true;
-        }
-        if self.waited >= MAX_WAIT_SECONDS {
-            return true;
-        }
-        self.waited += seconds;
-        if self.waited >= MAX_WAIT_SECONDS {
-            tracing::warn!(
-                "physics goes on after {MAX_WAIT_SECONDS} s with ground still loading: a body \
-                 may fall through it"
-            );
-        }
-        self.waited >= MAX_WAIT_SECONDS
+        let mut lacking = HashSet::new();
+        self.lacks(sim, seconds, &mut lacking);
+        self.awaits(sim, seconds, &mut lacking);
+        self.waited.retain(|body, _| lacking.contains(body));
+        let waited = &mut self.waited;
+        lacking.retain(|&body| {
+            let waited = waited.entry(body).or_default();
+            let before = *waited;
+            *waited += long;
+            if before < MAX_WAIT_SECONDS && *waited >= MAX_WAIT_SECONDS {
+                tracing::warn!(
+                    "a body goes on after {MAX_WAIT_SECONDS} s with its ground still loading: it \
+                     may fall through it"
+                );
+            }
+            *waited < MAX_WAIT_SECONDS
+        });
+        lacking
     }
 
     /// The project's layers may have changed.
@@ -778,34 +793,41 @@ impl Ground {
         });
     }
 
-    /// Whether a body may be, within `seconds`, where a source still being
+    /// The bodies that may be, within `seconds`, where a source still being
     /// made will be.
-    fn awaits(&self, sim: &Sim, seconds: f32) -> bool {
-        self.sources
-            .values()
-            .filter_map(|source| source.source.coming())
-            .any(|place| {
-                sim.bodies
-                    .iter()
-                    .filter(|&(handle, _)| needs_ground(sim, handle))
-                    .filter_map(|(handle, _)| Mover::of(sim, handle))
-                    .any(|mover| mover.sweeps(seconds).meets(&place))
-            })
+    fn awaits(&self, sim: &Sim, seconds: f32, lacking: &mut HashSet<RigidBodyHandle>) {
+        let sources = self.sources.values();
+        for place in sources.filter_map(|source| source.source.coming()) {
+            for (handle, _) in sim.bodies.iter() {
+                if needs_ground(sim, handle)
+                    && Mover::of(sim, handle).is_some_and(|m| m.sweeps(seconds).meets(&place))
+                {
+                    lacking.insert(handle);
+                }
+            }
+        }
     }
 
-    /// Whether a body may touch, within `seconds`, a block not known yet.
-    fn lacks(&self, sim: &Sim, seconds: f32) -> bool {
-        self.asked
-            .iter()
-            .filter_map(|key| Some((self.blocks.get(key)?, self.sources.get(&key.0)?)))
-            .filter(|(held, _)| !held.known)
-            .any(|(held, source)| {
-                held.bodies
-                    .iter()
-                    .filter_map(|&handle| Mover::of(sim, handle))
-                    .map(|mover| mover.reach(&source.motion, seconds))
-                    .any(|reach| grown(reach, TOUCH).meets(&held.bounds))
-            })
+    /// The bodies that may touch, within `seconds`, a block not known yet.
+    fn lacks(&self, sim: &Sim, seconds: f32, lacking: &mut HashSet<RigidBodyHandle>) {
+        for key in &self.asked {
+            let (Some(held), Some(source)) = (self.blocks.get(key), self.sources.get(&key.0))
+            else {
+                continue;
+            };
+            if held.known {
+                continue;
+            }
+            for &handle in &held.bodies {
+                if lacking.contains(&handle) {
+                    continue;
+                }
+                let reach = Mover::of(sim, handle).map(|m| m.reach(&source.motion, seconds));
+                if reach.is_some_and(|reach| grown(reach, TOUCH).meets(&held.bounds)) {
+                    lacking.insert(handle);
+                }
+            }
+        }
     }
 
     /// The bodies are in the groups they are in now, and the groups where they
@@ -999,7 +1021,7 @@ fn collider(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::math::{vector, At};
     use glam::Vec3;
@@ -1013,7 +1035,7 @@ mod tests {
 
     /// A floor at y = 0 in blocks of 2 m, with blocks taken out.
     #[derive(Default)]
-    struct Floor(Mutex<FloorState>);
+    pub(crate) struct Floor(Mutex<FloorState>);
 
     struct FloorState {
         at: Placement,
@@ -1052,6 +1074,11 @@ mod tests {
     }
 
     impl Floor {
+        /// Its blocks load from now on, or are there.
+        pub(crate) fn load(&self, loading: bool) {
+            self.0.lock().unwrap().loading = loading;
+        }
+
         fn dig(&self, at: [i32; 2]) {
             let mut state = self.0.lock().unwrap();
             state.holes.insert(at);
@@ -1147,7 +1174,7 @@ mod tests {
         }
     }
 
-    fn scene() -> (Arc<Floor>, Sim) {
+    pub(crate) fn scene() -> (Arc<Floor>, Sim) {
         let floor = Arc::new(Floor::default());
         let mut sim = Sim::default();
         show(&mut sim, &floor);
@@ -1166,7 +1193,7 @@ mod tests {
         )]);
     }
 
-    fn body(
+    pub(crate) fn body(
         sim: &mut Sim,
         at: [f32; 3],
         velocity: [f32; 3],
@@ -1180,7 +1207,7 @@ mod tests {
         handle
     }
 
-    fn run(sim: &mut Sim, seconds: f32) {
+    pub(crate) fn run(sim: &mut Sim, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
             sim.run(Vec::new(), 1.0 / 60.0);
         }
@@ -1404,10 +1431,10 @@ mod tests {
         }
     }
 
-    /// While a run waits for ground, moving ground and what lies on it go on
-    /// as one: they need no other ground, and are as they were after it.
+    /// While a body waits for ground that moves, it and what lies there go on
+    /// with that as one, and after it as they went before.
     #[test]
-    fn what_lies_on_moving_ground_stays_there_while_a_run_waits() {
+    fn what_lies_on_moving_ground_stays_there_while_a_body_waits() {
         let mut it = Travels::new();
         it.go(60);
         let before = it.on();
@@ -1415,11 +1442,24 @@ mod tests {
         it.floor.0.lock().unwrap().loading = true;
         let ball = ColliderBuilder::ball(0.25);
         let velocity = [Travels::SPEED as f32, 0.0, 0.0];
-        body(&mut it.sim, [x + 50.0, 0.5, 1.0], velocity, ball);
-        assert_eq!(it.go(20), 20, "it waits");
+        let ball = body(&mut it.sim, [x + 50.0, 0.5, 1.0], velocity, ball);
+        it.go(1);
+        let over = |it: &Travels| {
+            let at = it.sim.at(&it.sim.bodies[ball]);
+            let ride = it.sim.ground.ride(&it.sim, ball, at);
+            ride.expect("it goes along").at.position
+        };
+        let held = over(&it);
+        assert_eq!(it.go(20), 0, "runs that waited");
+        assert!(over(&it).distance(held) < 0.01, "{held} {}", over(&it));
+        it.is_still_on(before);
         it.floor.0.lock().unwrap().loading = false;
-        let waited = it.go(60);
-        assert!(waited <= 1, "{waited} more runs waited");
+        assert_eq!(it.go(60), 0, "runs that waited");
+        assert!(
+            (over(&it).y - 0.25).abs() < 0.02,
+            "it lies at {}",
+            over(&it)
+        );
         it.is_still_on(before);
     }
 
@@ -1559,8 +1599,8 @@ mod tests {
         }
     }
 
-    /// Time stands still while the ground a body is about to touch loads, and
-    /// not for ground it is far from.
+    /// Time stands still for a body while the ground it is about to touch
+    /// loads, and not for ground it is far from.
     #[test]
     fn a_body_waits_for_ground_that_loads() {
         let (floor, mut sim) = scene();

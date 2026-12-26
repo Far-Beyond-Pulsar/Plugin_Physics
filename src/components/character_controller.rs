@@ -1185,6 +1185,15 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             // Off it, it goes on as fast as that went, until it lands.
             let (ridden, added) = ridden.unwrap_or((t.drift * seconds, Vector::ZERO));
             let carried = ridden - added;
+            // Its ground is not there: it stays where it is on it.
+            if sim.held.contains(&handle) {
+                position.translation += carried;
+                if let Some(body) = sim.bodies.get_mut(handle) {
+                    body.set_next_kinematic_position(position);
+                }
+                results.push(stays(sim, t, instance, handle, &position));
+                continue;
+            }
             let mut offset = Vector::ZERO;
             let (moved, velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
                 let (moved, stood) =
@@ -1282,6 +1291,42 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     });
     if !results.is_empty() {
         out.batches.push((NAME, Box::new(results)));
+    }
+}
+
+/// What a controller at `position` that does not move for a run reports.
+fn stays(
+    sim: &Sim,
+    t: &mut Tracked,
+    instance: Entity,
+    handle: RigidBodyHandle,
+    position: &Pose,
+) -> MoveOut {
+    let group = group_of(sim, handle);
+    let offset = t.pilot.as_ref().map_or(Vector::ZERO, |p| p.offset);
+    let shown = At {
+        position: sim.space.world(group, position.translation + offset),
+        rotation: position.rotation,
+    };
+    t.stood = sim.space.world(group, position.translation);
+    t.vertical_token = t.vertical;
+    t.stride = None;
+    MoveOut {
+        owner: t.owner,
+        instance,
+        position: shown.position.to_array(),
+        ride: sim
+            .ground
+            .ride(sim, handle, shown)
+            .filter(|_| t.platform.is_none()),
+        stance: t.stance,
+        vertical: t.vertical,
+        grounded: t.grounded,
+        water_depth: t.water_depth,
+        swimming: t.swimming,
+        capsule_height: t.capsule.height,
+        stood: None,
+        mirrored: t.mirrored.is_some(),
     }
 }
 

@@ -35,6 +35,7 @@ use crate::drivers;
 use crate::floating::Floating;
 use crate::ground::Ground;
 use crate::groups::Layers;
+use crate::holds::Holds;
 use crate::loose::Loose;
 use crate::math::{array, single, vector, At};
 use crate::problems::Problems;
@@ -189,6 +190,8 @@ pub struct Sim {
     behind: bool,
     /// Where in the simulation each part of the world is.
     pub space: Space,
+    /// The bodies whose ground is not there in this run ([`crate::holds`]).
+    pub held: HashSet<RigidBodyHandle>,
     /// The scene's gravity, as of the last submission.
     pub told: Gravity,
     /// It, with what pulls where the simulation has that by now.
@@ -249,6 +252,7 @@ impl Default for Sim {
             states: HashMap::new(),
             accumulator: 0.0,
             behind: false,
+            held: HashSet::new(),
             space: Space::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
@@ -522,11 +526,10 @@ impl Sim {
             .remove(handle, &mut self.islands, &mut self.bodies, true);
     }
 
-    /// Wakes what touches `body`, which is about to change or go.
-    pub fn wake_around(&mut self, body: RigidBodyHandle) {
+    /// The bodies `body` touches; one may come more than once.
+    pub fn touching(&self, body: RigidBodyHandle) -> impl Iterator<Item = RigidBodyHandle> + '_ {
         let own = self.bodies.get(body).map_or(&[][..], RigidBody::colliders);
-        let touching: Vec<_> = own
-            .iter()
+        own.iter()
             .flat_map(|&own| {
                 self.narrow_phase
                     .contact_pairs_with(own)
@@ -540,7 +543,11 @@ impl Sim {
                     })
             })
             .filter_map(|collider| self.colliders.get(collider)?.parent())
-            .collect();
+    }
+
+    /// Wakes what touches `body`, which is about to change or go.
+    pub fn wake_around(&mut self, body: RigidBodyHandle) {
+        let touching: Vec<_> = self.touching(body).collect();
         self.wake(touching.into_iter());
     }
 
@@ -731,17 +738,18 @@ impl Sim {
         self.loose = loose;
         Space::settle_moved(self);
         let mut ground = std::mem::take(&mut self.ground);
-        let ready = ground.ready(self, self.accumulator + dt);
+        let lacking = ground.lacking(self, self.accumulator + dt, dt);
         self.ground = ground;
-        if !ready {
-            self.behind = true;
-            return out;
-        }
         self.accumulator += dt;
         // Before and after the steps: one that comes to rest in them moved too.
         self.touch_awake();
         let mut steps = 0;
         let step_seconds = self.config.step_seconds();
+        let holds = if self.accumulator >= step_seconds {
+            Holds::take(self, lacking)
+        } else {
+            Holds::default()
+        };
         while self.accumulator >= step_seconds && steps < self.config.max_substeps {
             self.accumulator -= step_seconds;
             steps += 1;
@@ -764,6 +772,7 @@ impl Sim {
             let gravity = self.gravitate();
             Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
+            holds.go_along(self, step_seconds);
             self.pipeline.step(
                 gravity,
                 &self.params,
@@ -781,6 +790,7 @@ impl Sim {
             self.steps += 1;
             self.collect_contacts();
         }
+        holds.release(self);
         if steps == self.config.max_substeps {
             self.accumulator = 0.0;
             self.behind = true;
@@ -796,6 +806,7 @@ impl Sim {
             }
             self.loose.report(self);
         }
+        self.held.clear();
         let part = (self.accumulator / step_seconds).clamp(0.0, 1.0);
         for behavior in behaviors {
             if let Some(every) = behavior.every_run {

@@ -37,6 +37,7 @@ mod floating;
 mod ground;
 mod groups;
 mod handle;
+mod holds;
 mod lifecycle;
 mod loose;
 mod math;
