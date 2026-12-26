@@ -357,7 +357,7 @@ impl Sim {
             let group = Group::of(body.user_data);
             let to = self.space.moved(group, at.position);
             body.set_position(self.space.pose(to, at), true);
-            self.colliders.touch_body(body);
+            self.colliders.bring(body);
             if to != group {
                 body.user_data = to.tag(body.user_data);
                 for &collider in body.colliders() {

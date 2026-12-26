@@ -1042,6 +1042,7 @@ fn follow(
         );
         if let Some(body) = sim.bodies.get_mut(handle) {
             body.set_position(position, true);
+            sim.colliders.bring(body);
         }
     }
     let mut stood = Vec::with_capacity(orders.steps.len());
