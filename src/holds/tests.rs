@@ -93,3 +93,37 @@ fn a_character_waits_for_its_ground() {
     }
     assert!(walker.grounded && walker.at.y > 0.5, "{}", walker.at);
 }
+
+/// What a run costs with 3000 bodies awake, while some of them wait.
+///
+/// cargo test --release -p physics_plugin what_waiting_costs -- --ignored --nocapture
+#[test]
+#[ignore = "benchmark"]
+fn what_waiting_costs() {
+    const BODIES: usize = 3000;
+    for waiting in [0, 30, BODIES] {
+        let (floor, mut sim) = scene();
+        floor.load(true);
+        for i in 0..BODIES {
+            // The others fall far above it all the while.
+            let y = if i < waiting { 0.5 } else { 1000.0 };
+            let at = [(i % 60) as f32 * 2.0, y, (i / 60) as f32 * 2.0];
+            body(&mut sim, at, [0.0; 3], cube());
+        }
+        run(&mut sim, 0.2);
+        let mut times: Vec<f64> = (0..120)
+            .map(|_| {
+                let start = std::time::Instant::now();
+                run(&mut sim, 1.01 / 60.0);
+                start.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        let stayed = sim.bodies.iter().filter(|(at, _)| height(&sim, *at) == 0.5);
+        let held = stayed.count();
+        times.sort_by(f64::total_cmp);
+        println!(
+            "HOLD {waiting} of {BODIES} wait ({held} stayed): median {:.3} ms, worst {:.3} ms",
+            times[60], times[119]
+        );
+    }
+}
