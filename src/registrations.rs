@@ -11,7 +11,9 @@
 
 use engine_backend::scene::class_spec::ActorTable;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use pulsar_world_registry::{systems::COMPONENTS, ComponentEventRegistration, Presentation, System};
+use pulsar_world_registry::{
+    systems::COMPONENTS, ComponentEventRegistration, Presentation, System,
+};
 
 use crate::components::*;
 
@@ -63,11 +65,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.components()
         .class::<RigidBodyComponent>(ClassSpec {
             systems: &[STEP],
+            streams: Some(crate::streaming::body_reach),
             actor: Some(ActorTable::of_world::<RigidBodyComponent>()),
             ..ClassSpec::default()
         })
         .class::<ColliderComponent>(ClassSpec {
             actor: Some(ActorTable::of_world::<ColliderComponent>()),
+            solid: Some(crate::streaming::collider_reach),
             ..ClassSpec::default()
         })
         .class::<JointComponent>(ClassSpec {
@@ -105,6 +109,15 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "physics.level",
         level_ended: crate::runtime::level_ended,
     });
+
+    // A streaming level keeps what is solid around what falls and walks.
+    p.add(
+        engine_backend::scene::level_streaming::StreamingBodiesRegistration {
+            origin: p.origin(),
+            name: "physics.bodies",
+            bodies: crate::streaming::bodies,
+        },
+    );
 
     // Fixed colliders are solid ground for whoever simulates on it (fluids).
     p.add(pulsar_solids::SolidsRegistration {
