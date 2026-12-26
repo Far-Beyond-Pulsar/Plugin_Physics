@@ -396,7 +396,9 @@ the blocks around dynamic bodies and characters are colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
 loading, or a source that is still being made will be there
-(`SolidSource::coming`), the run waits (at most 30 s), so nothing falls through.
+(`SolidSource::coming`), it stays where it is (at most 30 s), so nothing falls
+through. What it touches or is joined to stays with it, everything else goes on,
+and it goes on as fast as it was (`holds.rs`).
 What hits it is told whose it is and what it is made of where it was hit (`Hit`,
 and what a ray or a sweep finds): the terrain's object, and "wood" on planks.
 
