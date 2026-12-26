@@ -184,10 +184,13 @@ pub struct Sim {
     pub dirty: HashSet<Entity>,
     states: HashMap<TypeId, Box<dyn Any + Send>>,
     accumulator: f32,
+    /// The last run did not take all of its time, so the scene is ahead by more
+    /// than the accumulator.
+    behind: bool,
     /// Where in the simulation each part of the world is.
     pub space: Space,
     /// The scene's gravity, as of the last submission.
-    told: Gravity,
+    pub told: Gravity,
     /// It, with what pulls where the simulation has that by now.
     pub gravity: Gravity,
     /// The bodies the last step pushed ([`Sim::push`]).
@@ -245,6 +248,7 @@ impl Default for Sim {
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
+            behind: false,
             space: Space::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
@@ -713,10 +717,14 @@ impl Sim {
         }
 
         drivers::gather(self);
-        let dt = dt.clamp(0.0, 0.25);
+        let long = dt.max(0.0);
+        let dt = long.min(0.25);
+        let late = (self.behind || long > dt).then_some(long);
+        // It is until some time goes by.
+        self.behind &= long == 0.0;
         Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
-        ground.aim(self, self.accumulator + dt);
+        ground.aim(self, self.accumulator + dt, late);
         self.ground = ground;
         let mut loose = std::mem::take(&mut self.loose);
         loose.follow(self, dt);
@@ -726,6 +734,7 @@ impl Sim {
         let ready = ground.ready(self, self.accumulator + dt);
         self.ground = ground;
         if !ready {
+            self.behind = true;
             return out;
         }
         self.accumulator += dt;
@@ -774,6 +783,7 @@ impl Sim {
         }
         if steps == self.config.max_substeps {
             self.accumulator = 0.0;
+            self.behind = true;
         }
         if steps > 0 {
             self.touch_awake();
