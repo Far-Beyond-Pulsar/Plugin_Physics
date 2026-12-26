@@ -781,6 +781,12 @@ impl Sim {
             }
             self.loose.report(self);
         }
+        let part = (self.accumulator / step_seconds).clamp(0.0, 1.0);
+        for behavior in behaviors {
+            if let Some(every) = behavior.every_run {
+                every(self, part, &mut out);
+            }
+        }
         out
     }
 }

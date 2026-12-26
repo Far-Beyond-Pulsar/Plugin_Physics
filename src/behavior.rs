@@ -83,6 +83,10 @@ pub struct PhysicsBehavior {
     pub before_step: Option<fn(&mut Sim, &mut Output)>,
     /// Simulation thread, after the steps of a run; the seconds simulated.
     pub after_steps: Option<fn(&mut Sim, f32, &mut Output)>,
+    /// Simulation thread, at the end of every run that may step, after
+    /// [`Self::after_steps`], whether or not a step was taken. The number is
+    /// how far the time not yet stepped reaches into the next step, 0 to 1.
+    pub every_run: Option<fn(&mut Sim, f32, &mut Output)>,
     /// Game thread: apply a batch this behavior pushed to [`Output`].
     pub write_back: Option<fn(&mut World, Part, &mut WriteCtx)>,
 }

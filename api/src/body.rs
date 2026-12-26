@@ -32,6 +32,8 @@ pulsar_world_registry::component_api! {
         /// About the object's axes through the centre of mass, kg m². Zero on an
         /// axis: as the colliders make it.
         pub inertia: [f32; 3],
+        /// Shows the body between physics steps, so it moves evenly.
+        pub smooth_motion: bool,
         /// Metres per second. The simulation keeps it current; writing it
         /// changes how the body moves.
         pub linear_velocity: [f32; 3],
