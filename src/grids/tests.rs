@@ -271,6 +271,8 @@ fn what_was_in_a_removed_grid_goes_on_in_the_world() {
     let owner = world.spawn();
     let at = DVec3::new(0.0, 0.5, 0.0);
     let cargo = crate_at(&mut sim, owner, at, RigidBodyBuilder::dynamic());
+    // It is taken aboard before the ship leaves.
+    run(&mut sim);
     for _ in 0..90 {
         ship.at.position.x += 10.0 * f64::from(DT);
         ship.tell(&mut sim);
