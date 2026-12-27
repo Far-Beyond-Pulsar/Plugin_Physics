@@ -33,6 +33,7 @@ pub use force_field::{
     FalloffMode, ForceFieldComponent, ForceFieldKind, BODY_ENTERED, BODY_EXITED,
     FORCE_FIELD_CLASS_NAME,
 };
+pub(crate) use joint::regroup as joints_regroup;
 pub use joint::{JointComponent, JointKind, JOINT_BROKEN, JOINT_CLASS_NAME};
 pub(crate) use physics_grid::{frame_of_object, grid_at, grid_of};
 pub use physics_grid::{

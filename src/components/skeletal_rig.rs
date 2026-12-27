@@ -245,6 +245,9 @@ struct TrackedRig {
     bodies: StableMap<String, RigidBodyHandle>,
     colliders: Vec<ColliderHandle>,
     joints: Vec<ImpulseJointHandle>,
+    /// Where it was in its grid when it was last moved there, with its object
+    /// under a physics grid's.
+    seat: Option<Pose>,
 }
 
 #[derive(Default)]
@@ -303,6 +306,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     bodies: Default::default(),
                     colliders: Vec::new(),
                     joints: Vec::new(),
+                    seat: None,
                 };
                 create_rig(
                     sim,
@@ -316,7 +320,26 @@ fn apply(sim: &mut Sim, part: Part) {
                 state.rigs.insert(row.instance, rig);
             } else if let Some(rig) = state.rigs.get_mut(&row.instance) {
                 rig.bone_pose = row.bone_pose.clone();
-                if row.moved {
+                // Under a physics grid's object the grid carries it, and it
+                // moves only as far as it moves in the grid.
+                let seat = rig.bodies.values().find_map(|&handle| {
+                    let body = sim.bodies.get(handle)?;
+                    sim.grids.seat_pose(rig.owner, Group::of(body.user_data))
+                });
+                if let Some(seat) = seat {
+                    if let Some(was) = rig.seat.filter(|&was| was != seat) {
+                        for &handle in rig.bodies.values() {
+                            if let Some(body) = sim.bodies.get_mut(handle) {
+                                let there = seat * was.inv_mul(body.position());
+                                body.set_position(there, true);
+                                sim.colliders.touch_body(body);
+                            }
+                        }
+                    }
+                    rig.seat = Some(seat);
+                    rig.root = root;
+                } else if row.moved {
+                    rig.seat = None;
                     for &handle in rig.bodies.values() {
                         if let Some(body) = sim.bodies.get(handle) {
                             let there = root.then(&rig.root.sees(&sim.at(body)));
@@ -347,7 +370,10 @@ fn apply(sim: &mut Sim, part: Part) {
                         if let Some(body) = sim.bodies.get_mut(*handle) {
                             let bone = scale_local_pose(pose_from_matrix(matrix), row.root_scale);
                             let group = Group::of(body.user_data);
-                            let there = sim.space.pose(group, &root.then(&bone));
+                            let there = match sim.grids.seat_pose(rig.owner, group) {
+                                Some(seat) => seat * bone,
+                                None => sim.space.pose(group, &root.then(&bone)),
+                            };
                             body.set_next_kinematic_position(there);
                         }
                     }
@@ -355,6 +381,15 @@ fn apply(sim: &mut Sim, part: Part) {
             }
         }
     });
+}
+
+/// The bodies of every rig, and the object each is of.
+pub(crate) fn bones(sim: &mut Sim) -> Vec<(RigidBodyHandle, Entity)> {
+    sim.with_state::<State, _>(|state, _| {
+        let rigs = state.rigs.values();
+        rigs.flat_map(|rig| rig.bodies.values().map(|&body| (body, rig.owner)))
+            .collect()
+    })
 }
 
 /// The bodies of a rig are on the default layer.
@@ -630,7 +665,13 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 let Some(rigid_body) = sim.bodies.get(*handle) else {
                     continue;
                 };
-                let local = rig.root.sees(&sim.at(rigid_body));
+                // In the axes of its object, which in a grid stands still
+                // in it, wherever the scene last had the two.
+                let group = Group::of(rigid_body.user_data);
+                let local = match sim.grids.seat_pose(rig.owner, group) {
+                    Some(seat) => seat.inv_mul(rigid_body.position()),
+                    None => rig.root.sees(&sim.at(rigid_body)),
+                };
                 let rotation = local.rotation;
                 let translation = local.translation;
                 let translation = unscale_vector(

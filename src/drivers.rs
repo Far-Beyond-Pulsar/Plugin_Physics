@@ -220,9 +220,10 @@ impl StepScene for Scene<'_> {
     fn frame_gravity(&self, object: Entity) -> Option<Vec3> {
         let body = self.bodies.get(*self.owner_body.get(&object)?)?;
         let group = Group::of(body.user_data);
-        group
-            .is_grid()
-            .then(|| quat(&self.space.turn(group)) * vec3(self.grids.gravity(group)))
+        group.is_grid().then(|| {
+            let pull = self.grids.pull(self.space, group, body.center_of_mass());
+            quat(&self.space.turn(group)) * vec3(pull)
+        })
     }
 
     fn layers(&self, names: &str) -> LayerMask {

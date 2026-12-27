@@ -9,7 +9,7 @@
 //! that somebody asked for it before ([`ColliderSolids::note_movers`]), so
 //! nobody pays for it otherwise.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -24,7 +24,7 @@ use rapier3d::parry::shape::TriMesh;
 use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
-use crate::math::single;
+use crate::math::{single, StableMap};
 use crate::sim::Sim;
 use crate::space::Group;
 
@@ -67,7 +67,7 @@ impl Solid {
 struct State {
     /// The simulation has taken in the level's colliders.
     known: bool,
-    solids: HashMap<ColliderHandle, Solid>,
+    solids: StableMap<ColliderHandle, Solid>,
     changes: ChangeLog,
 }
 

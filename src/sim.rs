@@ -32,6 +32,7 @@ use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
 use crate::components::character_placed;
+use crate::components::joints_regroup;
 use crate::drivers;
 use crate::floating::Floating;
 use crate::grids::{self, Grids};
@@ -338,10 +339,11 @@ impl Sim {
     }
 
     /// The gravity at `point` of `group`, in the group's axes: a grid's own in
-    /// a grid, else what pulls there in the world.
+    /// a grid, with what is felt there of its motion, else what pulls there in
+    /// the world.
     pub fn pull_at(&self, group: Group, point: Vector) -> Vector {
         if group.is_grid() {
-            self.grids.gravity(group)
+            self.grids.pull(&self.space, group, point)
         } else {
             single(self.gravity.at(self.space.world(group, point)))
         }
@@ -463,7 +465,9 @@ impl Sim {
     /// once: Rapier would do it in the next step, too late for an impulse on
     /// a body that was just made.
     fn settle_masses(&mut self) {
-        for handle in self.colliders.take_reshaped() {
+        let mut reshaped: Vec<_> = self.colliders.take_reshaped().into_iter().collect();
+        reshaped.sort_unstable_by_key(|body| body.into_raw_parts());
+        for handle in reshaped {
             let Some(body) = self.bodies.get_mut(handle).filter(|b| b.is_dynamic()) else {
                 continue;
             };
@@ -533,8 +537,15 @@ impl Sim {
             .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
             .filter(|(_, body)| body.is_dynamic())
             .map(|(handle, body)| {
-                let pull = self.pull_at(Group::of(body.user_data), body.center_of_mass());
-                (handle, pull * (body.mass() * body.gravity_scale()))
+                let group = Group::of(body.user_data);
+                // What is felt of a ship's motion does not scale with gravity.
+                let force = if group.is_grid() {
+                    self.grids.body_pull(&self.space, body) * body.mass()
+                } else {
+                    let pull = self.pull_at(group, body.center_of_mass());
+                    pull * (body.mass() * body.gravity_scale())
+                };
+                (handle, force)
             })
             .collect();
         for (handle, force) in falling {
@@ -552,11 +563,8 @@ impl Sim {
             .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
             .filter(|(_, body)| body.is_dynamic() && Group::of(body.user_data).is_grid())
             .map(|(handle, body)| {
-                let pull = self.grids.gravity(Group::of(body.user_data));
-                (
-                    handle,
-                    (pull - level) * (body.mass() * body.gravity_scale()),
-                )
+                let pull = self.grids.body_pull(&self.space, body);
+                (handle, (pull - level * body.gravity_scale()) * body.mass())
             })
             .collect();
         for (handle, force) in falling {
@@ -789,6 +797,9 @@ impl Sim {
             grids::seat_bodies(self);
             grids::cross(self, true);
         }
+        if self.grids.take_moved() {
+            joints_regroup(self);
+        }
         out.events.append(&mut self.grids.events);
         Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
@@ -830,6 +841,10 @@ impl Sim {
             ground.step(self, step_seconds);
             ground.draw_along(&self.told.wells, &mut self.gravity.wells);
             self.ground = ground;
+            // Before the drivers' blows, which what is aboard passes on too.
+            if self.space.has_grids() {
+                grids::weigh(self);
+            }
             let gravity = self.gravitate();
             Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
@@ -850,6 +865,7 @@ impl Sim {
             );
             self.steps += 1;
             if self.space.has_grids() {
+                grids::push_back(self, step_seconds);
                 grids::follow(self, 0.0);
             }
             self.collect_contacts();
@@ -861,6 +877,9 @@ impl Sim {
             // An object that was held goes as fast as it did again.
             grids::follow(self, 0.0);
             grids::cross(self, false);
+        }
+        if self.grids.take_moved() {
+            joints_regroup(self);
         }
         out.events.append(&mut self.grids.events);
         if steps == self.config.max_substeps {
