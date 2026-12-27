@@ -25,7 +25,7 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{read_rows_with, Output, Part, PhysicsBehavior, Touched, WriteCtx};
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{pose, vector, At};
+use crate::math::{pose, vector, At, StableMap};
 use crate::sim::Sim;
 use crate::space::Group;
 
@@ -242,14 +242,14 @@ struct TrackedRig {
     asset: Option<SkeletalPhysicsAsset>,
     bone_ids: Vec<String>,
     bone_pose: Vec<[[f32; 4]; 4]>,
-    bodies: HashMap<String, RigidBodyHandle>,
+    bodies: StableMap<String, RigidBodyHandle>,
     colliders: Vec<ColliderHandle>,
     joints: Vec<ImpulseJointHandle>,
 }
 
 #[derive(Default)]
 struct State {
-    rigs: HashMap<Entity, TrackedRig>,
+    rigs: StableMap<Entity, TrackedRig>,
     /// Instances whose rig went, and whether each was a mesh's own.
     released: Vec<(Entity, bool)>,
 }
@@ -300,7 +300,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     asset: Some(asset.clone()),
                     bone_ids: row.bone_ids.clone(),
                     bone_pose: row.bone_pose.clone(),
-                    bodies: HashMap::new(),
+                    bodies: Default::default(),
                     colliders: Vec::new(),
                     joints: Vec::new(),
                 };

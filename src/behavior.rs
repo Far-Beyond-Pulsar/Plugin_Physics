@@ -39,6 +39,7 @@ use pulsar_world_registry::pulsar_scene_model::{
 };
 
 use crate::ground::Ride;
+use crate::math::StableMap;
 use crate::physics_events::EventSpec;
 use crate::sim::Sim;
 
@@ -117,7 +118,7 @@ pub struct WriteCtx<'a> {
     pub(crate) stale: &'a dyn Fn(Entity) -> bool,
     pub(crate) written: &'a mut HashMap<Entity, TransformValue>,
     /// What is on ground that moves, and where on it.
-    pub(crate) rides: &'a mut HashMap<Entity, Riding>,
+    pub(crate) rides: &'a mut StableMap<Entity, Riding>,
     /// Component writes made this frame by behavior and instance (see
     /// [`WriteCtx::wrote_component`]).
     pub(crate) component_writes: &'a mut Vec<(&'static str, Entity)>,
@@ -267,7 +268,7 @@ pub fn read_rows_with<T>(
     if touched.is_empty() {
         return None;
     }
-    let mut candidates: HashSet<Entity> = touched.changed.iter().copied().collect();
+    let mut candidates = touched.changed.clone();
     candidates.extend(
         touched
             .relinked
@@ -291,6 +292,11 @@ pub fn read_rows_with<T>(
         );
     }
 
+    // Once each, and in the same order in every run: what goes is taken out of
+    // the simulation in it.
+    candidates.sort_unstable_by_key(|instance| instance.bits());
+    candidates.dedup();
+
     let mut upsert = Vec::with_capacity(candidates.len());
     let mut remove = touched.removed.clone();
     for instance in candidates {
@@ -301,7 +307,6 @@ pub fn read_rows_with<T>(
             None => {}
         }
     }
-    upsert.sort_by_key(|row| row.instance.bits());
     Some(Rows {
         replace: touched.rescan,
         upsert,

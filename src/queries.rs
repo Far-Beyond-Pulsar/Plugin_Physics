@@ -252,7 +252,11 @@ impl Snapshot {
         // Moving a leaf to its best place costs a walk down the tree; when a
         // good part of them moved, one pass over all of it is cheaper.
         let many = touched.len() * 4 > self.tree.leaf_count() as usize;
-        for &handle in touched {
+        // The tree's shape, and so the order queries find things in, follows
+        // the order its leaves are moved in.
+        let mut ordered: Vec<_> = touched.iter().copied().collect();
+        ordered.sort_unstable_by_key(|handle| handle.into_raw_parts());
+        for handle in ordered {
             let at = index(handle);
             match Slot::of(sim, handle) {
                 Some((slot, bounds)) => {
