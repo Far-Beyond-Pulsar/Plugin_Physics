@@ -27,11 +27,21 @@ const UNKNOWN_SIZE: f64 = 2.0;
 ///
 /// - a trigger: it tells of kinematic things too, which are no
 ///   [`bodies`], and does so wherever the viewer is;
-/// - a convex hull or triangle mesh: it is made from meshes that are still
-///   loading when the object arrives, so it could not be solid in time.
+/// - a convex hull or triangle mesh that is not where the geometry it is made
+///   from is.
+///
+/// One that is goes as far as its object is seen to, which the engine knows.
+/// Its meshes are still loading when the object arrives: until it is made,
+/// bodies wait for it (`Sim::awaited`).
 pub fn collider_reach(collider: &dyn Any) -> Option<f32> {
     let collider = collider.downcast_ref::<ColliderComponent>()?;
-    (!collider.is_trigger).then(|| extent(collider)).flatten()
+    if collider.is_trigger {
+        return None;
+    }
+    if collider.uses_own_geometry() && collider.is_in_place() {
+        return Some(f32::INFINITY);
+    }
+    extent(collider)
 }
 
 /// None for the shapes that are made from meshes.
@@ -171,11 +181,32 @@ mod tests {
         near(reach(round(ColliderShape::Cone)), 5.0);
     }
 
+    /// How far that is, the engine knows.
+    #[test]
+    fn a_collider_of_what_its_object_shows_goes_as_far() {
+        for shape in [ColliderShape::TriangleMesh, ColliderShape::ConvexHull] {
+            assert_eq!(reach(|c| c.shape = shape), Some(f32::INFINITY));
+        }
+    }
+
     #[test]
     fn what_could_be_missed_stays_in_the_world() {
         assert_eq!(reach(|c| c.is_trigger = true), None);
-        assert_eq!(reach(|c| c.shape = ColliderShape::TriangleMesh), None);
-        assert_eq!(reach(|c| c.shape = ColliderShape::ConvexHull), None);
+        for shape in [ColliderShape::TriangleMesh, ColliderShape::ConvexHull] {
+            let elsewhere: [fn(&mut ColliderComponent); 4] = [
+                |c| c.is_trigger = true,
+                |c| c.center = [0.0, 1.0, 0.0],
+                |c| c.rotation = [0.0, 90.0, 0.0],
+                |c| c.mesh = "another.mesh".into(),
+            ];
+            for edit in elsewhere {
+                let reach = reach(|c| {
+                    c.shape = shape;
+                    edit(c);
+                });
+                assert_eq!(reach, None, "{shape:?}");
+            }
+        }
         let body = |body_type| {
             body_reach(&RigidBodyComponent {
                 body_type,

@@ -6,13 +6,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
+use engine_backend::scene::content::{content_assets, content_reach};
 use engine_class_derive::{engine_class, world_component};
+use glam::{DMat4, DVec3};
 use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_solids::Region;
+use pulsar_world_registry::pulsar_scene_model::attachments::owner_of;
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
+    world_matrix_of, world_transform_of,
+};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -20,7 +28,7 @@ use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
-use crate::components::collider_geometry::{self, Geometry};
+use crate::components::collider_geometry::{self, Geometry, Soup};
 use crate::components::PhysicsGridComponent;
 use crate::declare_events;
 use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap};
@@ -324,11 +332,16 @@ impl ColliderComponent {
     }
 
     /// Whether the shape is made from the geometry of the object itself.
-    fn uses_own_geometry(&self) -> bool {
+    pub(crate) fn uses_own_geometry(&self) -> bool {
         matches!(
             self.shape,
             ColliderShape::ConvexHull | ColliderShape::TriangleMesh
         ) && self.mesh.is_empty()
+    }
+
+    /// Whether a shape made from geometry is where that is.
+    pub(crate) fn is_in_place(&self) -> bool {
+        self.center == [0.0; 3] && self.rotation == [0.0; 3]
     }
 
     /// `geometry` is the object's own, for a shape that
@@ -437,6 +450,15 @@ struct State {
     /// Publishing colliders whose last published velocity was not zero,
     /// with that velocity (a row is written again only when it changes).
     moving: StableMap<ColliderHandle, ([f32; 3], [f32; 3])>,
+    /// Colliders whose shapes are being made, by instance.
+    making: StableMap<Entity, Making>,
+}
+
+/// A collider whose shape is made beside the simulation.
+struct Making {
+    row: Row<Input>,
+    /// `None` when there is nothing to simulate.
+    made: Receiver<Option<ColliderBuilder>>,
 }
 
 /// Whether any enabled collider is made from its object's own geometry.
@@ -452,25 +474,67 @@ struct Input {
     cfg: ColliderComponent,
     /// The object's own geometry, when the shape uses it and the row was
     /// read because the collider itself changed.
-    geometry: Option<Arc<Geometry>>,
+    geometry: Option<Arc<Soup>>,
+    /// The geometry is still loading, and comes in a later row.
+    waits: bool,
+    /// With either, where the collider will be, for the bodies that wait for
+    /// it. `None` when none is to.
+    place: Option<Region>,
+}
+
+/// How long a collider waits, at most, for the geometry it is made from.
+const MAX_WAIT: Duration = Duration::from_secs(30);
+
+/// When to look again at an object whose meshes are loaded and do not all show.
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+
+/// The colliders whose geometry is read in one frame, of those that are new to
+/// a simulation that runs.
+const READ_AT_ONCE: usize = 4;
+
+/// How far around a collider that is on its way bodies wait for it, in metres.
+const AROUND: f64 = 1.0;
+
+/// The colliders of a world whose geometry is still loading.
+#[derive(Default)]
+struct Waiting(Mutex<StableMap<Entity, Wait>>);
+
+struct Wait {
+    since: Instant,
+    /// Not to be looked at before.
+    next: Instant,
+}
+
+impl Wait {
+    fn is_over(&self) -> bool {
+        self.since.elapsed() >= MAX_WAIT
+    }
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
+    let waiting = world.extension::<Waiting>();
+    let mut waiting = waiting.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut changed = touched.changed.clone();
+    changed.extend(due(world, &waiting));
+    let touched = Touched {
+        changed,
+        removed: touched.removed.clone(),
+        ..*touched
+    };
     let mut rows = read_rows_with(
         world,
-        touched,
+        &touched,
         component_id::<ColliderComponent>(),
         |world, instance| {
             let cfg = world.get::<ColliderComponent>(instance)?;
             cfg.enabled.then(|| Input {
                 cfg: cfg.clone(),
                 geometry: None,
+                waits: false,
+                place: None,
             })
         },
     )?;
-    // Gathering reads every triangle under the object, so only for a collider
-    // that is new or edited: a moved one keeps the shape it has.
-    let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
     // Under a grid's object a collider's object has a parent, and its geometry
     // is gathered in the world as its pose there is.
     if world.query::<&PhysicsGridComponent>().next().is_some() {
@@ -482,43 +546,136 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             }
         }
     }
-    let owners: HashMap<Entity, glam::DMat4> = rows
-        .upsert
-        .iter()
-        .filter(|row| row.cfg.cfg.uses_own_geometry())
-        .filter(|row| rows.replace || changed.contains(&row.instance))
-        .map(|row| {
-            // The inverse of the pose the simulation places the collider with.
-            let [x, y, z, w] = quat_from_euler_degrees(row.transform.rotation).map(f64::from);
-            let placed = glam::DMat4::from_rotation_translation(
-                glam::DQuat::from_xyzw(x, y, z, w).normalize(),
-                glam::DVec3::from_array(row.transform.position),
-            );
-            (row.owner, placed.inverse())
-        })
-        .collect();
-    if !owners.is_empty() {
-        profiling::profile_scope!("Physics::ColliderGeometry");
-        let mut gathered: HashMap<Entity, Arc<Geometry>> =
-            collider_geometry::gather(world, &owners)
-                .into_iter()
-                .map(|(owner, geometry)| (owner, Arc::new(geometry)))
-                .collect();
-        for row in &mut rows.upsert {
-            if owners.contains_key(&row.owner) && row.cfg.cfg.uses_own_geometry() {
-                row.cfg.geometry = gathered.remove(&row.owner);
-                if row.cfg.geometry.is_none() {
-                    tracing::warn!(
-                        "mesh collider: the object and the objects under it show no geometry"
-                    );
-                }
-            }
-        }
+    if rows.replace {
+        let live: HashSet<Entity> = rows.upsert.iter().map(|row| row.instance).collect();
+        waiting.retain(|instance, _| live.contains(instance));
     }
+    for instance in &rows.remove {
+        waiting.remove(instance);
+    }
+    read_geometry(world, &touched, &mut rows, &mut waiting);
     Some(Box::new(rows) as Part)
 }
 
+/// Those of `waiting` whose geometry is there by now, or will not come.
+fn due(world: &World, waiting: &StableMap<Entity, Wait>) -> Vec<Entity> {
+    let now = Instant::now();
+    let is_due = |instance: Entity, wait: &Wait| {
+        wait.is_over()
+            || now >= wait.next
+                && owner_of(world, instance)
+                    .is_none_or(|owner| !content_assets(world, owner).is_loading)
+    };
+    waiting
+        .iter()
+        .filter(|(instance, wait)| is_due(**instance, wait))
+        .map(|(instance, _)| *instance)
+        .take(READ_AT_ONCE)
+        .collect()
+}
+
+/// Give the colliders made from their object's geometry that geometry, or note
+/// that they wait for it. Gathering reads every triangle under the object, so
+/// only for a collider that is new or edited: a moved one keeps the shape it has.
+fn read_geometry(
+    world: &World,
+    touched: &Touched,
+    rows: &mut Rows<Input>,
+    waiting: &mut StableMap<Entity, Wait>,
+) {
+    let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
+    let mut owners: HashMap<Entity, DMat4> = HashMap::new();
+    // The rows to be given it, with their objects that are to show something.
+    let mut asked: Vec<(usize, Vec<Entity>)> = Vec::new();
+    for (index, row) in rows.upsert.iter_mut().enumerate() {
+        if !row.cfg.cfg.uses_own_geometry() {
+            waiting.remove(&row.instance);
+            continue;
+        }
+        let wait = waiting.get(&row.instance);
+        if !rows.replace && wait.is_none() && !changed.contains(&row.instance) {
+            continue;
+        }
+        let assets = content_assets(world, row.owner);
+        let is_late = wait.is_some_and(Wait::is_over);
+        // A level's first ones are there when the simulation starts.
+        let is_full = !rows.replace && asked.len() >= READ_AT_ONCE;
+        if is_full || assets.is_loading && !is_late {
+            row.waits(world, waiting, Duration::ZERO);
+            continue;
+        }
+        // The inverse of the pose the simulation places the collider with.
+        let [x, y, z, w] = quat_from_euler_degrees(row.transform.rotation).map(f64::from);
+        let placed = DMat4::from_rotation_translation(
+            glam::DQuat::from_xyzw(x, y, z, w).normalize(),
+            DVec3::from_array(row.transform.position),
+        );
+        owners.insert(row.owner, placed.inverse());
+        asked.push((index, assets.loaded));
+    }
+    if owners.is_empty() {
+        return;
+    }
+    profiling::profile_scope!("Physics::ColliderGeometry");
+    let gathered: HashMap<Entity, Arc<Soup>> = collider_geometry::gather(world, &owners)
+        .into_iter()
+        .map(|(owner, soup)| (owner, Arc::new(soup)))
+        .collect();
+    for (index, loaded) in asked {
+        let row = &mut rows.upsert[index];
+        let soup = gathered.get(&row.owner);
+        // A component takes a loaded mesh in some frames later.
+        let shows = |object: &Entity| soup.is_some_and(|soup| soup.shown.contains(object));
+        let is_late = waiting.get(&row.instance).is_some_and(Wait::is_over);
+        if !is_late && world.asset_work_pending() && !loaded.iter().all(shows) {
+            row.waits(world, waiting, LOOK_AGAIN);
+            continue;
+        }
+        waiting.remove(&row.instance);
+        if is_late {
+            tracing::warn!(
+                "mesh collider: made after {} s with its geometry still loading: some of it may \
+                 be missing",
+                MAX_WAIT.as_secs()
+            );
+        }
+        let Some(soup) = soup else {
+            tracing::warn!("mesh collider: the object and the objects under it show no geometry");
+            continue;
+        };
+        let cfg = &row.cfg.cfg;
+        row.cfg.place = (!cfg.is_trigger && cfg.is_in_place()).then(|| Region {
+            min: soup.bounds.min - AROUND,
+            max: soup.bounds.max + AROUND,
+        });
+        row.cfg.geometry = Some(soup.clone());
+    }
+}
+
+impl Row<Input> {
+    /// Its geometry is not there yet. Look at it again `after` that long.
+    fn waits(&mut self, world: &World, waiting: &mut StableMap<Entity, Wait>, after: Duration) {
+        let now = Instant::now();
+        let wait = waiting.entry(self.instance).or_insert(Wait {
+            since: now,
+            next: now,
+        });
+        wait.next = now + after;
+        self.cfg.waits = true;
+        let cfg = &self.cfg.cfg;
+        if cfg.is_trigger || !cfg.is_in_place() {
+            return;
+        }
+        let at = world_matrix_of(world, self.owner).map(|matrix| matrix.w_axis.truncate());
+        self.cfg.place = at
+            .zip(content_reach(world, self.owner))
+            .map(|(at, reach)| Region::around(at, DVec3::splat(reach + AROUND)));
+    }
+}
+
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
+    state.making.remove(&instance);
+    sim.awaited.remove(&instance);
     if let Some(t) = state.colliders.remove(&instance) {
         sim.forget_info(t.handle);
         sim.colliders
@@ -605,6 +762,8 @@ fn apply(sim: &mut Sim, part: Part) {
             let stale: Vec<Entity> = state
                 .colliders
                 .keys()
+                .chain(state.making.keys())
+                .chain(sim.awaited.keys())
                 .filter(|i| !live.contains(i))
                 .copied()
                 .collect();
@@ -616,21 +775,20 @@ fn apply(sim: &mut Sim, part: Part) {
             forget(state, sim, instance);
         }
         for row in rows.upsert {
-            upsert(state, sim, row);
+            upsert(state, sim, row, rows.replace);
         }
     });
 }
 
-fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
-    let Input { cfg, geometry } = &row.cfg;
-    let parent = sim.owner_body.get(&row.owner).copied();
+/// `at_once`: a shape is made here and now, whatever that takes.
+fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) {
+    let cfg = &row.cfg.cfg;
     let signature = cfg.signature();
-    let at = At::of(&row.transform);
     if let Some(t) = state.colliders.get_mut(&row.instance) {
         t.publishes = publishes(cfg);
         if t.signature == signature {
             if row.moved {
-                t.at = at;
+                t.at = At::of(&row.transform);
                 place(sim, t);
             }
             if t.layer != cfg.layer || t.material != cfg.physics_material.0 {
@@ -640,11 +798,87 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
             }
             return;
         }
-        forget(state, sim, row.instance);
     }
-    let Some(builder) = cfg.builder(geometry.as_deref()) else {
+    let asked = row.cfg.waits || row.cfg.geometry.is_some();
+    if let Some(making) = state.making.get_mut(&row.instance) {
+        if !asked && making.row.cfg.cfg.signature() == signature {
+            // The shape on its way is for where the object is now.
+            let from = DVec3::from_array(making.row.transform.position);
+            if let Some(place) = sim.awaited.get_mut(&row.instance) {
+                let by = DVec3::from_array(row.transform.position) - from;
+                place.min += by;
+                place.max += by;
+            }
+            making.row = row;
+            return;
+        }
+    }
+    forget(state, sim, row.instance);
+    let geometry = row.cfg.geometry.take();
+    let body = sim.owner_body.get(&row.owner);
+    let moves = body
+        .and_then(|body| sim.bodies.get(*body))
+        .is_some_and(|body| !body.is_fixed());
+    if let Some(place) = row.cfg.place {
+        // A body that moves needs its own collider at once.
+        let beside = geometry.is_some() && !at_once && !moves;
+        if row.cfg.waits || beside {
+            sim.awaited.insert(row.instance, place);
+        }
+        if let (Some(soup), true) = (&geometry, beside) {
+            let made = make(row.cfg.cfg.clone(), soup.clone());
+            state.making.insert(row.instance, Making { row, made });
+            return;
+        }
+    }
+    if row.cfg.waits {
         return;
-    };
+    }
+    let geometry = geometry.and_then(|soup| soup.weld());
+    if let Some(builder) = row.cfg.cfg.builder(geometry.as_ref()) {
+        add(state, sim, &row, builder);
+    }
+}
+
+/// Make the shape of `cfg` from `soup` beside the simulation: it can take many
+/// steps' time.
+fn make(cfg: ColliderComponent, soup: Arc<Soup>) -> Receiver<Option<ColliderBuilder>> {
+    let (done, made) = channel();
+    editor_task_queue::pools::spawn_background(move || {
+        // One that panics ends its collider and not the pool's process.
+        let make = std::panic::AssertUnwindSafe(|| cfg.builder(soup.weld().as_ref()));
+        if let Ok(builder) = std::panic::catch_unwind(make) {
+            // Nobody listens any more when the collider went away meanwhile.
+            let _ = done.send(builder);
+        }
+    });
+    made
+}
+
+/// Put the colliders whose shapes are made in, and let go who waited for them.
+fn take_made(state: &mut State, sim: &mut Sim) {
+    let mut done = Vec::new();
+    for (instance, making) in &state.making {
+        match making.made.try_recv() {
+            Ok(builder) => done.push((*instance, builder)),
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => done.push((*instance, None)),
+        }
+    }
+    for (instance, builder) in done {
+        sim.awaited.remove(&instance);
+        let making = state.making.remove(&instance);
+        if let (Some(making), Some(builder)) = (making, builder) {
+            add(state, sim, &making.row, builder);
+        }
+    }
+}
+
+/// Put in the collider `builder` makes for `row`.
+fn add(state: &mut State, sim: &mut Sim, row: &Row<Input>, builder: ColliderBuilder) {
+    let cfg = &row.cfg.cfg;
+    let parent = sim.owner_body.get(&row.owner).copied();
+    let at = At::of(&row.transform);
     let local = cfg.local_pose();
     let handle = match parent {
         Some(body) => {
@@ -675,7 +909,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     let tracked = Tracked {
         handle,
         owner: row.owner,
-        signature,
+        signature: cfg.signature(),
         parent,
         local,
         at,
@@ -691,6 +925,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
 /// attach to it or stand free where it left them. When the project's layers
 /// or materials were read again, they all take them again.
 fn settle(sim: &mut Sim) {
+    sim.with_state::<State, _>(take_made);
     if sim.refresh {
         sim.with_state::<State, _>(|state, sim| {
             state.colliders.values().for_each(|t| dress(sim, t));
@@ -981,6 +1216,97 @@ mod tests {
             "{:?}",
             mover.bounds
         );
+    }
+
+    /// A floor on a mesh collider under a ball, in three messages: it loads, it
+    /// is there, it goes. The ball waits above it until it is solid.
+    #[test]
+    fn nobody_falls_through_a_mesh_collider_on_its_way() {
+        let index = crate::behavior::behaviors()
+            .iter()
+            .position(|behavior| behavior.name == NAME)
+            .unwrap();
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        // Its ball is 1 m above the body.
+        let (_, ball) = moving_ball(
+            &mut sim,
+            &mut world,
+            [0.0, 4.0, 0.0],
+            [0.0, -2.0, 0.0],
+            false,
+        );
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let floor = |geometry: Option<Arc<Soup>>| Row {
+            instance,
+            owner,
+            transform: Default::default(),
+            moved: true,
+            cfg: Input {
+                cfg: ColliderComponent {
+                    shape: ColliderShape::TriangleMesh,
+                    ..ColliderComponent::default()
+                },
+                waits: geometry.is_none(),
+                geometry,
+                place: Some(Region::around(DVec3::ZERO, DVec3::new(10.0, 1.0, 10.0))),
+            },
+        };
+        let told = |upsert: Vec<Row<Input>>, remove: Vec<Entity>| {
+            let rows = Rows {
+                replace: false,
+                upsert,
+                remove,
+            };
+            vec![(index, Box::new(rows) as Part)]
+        };
+        let height = |sim: &Sim| sim.bodies[ball].translation().y;
+
+        sim.run(told(vec![floor(None)], Vec::new()), 1.0 / 60.0);
+        for _ in 0..300 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        // Without the floor it is 6 m below it by now.
+        let waited_at = height(&sim);
+        assert!(
+            (0.4..1.0).contains(&waited_at),
+            "it came as far: {waited_at}"
+        );
+
+        let corner = |x: f32, z: f32| [x, 0.0, z];
+        let soup = Soup::of(vec![
+            [
+                corner(-10.0, -10.0),
+                corner(-10.0, 10.0),
+                corner(10.0, 10.0),
+            ],
+            [
+                corner(-10.0, -10.0),
+                corner(10.0, 10.0),
+                corner(10.0, -10.0),
+            ],
+        ]);
+        let mut parts = told(vec![floor(Some(Arc::new(soup)))], Vec::new());
+        let started = Instant::now();
+        while !parts.is_empty() || !sim.awaited.is_empty() {
+            sim.run(std::mem::take(&mut parts), 1.0 / 60.0);
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "it is not made"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for _ in 0..300 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        let lies_at = height(&sim);
+        assert!((-0.6..0.4).contains(&lies_at), "on the floor: {lies_at}");
+
+        // One that goes away while it loads is waited for no more.
+        sim.run(told(Vec::new(), vec![instance]), 1.0 / 60.0);
+        sim.run(told(vec![floor(None)], Vec::new()), 1.0 / 60.0);
+        assert!(!sim.awaited.is_empty());
+        sim.run(told(Vec::new(), vec![instance]), 1.0 / 60.0);
+        assert!(sim.awaited.is_empty());
     }
 
     fn moved(out: &Output) -> Option<&Moved> {

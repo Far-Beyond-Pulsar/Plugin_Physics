@@ -8,10 +8,12 @@
 //! (`engine_backend`'s `content_triangles`, which every kind that draws
 //! triangles registers with), so physics names no kind.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use engine_backend::scene::pick::content_triangles;
+use glam::{DMat4, DVec3};
 use pulsar_scenedb::{Entity, World};
+use pulsar_solids::Region;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
 
@@ -23,6 +25,50 @@ const MAX_DEPTH: usize = 64;
 pub struct Geometry {
     pub vertices: Vec<[f32; 3]>,
     pub triangles: Vec<[u32; 3]>,
+}
+
+/// The triangles under one collider owner as they come, in its simulated
+/// frame: all that has to be done on the game thread.
+#[derive(Debug)]
+pub struct Soup {
+    triangles: Vec<[[f32; 3]; 3]>,
+    /// Around them, in the world.
+    pub bounds: Region,
+    /// The objects that show any.
+    pub shown: HashSet<Entity>,
+}
+
+impl Default for Soup {
+    fn default() -> Self {
+        Self {
+            triangles: Vec::new(),
+            bounds: Region {
+                min: DVec3::INFINITY,
+                max: DVec3::NEG_INFINITY,
+            },
+            shown: HashSet::new(),
+        }
+    }
+}
+
+impl Soup {
+    #[cfg(test)]
+    pub fn of(triangles: Vec<[[f32; 3]; 3]>) -> Self {
+        Self {
+            triangles,
+            ..Self::default()
+        }
+    }
+
+    /// With each vertex once. `None` when nothing of it has a surface.
+    pub fn weld(&self) -> Option<Geometry> {
+        let mut builder = Builder::default();
+        for corners in &self.triangles {
+            builder.push(*corners);
+        }
+        let geometry = builder.geometry;
+        (!geometry.triangles.is_empty()).then_some(geometry)
+    }
 }
 
 #[derive(Default)]
@@ -51,11 +97,7 @@ impl Builder {
 }
 
 /// The nearest of `entity` and its ancestors that is in `wanted`.
-fn claimed_by(
-    world: &World,
-    wanted: &HashMap<Entity, glam::DMat4>,
-    entity: Entity,
-) -> Option<Entity> {
+fn claimed_by(world: &World, wanted: &HashMap<Entity, DMat4>, entity: Entity) -> Option<Entity> {
     let mut at = entity;
     for _ in 0..MAX_DEPTH {
         if wanted.contains_key(&at) {
@@ -70,36 +112,32 @@ fn claimed_by(
 /// content. `owners` maps an object to the matrix taking the world into the
 /// frame its collider is placed in. A triangle belongs to the nearest owner
 /// above it. An owner whose subtree shows nothing is absent from the result.
-pub fn gather(world: &World, owners: &HashMap<Entity, glam::DMat4>) -> HashMap<Entity, Geometry> {
-    let mut builders: HashMap<Entity, Builder> = HashMap::new();
+pub fn gather(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, Soup> {
+    let mut soups: HashMap<Entity, Soup> = HashMap::new();
     // The owner and the vertex transform of the object whose triangles are
     // being visited: a mesh's triangles arrive together.
-    let mut current: Option<(Entity, Option<(Entity, glam::DMat4)>)> = None;
+    let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
     let wanted = |object| claimed_by(world, owners, object).is_some();
     content_triangles(world, &wanted, &mut |object, corners| {
         if current.map_or(true, |(last, _)| last != object) {
             let placed = claimed_by(world, owners, object)
-                .and_then(|owner| Some((owner, owners[&owner] * world_matrix_of(world, object)?)));
+                .and_then(|owner| Some((owner, world_matrix_of(world, object)?)));
             current = Some((object, placed));
         }
         if let Some((_, Some((owner, matrix)))) = current {
-            builders
-                .entry(owner)
-                .or_default()
-                .push(corners.map(|corner| {
-                    let point = matrix.transform_point3(glam::DVec3::new(
-                        f64::from(corner.x),
-                        f64::from(corner.y),
-                        f64::from(corner.z),
-                    ));
-                    [point.x as f32, point.y as f32, point.z as f32]
-                }));
+            let soup = soups.entry(owner).or_default();
+            soup.shown.insert(object);
+            let corners = corners.map(|corner| matrix.transform_point3(corner.as_dvec3()));
+            for corner in corners {
+                soup.bounds.min = soup.bounds.min.min(corner);
+                soup.bounds.max = soup.bounds.max.max(corner);
+            }
+            let placed = &owners[&owner];
+            let corners = corners.map(|corner| placed.transform_point3(corner));
+            soup.triangles
+                .push(corners.map(|corner| corner.as_vec3().to_array()));
         }
         true
     });
-    builders
-        .into_iter()
-        .filter(|(_, builder)| !builder.geometry.triangles.is_empty())
-        .map(|(owner, builder)| (owner, builder.geometry))
-        .collect()
+    soups
 }

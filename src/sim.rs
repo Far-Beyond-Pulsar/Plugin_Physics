@@ -25,6 +25,7 @@ use physics_api::drive::BodyDriver;
 use pulsar_events::contacts::Impact;
 use pulsar_gravity::Gravity;
 use pulsar_scenedb::Entity;
+use pulsar_solids::Region;
 use rapier3d::pipeline::ChannelEventCollector;
 use rapier3d::prelude::*;
 
@@ -40,7 +41,7 @@ use crate::ground::{Ground, Ride};
 use crate::groups::Layers;
 use crate::holds::Holds;
 use crate::loose::Loose;
-use crate::math::{array, single, vector, At};
+use crate::math::{array, single, vector, At, StableMap};
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
@@ -193,6 +194,9 @@ pub struct Sim {
     behind: bool,
     /// Where in the simulation each part of the world is.
     pub space: Space,
+    /// Where colliders will be that are still being made: no body goes in there
+    /// before they are.
+    pub awaited: StableMap<Entity, Region>,
     /// The bodies whose ground is not there in this run ([`crate::holds`]).
     pub held: HashSet<RigidBodyHandle>,
     /// The physics grids, and what is in them.
@@ -257,6 +261,7 @@ impl Default for Sim {
             states: HashMap::new(),
             accumulator: 0.0,
             behind: false,
+            awaited: StableMap::default(),
             held: HashSet::new(),
             space: Space::default(),
             grids: Grids::default(),

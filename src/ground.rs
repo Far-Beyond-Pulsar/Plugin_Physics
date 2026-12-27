@@ -11,7 +11,7 @@
 //! collider until the new surface is known, then the bodies near it wake. A
 //! body never falls through ground that is still loading: it is held where it is
 //! ([`Ground::lacking`], [`crate::holds`]), as it is where a source is still
-//! being made. Everything else goes on.
+//! being made, or a mesh collider ([`Sim::awaited`]). Everything else goes on.
 //!
 //! # Ground that moves
 //!
@@ -541,7 +541,7 @@ impl Ground {
     /// may touch something in it that is not known yet.
     pub fn lacking(&mut self, sim: &mut Sim, seconds: f32, long: f32) -> HashSet<RigidBodyHandle> {
         profiling::profile_scope!("Physics::Ground");
-        if self.sources.is_empty() && self.blocks.is_empty() {
+        if self.sources.is_empty() && self.blocks.is_empty() && sim.awaited.is_empty() {
             self.waited.clear();
             return HashSet::new();
         }
@@ -809,11 +809,12 @@ impl Ground {
         });
     }
 
-    /// The bodies that may be, within `seconds`, where a source still being
-    /// made will be.
+    /// The bodies that may be, within `seconds`, where a source or an object's
+    /// collider still being made will be.
     fn awaits(&self, sim: &Sim, seconds: f32, lacking: &mut HashSet<RigidBodyHandle>) {
         let sources = self.sources.values();
-        for place in sources.filter_map(|source| source.source.coming()) {
+        let coming = sources.filter_map(|source| source.source.coming());
+        for place in coming.chain(sim.awaited.values().copied()) {
             for (handle, _) in sim.bodies.iter() {
                 if needs_ground(sim, handle)
                     && Mover::of(sim, handle).is_some_and(|m| m.sweeps(seconds).meets(&place))
