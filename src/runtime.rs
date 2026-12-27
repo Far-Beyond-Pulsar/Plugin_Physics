@@ -67,6 +67,7 @@ use pulsar_scenedb::{
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::Placement;
+use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
@@ -184,6 +185,8 @@ struct Streams {
     /// One cursor per behavior, in `behaviors()` order.
     components: Vec<ChangeCursor>,
     links: Option<ChangeCursor>,
+    /// Who was given another parent: opened once there is a physics grid.
+    parents: Option<ChangeCursor>,
     transforms: Option<ChangeCursor>,
     /// The `Transform` physics last wrote per object.
     self_writes: HashMap<Entity, TransformValue>,
@@ -877,6 +880,19 @@ fn read_parts(
         }
     }
 
+    // What a grid holds is what is under its object. A level without a grid
+    // pays nothing for this, and a grid that appears reads all there is.
+    let mut reparented = Vec::new();
+    if let Some(cursor) = streams.parents.as_mut() {
+        streams.scratch.clear();
+        match world.read_changes(cursor, &mut streams.scratch) {
+            ChangeRead::Overflowed => rescan = true,
+            ChangeRead::Complete => reparented.extend(streams.scratch.iter().map(|c| c.entity)),
+        }
+    } else if world.query::<&PhysicsGridComponent>().next().is_some() {
+        streams.parents = Some(world.open_change_cursor::<Parent>());
+    }
+
     let mut parts = Vec::new();
     for (index, behavior) in behaviors().iter().enumerate() {
         let mut touched = Touched {
@@ -884,6 +900,7 @@ fn read_parts(
             changed: Vec::new(),
             removed: Vec::new(),
             relinked: &links,
+            reparented: &reparented,
             moved,
         };
         streams.scratch.clear();

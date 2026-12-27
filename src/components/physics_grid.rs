@@ -2,6 +2,7 @@
 //! things are simulated as if the object stood still. See [`crate::grids`].
 
 use engine_class_derive::{engine_class, world_component};
+use glam::DVec3;
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
@@ -81,9 +82,56 @@ declare_events! {
     pub const GRID_LEFT = (PHYSICS_GRID_CLASS_NAME, "left");
 }
 
+/// The object of the grid whose box holds `point` (world), other than
+/// `except`. The box itself: the simulation lets what is inside go a margin
+/// further.
+pub(crate) fn grid_at(world: &World, point: DVec3, except: Option<Entity>) -> Option<Entity> {
+    let mut grids: Vec<(Entity, Entity, &PhysicsGridComponent)> = world
+        .query::<(&PhysicsGridComponent, &ComponentOwner)>()
+        .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
+        .map(|(instance, (grid, link))| (instance, link.entity(), grid))
+        .collect();
+    // As the simulation chooses where boxes meet.
+    grids.sort_unstable_by_key(|(instance, ..)| instance.bits());
+    grids.into_iter().find_map(|(_, object, cfg)| {
+        let at = At::of(&world_transform_of(world, object)?);
+        let holds = Some(object) != except && grids::place_of(object, cfg, at).holds(point, 0.0);
+        holds.then_some(object)
+    })
+}
+
+/// The object of the grid `object` is in: the one it is under, or else the one
+/// whose box holds it.
+pub(crate) fn grid_of(world: &World, object: Entity) -> Option<Entity> {
+    let is_grid = |object: Entity| {
+        world
+            .query::<(&PhysicsGridComponent, &ComponentOwner)>()
+            .any(|(_, (grid, link))| grid.enabled && link.is_enabled() && link.entity() == object)
+    };
+    let mut at = object;
+    for _ in 0..MAX_DEPTH {
+        let Some(parent) = world.parent_of(at) else {
+            break;
+        };
+        if is_grid(parent) {
+            return Some(parent);
+        }
+        at = parent;
+    }
+    let position = DVec3::from(world_transform_of(world, object)?.position);
+    grid_at(world, position, Some(object))
+}
+
+/// Where `object` is and how it is turned.
+pub(crate) fn frame_of_object(world: &World, object: Entity) -> Option<At> {
+    Some(At::of(&world_transform_of(world, object)?))
+}
+
 /// What the simulation is told about one grid.
 struct Input {
     cfg: PhysicsGridComponent,
+    /// What every machine calls the grid ([`grids::frame_id`]).
+    frame: u64,
     /// The object's pose in the world.
     at: TransformValue,
 }
@@ -93,6 +141,8 @@ struct News {
     /// Every object under a grid's object, when that may have changed: the
     /// object, the grid's object and the pose in its axes.
     interior: Option<Vec<(Entity, Entity, Pose)>>,
+    /// Those of them that alone were moved, when nothing else changed.
+    updated: Vec<(Entity, Entity, Pose)>,
     /// Objects that were moved and are under no grid's object.
     detached: Vec<Entity>,
 }
@@ -115,6 +165,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             let object = world.get::<ComponentOwner>(instance)?.entity();
             Some(Input {
                 cfg: cfg.clone(),
+                frame: grids::frame_id(world.stable_id_of(object).unwrap_or_default()),
                 at: world_transform_of(world, object).unwrap_or_default(),
             })
         },
@@ -124,50 +175,65 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
         .map(|(_, (_, link))| link.entity())
         .collect();
-    let under = |mut at: Entity| {
+    // The grid's object that `at` is under.
+    let ship_of = |mut at: Entity| -> Option<Entity> {
         for _ in 0..MAX_DEPTH {
-            let Some(parent) = world.parent_of(at) else {
-                return false;
-            };
+            let parent = world.parent_of(at)?;
             if ships.contains(&parent) {
-                return true;
+                return Some(parent);
             }
             at = parent;
         }
-        false
+        None
     };
-    // The grid's object moving leaves what is under it where it is in it.
-    let changed = touched.rescan
+    // Where `object` is in the axes of `ship`, which is at `at`.
+    let seen = |at: &At, object: Entity| -> Option<Pose> {
+        let child = world_transform_of(world, object)?;
+        Some(at.sees(&At::of(&child)))
+    };
+    let everything = touched.rescan
         || !touched.changed.is_empty()
         || !touched.removed.is_empty()
         || !touched.relinked.is_empty()
-        || touched.moved.iter().any(|&moved| under(moved));
-    let detached: Vec<Entity> = if changed {
-        Vec::new()
-    } else {
-        touched.moved.iter().copied().collect()
-    };
-    let interior = changed.then(|| {
-        let mut interior = Vec::new();
+        || !touched.reparented.is_empty();
+    let (mut interior, mut updated, mut detached) = (None, Vec::new(), Vec::new());
+    if everything {
+        let mut all = Vec::new();
         for &ship in &ships {
             let Some(at) = world_transform_of(world, ship) else {
                 continue;
             };
             let at = At::of(&at);
             for object in world.descendants_of(Some(ship)) {
-                if let Some(child) = world_transform_of(world, object) {
-                    interior.push((object, ship, at.sees(&At::of(&child))));
-                }
+                all.extend(seen(&at, object).map(|local| (object, ship, local)));
             }
         }
-        interior
-    });
-    if rows.is_none() && interior.is_none() && detached.is_empty() {
+        interior = Some(all);
+    } else {
+        // A door that swings is all that is read again. The grid's object
+        // moving leaves what is under it where it is in it.
+        for &moved in touched.moved {
+            let Some(ship) = ship_of(moved) else {
+                detached.push(moved);
+                continue;
+            };
+            let Some(at) = world_transform_of(world, ship) else {
+                continue;
+            };
+            let at = At::of(&at);
+            let below = world.descendants_of(Some(moved));
+            for object in std::iter::once(moved).chain(below) {
+                updated.extend(seen(&at, object).map(|local| (object, ship, local)));
+            }
+        }
+    }
+    if rows.is_none() && interior.is_none() && updated.is_empty() && detached.is_empty() {
         return None;
     }
     Some(Box::new(News {
         rows,
         interior,
+        updated,
         detached,
     }))
 }
@@ -179,6 +245,7 @@ fn apply(sim: &mut Sim, part: Part) {
     let News {
         rows,
         interior,
+        updated,
         detached,
     } = *news;
     if let Some(rows) = rows {
@@ -194,12 +261,16 @@ fn apply(sim: &mut Sim, part: Part) {
         }
         for row in rows.upsert {
             let at = At::of(&row.cfg.at);
-            grids::upsert(sim, row.instance, row.owner, row.cfg.cfg, at);
+            let Input { cfg, frame, .. } = row.cfg;
+            grids::upsert(sim, row.instance, row.owner, cfg, at, frame);
         }
     }
     match interior {
         Some(interior) => grids::set_interior(sim, interior),
-        None => grids::detach(sim, &detached),
+        None => {
+            grids::update_interior(sim, updated);
+            grids::detach(sim, &detached);
+        }
     }
 }
 
@@ -225,7 +296,29 @@ inventory::submit! {
 mod tests {
     use std::collections::HashSet;
 
+    use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
+    use pulsar_world_registry::pulsar_scene_model::SpawnObject;
+
     use super::*;
+
+    #[test]
+    fn a_script_is_told_which_grid_something_is_in() {
+        let mut world = World::new();
+        let ship = world
+            .spawn_object(SpawnObject::new("ship").with_id("ship".to_string()))
+            .unwrap();
+        let instance =
+            attachments::spawn_instance(&mut world, ship, NewInstance::new("test")).unwrap();
+        world.insert(instance, PhysicsGridComponent::default());
+        let crew = world
+            .spawn_object(SpawnObject::new("crew").with_id("crew".to_string()))
+            .unwrap();
+        assert_eq!(grid_of(&world, crew), Some(ship));
+        assert_eq!(grid_at(&world, DVec3::new(4.0, 0.0, 9.0), None), Some(ship));
+        assert_eq!(grid_at(&world, DVec3::new(6.0, 0.0, 0.0), None), None);
+        // The grid's own object is not in it.
+        assert_eq!(grid_of(&world, ship), None);
+    }
 
     #[test]
     fn a_level_without_a_grid_is_told_nothing() {
@@ -237,6 +330,7 @@ mod tests {
             changed: Vec::new(),
             removed: Vec::new(),
             relinked: &[object],
+            reparented: &[object],
             moved: &moved,
         };
         assert!(read(&mut world, &touched).is_none());

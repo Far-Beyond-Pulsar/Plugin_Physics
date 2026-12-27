@@ -85,6 +85,17 @@ impl Group {
         user_data & !(u128::from(u16::MAX) << Self::SHIFT) | u128::from(self.0) << Self::SHIFT
     }
 
+    /// Where the `point` of a grid's group is in the grid's own axes, from
+    /// its object: the same wherever the grid is, and on every machine.
+    pub fn in_axes(self, point: Vector) -> DVec3 {
+        metres(point) - self.middle()
+    }
+
+    /// The point of a grid's group that is at `point` of the grid's axes.
+    pub fn from_axes(self, point: DVec3) -> Vector {
+        single(point + self.middle())
+    }
+
     /// The middle of its place in the simulation.
     fn middle(self) -> DVec3 {
         if self == Self::HOME {
