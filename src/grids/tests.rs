@@ -1,4 +1,7 @@
+use std::sync::{Arc, Mutex};
+
 use glam::{DVec3, Vec3};
+use physics_api::drive::{BodyDriver, Member, Step, StepPush, StepScene};
 use physics_api::world::{Filter, Ray};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Placement;
@@ -408,4 +411,419 @@ fn bodies_under_the_ship_work_inside() {
     }
     let moved = ship.local(place_of(&sim, shut)).distance(open);
     assert!(moved < 0.01, "{moved} m");
+}
+
+#[test]
+fn a_character_walks_as_told_in_a_turned_ship_that_stands_still() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, Default::default());
+    ship.at.rotation = Rotation::from_rotation_y(std::f32::consts::FRAC_PI_2);
+    ship.tell(&mut sim);
+    run(&mut sim);
+    ship.floor(&mut sim, Group::grid(0), 0.0);
+    let walker = Walker::new(&mut sim, &mut world, ship.world(DVec3::Y));
+    assert_walks_along_x(&mut sim, walker);
+}
+
+/// No grid at all: a floor that is turned stops nobody either.
+#[test]
+fn a_character_walks_as_told_on_a_turned_floor_in_the_world() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let floor = ColliderBuilder::cuboid(5.0, 0.5, 10.0).position(Pose::from_parts(
+        Vector::Y * -0.5,
+        Rotation::from_rotation_y(std::f32::consts::FRAC_PI_2),
+    ));
+    sim.colliders.insert(floor.build(), Group::HOME);
+    let walker = Walker::new(&mut sim, &mut world, DVec3::Y);
+    assert_walks_along_x(&mut sim, walker);
+}
+
+/// A floor in the world that is turned, so that its normal comes out rounded.
+fn turned_floor(sim: &mut Sim) {
+    let floor = ColliderBuilder::cuboid(20.0, 0.5, 20.0).position(Pose::from_parts(
+        Vector::Y * -0.5,
+        Rotation::from_rotation_y(std::f32::consts::FRAC_PI_2),
+    ));
+    sim.colliders.insert(floor.build(), Group::HOME);
+}
+
+/// Where a character rests on [`turned_floor`], over its top.
+fn rest_height() -> f64 {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    turned_floor(&mut sim);
+    let mut walker = Walker::new(&mut sim, &mut world, DVec3::Y);
+    for _ in 0..60 {
+        walker.go(&mut sim, Vector::ZERO);
+    }
+    walker.at.y
+}
+
+/// Several heights, so that some fall ends well above the floor in its last
+/// step: walking must not take the rest of the fall away.
+#[test]
+fn a_character_that_walks_while_it_falls_on_a_turned_floor_lands() {
+    let rest = rest_height();
+    for height in [2.0, 2.05, 2.1, 2.2, 2.35, 2.5] {
+        let mut world = World::new();
+        let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+        turned_floor(&mut sim);
+        let mut walker = Walker::new(&mut sim, &mut world, DVec3::Y * height);
+        for _ in 0..120 {
+            walker.go(&mut sim, Vector::new(2.0, 0.0, 0.0));
+        }
+        let off = walker.at.y - rest;
+        assert!(
+            walker.grounded && off.abs() < 0.02,
+            "from {height}: {off} m"
+        );
+        assert!(walker.at.x > 3.0, "from {height}: {}", walker.at.x);
+    }
+}
+
+/// How far over where it rested a character gets that walks into a slope of 70
+/// degrees for two seconds, on a floor turned by `turn` about the vertical.
+fn rise_at_a_steep_slope(turn: f32) -> f64 {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let floor = ColliderBuilder::cuboid(20.0, 0.5, 20.0).position(Pose::from_parts(
+        Vector::Y * -0.5,
+        Rotation::from_rotation_y(turn),
+    ));
+    sim.colliders.insert(floor.build(), Group::HOME);
+    // From the floor at x = 2 up toward +X.
+    let steep = 70.0_f32.to_radians();
+    let foot = Vector::new(2.0, 0.0, 0.0);
+    let ramp = ColliderBuilder::cuboid(2.0, 0.1, 5.0).position(Pose::from_parts(
+        foot + Vector::new(steep.cos(), steep.sin(), 0.0) * 2.0,
+        Rotation::from_rotation_z(steep),
+    ));
+    sim.colliders.insert(ramp.build(), Group::HOME);
+    let mut walker = Walker::new(&mut sim, &mut world, DVec3::Y);
+    // It starts a little over the floor: rest first.
+    for _ in 0..60 {
+        walker.go(&mut sim, Vector::ZERO);
+    }
+    let rest = walker.at.y;
+    let mut rise = 0.0_f64;
+    for _ in 0..120 {
+        walker.go(&mut sim, Vector::new(2.0, 0.0, 0.0));
+        rise = rise.max(walker.at.y - rest);
+    }
+    assert!(walker.at.x > 1.0, "never reached it: {}", walker.at.x);
+    rise
+}
+
+/// Beside a floor that is not turned, where the walk is never taken again:
+/// pushing against a slope lifts a character by a few millimetres there too.
+#[test]
+fn a_character_on_a_turned_floor_does_not_climb_a_steep_slope() {
+    let level = rise_at_a_steep_slope(0.0);
+    let turned = rise_at_a_steep_slope(std::f32::consts::FRAC_PI_2);
+    assert!(level < 0.02, "climbs a level floor's slope: {level} m");
+    assert!(
+        turned < level + 0.003,
+        "{turned} m, {level} m on a level floor"
+    );
+}
+
+/// A second of rest, then a second of walking at 2 m/s along the world's X.
+fn assert_walks_along_x(sim: &mut Sim, mut walker: Walker) {
+    for _ in 0..60 {
+        walker.go(sim, Vector::ZERO);
+    }
+    let from = walker.at;
+    for _ in 0..60 {
+        let wanted = walker.stance.inverse() * Vector::new(2.0, 0.0, 0.0);
+        walker.go(sim, wanted);
+    }
+    let walked = walker.at - from;
+    assert!(walked.distance(DVec3::X * 2.0) < 0.2, "{walked}");
+}
+
+/// Where a character is in its ship over two seconds of walking with one jump,
+/// while the ship does `flies` before each step.
+fn walk_and_jump(flies: impl Fn(&mut At, u16)) -> Vec<DVec3> {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, Default::default());
+    ship.floor(&mut sim, Group::grid(0), 0.0);
+    let mut walker = Walker::new(&mut sim, &mut world, ship.world(DVec3::Y));
+    for _ in 0..60 {
+        walker.go(&mut sim, Vector::ZERO);
+    }
+    (0..120)
+        .map(|frame| {
+            flies(&mut ship.at, frame);
+            ship.tell(&mut sim);
+            if frame == 30 {
+                walker.jump(&mut sim, 4.0);
+            }
+            walker.go(&mut sim, Vector::new(0.0, 0.0, 2.0));
+            ship.local(walker.at)
+        })
+        .collect()
+}
+
+#[test]
+fn a_character_walks_and_jumps_in_a_rolling_ship_as_in_a_still_one() {
+    let still = walk_and_jump(|_, _| {});
+    let flown = walk_and_jump(|at, frame| {
+        let time = f32::from(frame + 1) * DT;
+        at.position.x += 20.0 * f64::from(time * DT);
+        at.rotation = Rotation::from_rotation_z(time) * Rotation::from_rotation_x(0.5 * time);
+    });
+    let highest = still.iter().map(|at| at.y).fold(f64::MIN, f64::max);
+    assert!(highest > still[0].y + 0.5, "no jump: {highest}");
+    let walked = still[119].z - still[0].z;
+    assert!(walked > 3.5, "{walked}");
+    for (frame, (still, flown)) in still.iter().zip(&flown).enumerate() {
+        let off = still.distance(*flown);
+        assert!(off < 0.005, "frame {frame}: {off} m apart");
+    }
+}
+
+/// Ten boxes on each other in a ship that starts at `start` and flies a loop.
+fn stack_through_a_loop(start: DVec3) {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let cfg = PhysicsGridComponent {
+        half_extents: [5.0, 8.0, 10.0],
+        ..Default::default()
+    };
+    let mut ship = Ship::new(&mut sim, &mut world, start, cfg);
+    ship.floor(&mut sim, Group::grid(0), 0.0);
+    let stack: Vec<_> = (0..10)
+        .map(|level| {
+            let owner = world.spawn();
+            let at = ship.world(DVec3::Y * (0.25 + 0.5 * f64::from(level)));
+            crate_at(&mut sim, owner, at, RigidBodyBuilder::dynamic())
+        })
+        .collect();
+    for _ in 0..240 {
+        run(&mut sim);
+    }
+    let rest: Vec<_> = stack
+        .iter()
+        .map(|&body| ship.local(place_of(&sim, body)))
+        .collect();
+    for (level, at) in rest.iter().enumerate() {
+        assert!((at.y - 0.25 - 0.5 * level as f64).abs() < 0.05, "{at}");
+    }
+    for frame in 1..=360_u16 {
+        let turned = f32::from(frame) / 360.0 * std::f32::consts::TAU;
+        let (sin, cos) = f64::from(turned).sin_cos();
+        ship.at.position = start + DVec3::new(0.0, 50.0 * (1.0 - cos), -50.0 * sin);
+        ship.at.rotation = Rotation::from_rotation_x(turned);
+        ship.tell(&mut sim);
+        run(&mut sim);
+        for (level, (&body, rest)) in stack.iter().zip(&rest).enumerate() {
+            assert_eq!(group_of(&sim, body), Group::grid(0));
+            let moved = ship.local(place_of(&sim, body)).distance(*rest);
+            assert!(
+                moved < 0.01,
+                "frame {frame}: box {level} moved {moved} m from {start}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_stack_stays_put_through_a_loop_near_the_origin_and_far_from_it() {
+    stack_through_a_loop(DVec3::new(1.0e3, 0.0, 0.0));
+    stack_through_a_loop(DVec3::new(1.0e7, 0.0, 0.0));
+}
+
+#[test]
+fn a_character_that_walks_out_of_a_flying_ship_keeps_its_speed() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    // Narrower than the floor, so the doorway has ground under it.
+    let cfg = PhysicsGridComponent {
+        half_extents: [3.0, 3.0, 10.0],
+        ..Default::default()
+    };
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, cfg);
+    ship.floor(&mut sim, Group::grid(0), 0.0);
+    let mut walker = Walker::new(&mut sim, &mut world, ship.world(DVec3::new(2.0, 1.0, 0.0)));
+    let flies = 20.0 * f64::from(DT);
+    for _ in 0..60 {
+        ship.at.position.z += flies;
+        ship.tell(&mut sim);
+        walker.go(&mut sim, Vector::ZERO);
+    }
+    assert!(walker.ride.is_some(), "not aboard");
+    for frame in 0..90 {
+        ship.at.position.z += flies;
+        ship.tell(&mut sim);
+        let before = walker.at;
+        let wanted = walker.stance.inverse() * Vector::new(2.0, 0.0, 0.0);
+        walker.go(&mut sim, wanted);
+        let went = walker.at - before;
+        assert!(
+            (went.x - 2.0 * f64::from(DT)).abs() < 0.01 && (went.z - flies).abs() < 0.03,
+            "frame {frame}: {went}"
+        );
+    }
+    assert!(walker.ride.is_none(), "still aboard");
+}
+
+/// A ship flies over a character that stands: in the world it stays over the
+/// same spot when it is taken aboard and when it is left behind.
+#[test]
+fn a_ship_that_passes_over_a_character_does_not_shift_it() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let floor = ColliderBuilder::cuboid(5.0, 0.5, 5.0).translation(Vector::Y * -0.5);
+    sim.colliders.insert(floor.build(), Group::HOME);
+    let cfg = PhysicsGridComponent {
+        half_extents: [5.0, 30.0, 10.0],
+        ..Default::default()
+    };
+    let start = DVec3::new(0.0, 0.0, -20.0);
+    let mut ship = Ship::new(&mut sim, &mut world, start, cfg);
+    let mut walker = Walker::new(&mut sim, &mut world, DVec3::Y);
+    for _ in 0..60 {
+        walker.go(&mut sim, Vector::ZERO);
+    }
+    let stood = walker.at;
+    let mut aboard = 0;
+    for frame in 0..150 {
+        ship.at.position.z += 20.0 * f64::from(DT);
+        ship.tell(&mut sim);
+        walker.go(&mut sim, Vector::ZERO);
+        aboard += usize::from(walker.ride.is_some());
+        let off = (walker.at - stood) * DVec3::new(1.0, 0.0, 1.0);
+        assert!(off.length() < 0.03, "frame {frame}: {off}");
+    }
+    assert!(aboard > 30 && walker.ride.is_none(), "{aboard}");
+}
+
+/// A driver that does what a test says.
+struct Does<F>(F);
+
+impl<F: Fn(&Step, &dyn StepScene, &mut Vec<StepPush>) + Send + Sync> BodyDriver for Does<F> {
+    fn name(&self) -> &'static str {
+        "test.grid"
+    }
+    fn members(&self, _: &mut Vec<Member>) {}
+    fn step(&self, step: &Step, scene: &dyn StepScene, out: &mut Vec<StepPush>) {
+        (self.0)(step, scene, out);
+    }
+}
+
+/// Where a body that a driver pushes ahead and steers goes in its ship over two
+/// seconds, while the ship does `flies` before each step; and the last pull the
+/// driver was told of, beside the ship's last turn.
+fn drive_in_the_hold(flies: impl Fn(&mut At, u16)) -> (Vec<DVec3>, Vec3, Rotation) {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, Default::default());
+    ship.floor(&mut sim, Group::grid(0), 0.0);
+    let [rover, outside] = [(); 2].map(|()| world.spawn());
+    let at = ship.world(DVec3::new(0.0, 0.25, -5.0));
+    let body = crate_at(&mut sim, rover, at, RigidBodyBuilder::dynamic());
+    crate_at(
+        &mut sim,
+        outside,
+        DVec3::new(500.0, 0.0, 0.0),
+        RigidBodyBuilder::dynamic(),
+    );
+    for _ in 0..60 {
+        run(&mut sim);
+    }
+    let pull = Arc::new(Mutex::new(Vec3::ZERO));
+    let told = pull.clone();
+    sim.drivers = vec![Arc::new(Does(
+        move |step: &Step, scene: &dyn StepScene, out: &mut Vec<StepPush>| {
+            assert_eq!(scene.frame_gravity(outside), None);
+            *told.lock().unwrap() = scene.frame_gravity(rover).expect("aboard");
+            let state = scene.body(rover).expect("the rover");
+            let ahead = state.rotation * Vec3::Z * state.mass * 9.0 * step.seconds;
+            let steer = state.rotation * Vec3::Y * state.mass * 0.02 * step.seconds;
+            out.push(StepPush::on(rover, ahead).twisting(steer).waking(true));
+        },
+    ))];
+    let path = (0..120)
+        .map(|frame| {
+            flies(&mut ship.at, frame);
+            ship.tell(&mut sim);
+            run(&mut sim);
+            ship.local(place_of(&sim, body))
+        })
+        .collect();
+    let pull = *pull.lock().unwrap();
+    (path, pull, ship.at.rotation)
+}
+
+#[test]
+fn what_a_driver_drives_goes_the_same_way_in_a_moving_hold() {
+    let (still, ..) = drive_in_the_hold(|_, _| {});
+    let (flown, pull, turned) = drive_in_the_hold(|at, frame| {
+        let time = f32::from(frame + 1) * DT;
+        at.position.x += 30.0 * f64::from(DT);
+        at.rotation = Rotation::from_rotation_z(time) * Rotation::from_rotation_y(0.5 * time);
+    });
+    assert!(still[119].distance(still[0]) > 2.0, "{}", still[119]);
+    for (frame, (still, flown)) in still.iter().zip(&flown).enumerate() {
+        let off = still.distance(*flown);
+        assert!(off < 0.02, "frame {frame}: {off} m apart");
+    }
+    let down = turned * Vec3::new(0.0, -9.81, 0.0);
+    assert!(pull.distance(down) < 1.0e-3, "{pull} {down}");
+}
+
+/// A level keeps places in the world and velocities as they are told aboard
+/// (relative to the ship, in the world's axes). Loaded from those, everything is
+/// where it was in the ship, and goes on as it went.
+#[test]
+fn what_was_saved_aboard_is_loaded_aboard() {
+    let ship_at = At {
+        position: DVec3::new(300.0, 20.0, -40.0),
+        rotation: Rotation::from_rotation_y(std::f32::consts::FRAC_PI_2),
+    };
+    let load = |world: &mut World, at: DVec3, velocity: Vector| {
+        let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+        let mut ship = Ship::new(&mut sim, world, ship_at.position, Default::default());
+        ship.at = ship_at;
+        ship.tell(&mut sim);
+        run(&mut sim);
+        ship.floor(&mut sim, Group::grid(0), 0.0);
+        let owner = world.spawn();
+        let flies = RigidBodyBuilder::dynamic().linvel(velocity);
+        let cargo = crate_at(&mut sim, owner, at, flies);
+        (sim, ship, cargo)
+    };
+    let mut world = World::new();
+    let start = Placement::from(ship_at).to_world(DVec3::new(-2.0, 2.0, 0.0));
+    let (mut first, ship, cargo) = load(&mut world, start, Vector::new(1.0, 0.0, 2.0));
+    let mut walker = Walker::new(
+        &mut first,
+        &mut world,
+        ship.world(DVec3::new(2.0, 1.0, 2.0)),
+    );
+    for _ in 0..10 {
+        walker.go(&mut first, Vector::ZERO);
+    }
+    let group = group_of(&first, cargo);
+    assert_eq!(group, Group::grid(0));
+    let saved = place_of(&first, cargo);
+    let velocity = first.space.out_axes(group, first.bodies[cargo].linvel());
+
+    let (mut second, again, loaded) = load(&mut world, saved, velocity);
+    let mut back = Walker::new(&mut second, &mut world, walker.at);
+    for _ in 0..10 {
+        walker.go(&mut first, Vector::ZERO);
+        back.go(&mut second, Vector::ZERO);
+    }
+    assert_eq!(group_of(&second, loaded), Group::grid(0));
+    let off = ship
+        .local(place_of(&first, cargo))
+        .distance(again.local(place_of(&second, loaded)));
+    assert!(off < 0.01, "cargo {off} m off");
+    let off = ship.local(walker.at).distance(again.local(back.at));
+    assert!(off < 0.05, "character {off} m off");
+    assert!(back.ride.is_some() && back.grounded);
 }
