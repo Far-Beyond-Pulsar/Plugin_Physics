@@ -257,6 +257,7 @@ Physics.Combine.MaxHint: "大きい方: よりグリップする/跳ねる表面
 Physics.Rig.MeshPlaceholder: スケルタルメッシュのアセットID
 Physics.Rig.SaveFirst: 先に物理アセットをプロジェクト内に保存してください
 Physics.Rig.LoadingSkeleton: スケルトンを読み込み中…
+Physics.Rig.GenerateDropped: "ボディの生成中にアセットが変更されたため、結果は破棄されました。もう一度生成してください。"
 Physics.Rig.BodyCount: ボディ %{count}
 Physics.Rig.JointCount: ジョイント %{count}
 Physics.Rig.ShrinkTip: コライダーを縮小

@@ -68,8 +68,8 @@ impl LayersEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let doc = cx.new(|_| {
-            let mut doc = Document::<CollisionLayers>::open(Some(path));
+        let doc = cx.new(|cx| {
+            let mut doc = Document::<CollisionLayers>::open(Some(path), cx);
             if let Some(undo) = undo {
                 doc.adopt_undo(undo);
             }
@@ -248,6 +248,9 @@ impl ui::dock::Panel for LayersEditor {
 
 impl Render for LayersEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.doc.read(cx).is_loading() {
+            return ui_common::document_io::loading_view(cx);
+        }
         let theme = cx.theme().clone();
         let toolbar = self.render_toolbar(cx);
         let banners = file_banners("layers", &self.doc, cx);
@@ -272,6 +275,6 @@ impl Render for LayersEditor {
             .child(toolbar)
             .children(banners)
             .child(div().flex_1().min_h_0().child(self.workspace.clone()));
-        self.confirm.wrap(content)
+        self.confirm.wrap(content).into_any_element()
     }
 }
