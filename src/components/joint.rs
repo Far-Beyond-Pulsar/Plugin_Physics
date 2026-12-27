@@ -1119,6 +1119,7 @@ mod tests {
                     changed,
                     removed: Vec::new(),
                     relinked: &[],
+                    reparented: &[],
                     moved,
                 },
             )

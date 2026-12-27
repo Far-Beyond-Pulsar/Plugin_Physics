@@ -34,7 +34,15 @@ impl Ship {
 
     /// The scene has the ship at `at`.
     fn tell(&self, sim: &mut Sim) {
-        upsert(sim, self.instance, self.object, self.cfg.clone(), self.at);
+        let frame = frame_id(&format!("{:?}", self.object));
+        upsert(
+            sim,
+            self.instance,
+            self.object,
+            self.cfg.clone(),
+            self.at,
+            frame,
+        );
     }
 
     /// Where `local` of the ship is in the world.
@@ -350,4 +358,52 @@ fn queries_see_a_turned_interior_where_it_is() {
     assert!(hit.point.distance(ship.world(DVec3::new(1.0, 0.0, 3.0))) < 1.0e-3);
     assert!(hit.normal.distance(ship.at.rotation * Vec3::Y) < 1.0e-3);
     assert_eq!(hit.found.object, None);
+}
+
+/// A door and a lift are hierarchy children with bodies: they are where the
+/// hierarchy has them in the ship, however the ship goes, and move in it when a
+/// script moves them.
+#[test]
+fn bodies_under_the_ship_work_inside() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, weightless());
+    let [door, buoy] = [(); 2].map(|()| world.spawn());
+    let at = DVec3::new(2.0, 1.0, 0.0);
+    let shut = crate_at(
+        &mut sim,
+        door,
+        at,
+        RigidBodyBuilder::kinematic_position_based(),
+    );
+    // Outside the volume, and the ship's all the same.
+    let far = DVec3::new(30.0, 0.0, 0.0);
+    let loose = crate_at(&mut sim, buoy, far, RigidBodyBuilder::dynamic());
+    let local = |at: DVec3| Pose::from_translation(at.as_vec3());
+    set_interior(
+        &mut sim,
+        vec![
+            (door, ship.object, local(at)),
+            (buoy, ship.object, local(far)),
+        ],
+    );
+    for frame in 0..120 {
+        ship.at.position.x += 30.0 * f64::from(DT);
+        ship.at.rotation = Rotation::from_rotation_y(frame as f32 * DT);
+        ship.tell(&mut sim);
+        run(&mut sim);
+        for (body, seat) in [(shut, at), (loose, far)] {
+            assert_eq!(group_of(&sim, body), Group::grid(0), "frame {frame}");
+            let moved = ship.local(place_of(&sim, body)).distance(seat);
+            assert!(moved < 0.01, "frame {frame}: {moved} m");
+        }
+    }
+    // The script opens the door.
+    let open = DVec3::new(2.0, 3.0, 0.0);
+    update_interior(&mut sim, vec![(door, ship.object, local(open))]);
+    for _ in 0..3 {
+        run(&mut sim);
+    }
+    let moved = ship.local(place_of(&sim, shut)).distance(open);
+    assert!(moved < 0.01, "{moved} m");
 }

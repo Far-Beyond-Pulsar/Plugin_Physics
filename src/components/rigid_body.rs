@@ -9,11 +9,16 @@
 use std::collections::HashMap;
 
 use engine_class_derive::{engine_class, world_component};
-use glam::Vec3;
+use glam::{DMat4, DVec3, Vec3};
 pub use physics_api::body::BodyType;
 use physics_api::world::{Push, PushKind};
 use pulsar_scenedb::{component_id, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::ComponentOwner;
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
+    from_matrix, to_matrix, world_transform_of, MAX_DEPTH,
+};
+use pulsar_world_registry::pulsar_scene_model::{
+    ComponentOwner, SceneWorldExt, Transform, TransformValue,
+};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -399,6 +404,33 @@ struct BodyOut {
     linear: [f32; 3],
     angular: [f32; 3],
     ride: Option<Ride>,
+    /// For a body under a grid's object and in its grid: that object, and the
+    /// pose in its axes.
+    seated: Option<(Entity, DVec3, Rotation)>,
+}
+
+/// The `Transform` of `object`, which is under `ship` in the hierarchy, that
+/// puts it at `at`, turned by `turn`, in the axes of `ship`. Taken from there
+/// and not from where it is in the world, it does not lag behind a ship that
+/// moves.
+fn under_ship(
+    world: &World,
+    object: Entity,
+    (ship, at, turn): (Entity, DVec3, Rotation),
+) -> Option<TransformValue> {
+    let mut chain = DMat4::IDENTITY;
+    let mut above = world.parent_of(object)?;
+    for _ in 0..MAX_DEPTH {
+        if above == ship {
+            let scale = DVec3::from(world_transform_of(world, ship)?.scale.map(f64::from));
+            let parent = DMat4::from_scale(scale) * chain;
+            let wanted = DMat4::from_rotation_translation(turn.as_dquat(), at);
+            return Some(from_matrix(parent.inverse() * wanted));
+        }
+        chain = to_matrix(&world.get::<Transform>(above)?.load()) * chain;
+        above = world.parent_of(above)?;
+    }
+    None
 }
 
 fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
@@ -430,11 +462,17 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             tracked.velocity_token = (linear, angular);
             let at = sim.at(body);
             let r = at.rotation;
+            let seated = sim.grids.ship_of(owner, group).map(|ship| {
+                let pose = body.position();
+                (ship, group.in_axes(pose.translation), pose.rotation)
+            });
             results.push(BodyOut {
                 owner,
                 instance,
                 position: at.position.to_array(),
-                ride: sim.ride(handle, at),
+                // The hierarchy takes a child along.
+                ride: seated.map_or_else(|| sim.ride(handle, at), |_| None),
+                seated,
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -525,9 +563,15 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
         }
     };
     for body in *results {
+        let local = body
+            .seated
+            .and_then(|seated| under_ship(world, body.owner, seated));
+        let (position, rotation) = local.map_or((body.position, body.rotation), |local| {
+            (local.position, local.rotation)
+        });
         let written = ctx.write_transform(world, body.owner, |t| {
-            t.position = body.position;
-            t.rotation = body.rotation;
+            t.position = position;
+            t.rotation = rotation;
         });
         if !written {
             continue;

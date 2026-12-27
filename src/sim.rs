@@ -31,6 +31,7 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
+use crate::components::character_placed;
 use crate::drivers;
 use crate::floating::Floating;
 use crate::grids::{self, Grids};
@@ -769,6 +770,8 @@ impl Sim {
         let dt = dt.clamp(0.0, 0.25);
         if self.space.has_grids() {
             grids::follow(self, dt);
+            character_placed(self);
+            grids::seat_bodies(self);
             grids::cross(self, true);
         }
         out.events.append(&mut self.grids.events);

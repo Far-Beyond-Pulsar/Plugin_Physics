@@ -19,7 +19,7 @@ pub(crate) mod skeletal_rig;
 
 #[cfg(test)]
 pub(crate) use character_controller::character_tests;
-pub(crate) use character_controller::{crossed as character_crossed, crosses as character_crosses};
+pub(crate) use character_controller::{crossed as character_crossed, placed as character_placed};
 pub use character_controller::{
     CharacterControllerComponent, AIRBORNE, CHARACTER_CONTROLLER_CLASS_NAME, GROUNDED,
 };
@@ -34,6 +34,7 @@ pub use force_field::{
     FORCE_FIELD_CLASS_NAME,
 };
 pub use joint::{JointComponent, JointKind, JOINT_BROKEN, JOINT_CLASS_NAME};
+pub(crate) use physics_grid::{frame_of_object, grid_at, grid_of};
 pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
