@@ -67,6 +67,9 @@ pub struct Grids {
     /// The bodies that were looked at. One that is not was just put where it
     /// is, and its velocity is what was written for it there.
     settled: HashSet<RigidBodyHandle>,
+    /// The characters that crossed after the steps of this run, and what each
+    /// goes faster by in its new frame's axes, for their move of that run.
+    pub(crate) crossed: HashMap<RigidBodyHandle, Vector>,
     /// What happened since the last run reported.
     pub events: Vec<PhysEvent>,
 }
@@ -367,6 +370,7 @@ pub fn follow(sim: &mut Sim, run: f32) {
 /// Move what left a grid, or came into one; with `new_only`, only what was not
 /// looked at since it was put where it is.
 pub fn cross(sim: &mut Sim, new_only: bool) {
+    sim.grids.crossed.clear();
     if sim.grids.list.is_empty() {
         sim.grids.settled.clear();
         return;
@@ -414,7 +418,10 @@ pub fn cross(sim: &mut Sim, new_only: bool) {
             None => continue,
         };
         if to != from {
-            transfer(sim, object, handle, (from, to), placed);
+            let went = transfer(sim, object, handle, (from, to), placed);
+            if let Some(went) = went.filter(|_| walks && !new_only) {
+                sim.grids.crossed.insert(handle, went.added);
+            }
             crossed = true;
         }
     }
@@ -592,15 +599,14 @@ fn transfer(
     handle: RigidBodyHandle,
     (from, to): (Group, Group),
     placed: bool,
-) {
-    let Some(crossed) = move_body(sim, handle, (from, to), placed) else {
-        return;
-    };
+) -> Option<Crossed> {
+    let crossed = move_body(sim, handle, (from, to), placed)?;
     if let Some(walking) = sim.walking.get_mut(&handle) {
         *walking = crossed.turn * *walking + crossed.added;
         character_crossed(sim, handle, to, crossed.turn, crossed.added, placed);
     }
     report(sim, object, (from, to));
+    Some(crossed)
 }
 
 /// Move the body `handle` from one group to another: in the world it stays
