@@ -2375,12 +2375,7 @@ pub(crate) mod character_tests {
 
         /// Walk at `velocity` with smoothing for `frames` frames of 1/150 s;
         /// the x it was shown at.
-        pub fn shown_at_150(
-            &mut self,
-            sim: &mut Sim,
-            velocity: Vector,
-            frames: usize,
-        ) -> Vec<f64> {
+        pub fn shown_at_150(&mut self, sim: &mut Sim, velocity: Vector, frames: usize) -> Vec<f64> {
             self.tell(sim, velocity, false);
             sim.with_state::<State, _>(|state, _| {
                 if let Some(t) = state.controllers.get_mut(&self.instance) {
@@ -2425,8 +2420,11 @@ mod smooth_tests {
     fn a_smoothed_character_walks_evenly_between_steps() {
         let mut sim = Sim::default();
         let mut world = World::new();
-        let shown = character_tests::Walker::new(&mut sim, &mut world, DVec3::ZERO)
-            .shown_at_150(&mut sim, Vector::new(6.0, 0.0, 0.0), 12);
+        let shown = character_tests::Walker::new(&mut sim, &mut world, DVec3::ZERO).shown_at_150(
+            &mut sim,
+            Vector::new(6.0, 0.0, 0.0),
+            12,
+        );
         assert!(shown.len() >= 8, "{shown:?}");
         // 6 m/s at 150 frames a second is 4 cm a frame.
         for pair in shown.windows(2) {
