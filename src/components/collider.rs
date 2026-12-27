@@ -370,7 +370,13 @@ impl ColliderComponent {
                 let geometry = geometry?;
                 let vertices = geometry.vertices.iter().map(|&v| vector(v)).collect();
                 let started = std::time::Instant::now();
-                match ColliderBuilder::trimesh(vertices, geometry.triangles.clone()) {
+                // Neighbouring triangles are told apart from real edges, so a
+                // character does not catch on the seam between two of them.
+                match ColliderBuilder::trimesh_with_flags(
+                    vertices,
+                    geometry.triangles.clone(),
+                    TriMeshFlags::FIX_INTERNAL_EDGES,
+                ) {
                     Ok(mesh) => {
                         tracing::info!(
                             target: "physics_plugin::collider",
