@@ -839,8 +839,10 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
         .and_then(|body| sim.bodies.get(*body))
         .is_some_and(|body| !body.is_fixed());
     if let Some(place) = row.cfg.place {
-        // A body that moves needs its own collider at once.
-        let beside = geometry.is_some() && !at_once && !moves;
+        // A body that moves needs its own collider at once, and nobody waits in
+        // a physics grid.
+        let in_grid = sim.grids.seat(row.owner).is_some();
+        let beside = geometry.is_some() && !at_once && !moves && !in_grid;
         if row.cfg.waits || beside {
             sim.awaited.insert(row.instance, place);
         }

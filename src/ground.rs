@@ -814,13 +814,18 @@ impl Ground {
     fn awaits(&self, sim: &Sim, seconds: f32, lacking: &mut HashSet<RigidBodyHandle>) {
         let sources = self.sources.values();
         let coming = sources.filter_map(|source| source.source.coming());
-        for place in coming.chain(sim.awaited.values().copied()) {
-            for (handle, _) in sim.bodies.iter() {
-                if needs_ground(sim, handle)
-                    && Mover::of(sim, handle).is_some_and(|m| m.sweeps(seconds).meets(&place))
-                {
-                    lacking.insert(handle);
-                }
+        let places: Vec<Region> = coming.chain(sim.awaited.values().copied()).collect();
+        if places.is_empty() {
+            return;
+        }
+        for (handle, _) in sim.bodies.iter() {
+            if !needs_ground(sim, handle) {
+                continue;
+            }
+            // Once for each body: it goes over all its colliders.
+            let reach = Mover::of(sim, handle).map(|mover| mover.sweeps(seconds));
+            if reach.is_some_and(|reach| places.iter().any(|place| reach.meets(place))) {
+                lacking.insert(handle);
             }
         }
     }

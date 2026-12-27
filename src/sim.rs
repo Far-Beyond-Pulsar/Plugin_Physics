@@ -196,6 +196,9 @@ pub struct Sim {
     pub space: Space,
     /// Where colliders will be that are still being made: no body goes in there
     /// before they are.
+    ///
+    /// Not for who is in a physics grid: a collider there is made at once, but
+    /// nobody waits for one whose meshes still load.
     pub awaited: StableMap<Entity, Region>,
     /// A collider that was made beside the simulation came in, which no message
     /// of the run told of. The runtime sets it back.
