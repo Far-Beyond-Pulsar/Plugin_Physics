@@ -1238,6 +1238,7 @@ fn follow(
             );
             if let Some(body) = sim.bodies.get_mut(handle) {
                 body.set_position(position, true);
+                sim.colliders.bring(body);
             }
         } else {
             went_back = false;
@@ -1422,6 +1423,15 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             // Off it, it goes on as fast as that went, until it lands.
             let (ridden, added) = ridden.unwrap_or((t.drift * seconds, Vector::ZERO));
             let carried = ridden - added;
+            // Its ground is not there: it stays where it is on it.
+            if sim.held.contains(&handle) {
+                position.translation += carried;
+                if let Some(body) = sim.bodies.get_mut(handle) {
+                    body.set_next_kinematic_position(position);
+                }
+                results.push(stays(sim, t, instance, handle, &position));
+                continue;
+            }
             let mut offset = Vector::ZERO;
             let mut borne = DVec3::ZERO;
             let (moved, velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
@@ -1543,6 +1553,43 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     });
     if !results.is_empty() {
         out.batches.push((NAME, Box::new(results)));
+    }
+}
+
+/// What a controller at `position` that does not move for a run reports.
+fn stays(
+    sim: &Sim,
+    t: &mut Tracked,
+    instance: Entity,
+    handle: RigidBodyHandle,
+    position: &Pose,
+) -> MoveOut {
+    let group = group_of(sim, handle);
+    let offset = t.pilot.as_ref().map_or(Vector::ZERO, |p| p.offset);
+    let shown = At {
+        position: sim.space.world(group, position.translation + offset),
+        rotation: position.rotation,
+    };
+    t.stood = sim.space.world(group, position.translation);
+    t.vertical_token = t.vertical;
+    t.stride = None;
+    MoveOut {
+        owner: t.owner,
+        instance,
+        position: shown.position.to_array(),
+        ride: sim
+            .ground
+            .ride(sim, handle, shown)
+            .filter(|_| t.platform.is_none()),
+        stance: t.stance,
+        vertical: t.vertical,
+        grounded: t.grounded,
+        water_depth: t.water_depth,
+        swimming: t.swimming,
+        capsule_height: t.capsule.height,
+        stood: None,
+        // Only what is outside the grids waits, and nothing carries it.
+        mirrored: t.mirrored.map(|_| [0.0; 3]),
     }
 }
 
@@ -2431,12 +2478,7 @@ pub(crate) mod character_tests {
 
         /// Walk at `velocity` with smoothing for `frames` frames of 1/150 s;
         /// the x it was shown at.
-        pub fn shown_at_150(
-            &mut self,
-            sim: &mut Sim,
-            velocity: Vector,
-            frames: usize,
-        ) -> Vec<f64> {
+        pub fn shown_at_150(&mut self, sim: &mut Sim, velocity: Vector, frames: usize) -> Vec<f64> {
             self.tell(sim, velocity, false);
             sim.with_state::<State, _>(|state, _| {
                 if let Some(t) = state.controllers.get_mut(&self.instance) {
@@ -2481,8 +2523,11 @@ mod smooth_tests {
     fn a_smoothed_character_walks_evenly_between_steps() {
         let mut sim = Sim::default();
         let mut world = World::new();
-        let shown = character_tests::Walker::new(&mut sim, &mut world, DVec3::ZERO)
-            .shown_at_150(&mut sim, Vector::new(6.0, 0.0, 0.0), 12);
+        let shown = character_tests::Walker::new(&mut sim, &mut world, DVec3::ZERO).shown_at_150(
+            &mut sim,
+            Vector::new(6.0, 0.0, 0.0),
+            12,
+        );
         assert!(shown.len() >= 8, "{shown:?}");
         // 6 m/s at 150 frames a second is 4 cm a frame.
         for pair in shown.windows(2) {

@@ -528,8 +528,12 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
 
 fn place(sim: &mut Sim, t: &Tracked) {
     if let Some(collider) = sim.colliders.get_mut(t.handle) {
-        if t.parent.is_some() {
+        if let Some(parent) = t.parent {
             collider.set_position_wrt_parent(t.local);
+            // At once: ground is asked for where it is before the next step.
+            if let Some(body) = sim.bodies.get(parent) {
+                collider.set_position(*body.position() * t.local);
+            }
         } else {
             let (group, at) = match sim.grids.seat(t.owner) {
                 Some((group, base)) => (group, base.then(&t.local)),
@@ -957,6 +961,26 @@ mod tests {
             );
         });
         (instance, body)
+    }
+
+    /// A collider edited on its body is there at once: ground is asked for
+    /// around it before the next step.
+    #[test]
+    fn an_edited_collider_is_in_its_new_place_before_a_step() {
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        let (instance, body) = moving_ball(&mut sim, &mut world, [5.0; 3], [0.0; 3], false);
+        sim.run(Vec::new(), 1.0 / 60.0);
+        sim.with_state::<State, _>(|state, sim| {
+            let t = state.colliders.get_mut(&instance).unwrap();
+            t.local = pose([0.0, -20.0, 0.0], [0.0; 3]);
+            place(sim, t);
+        });
+        let mover = crate::ground::Mover::of(&sim, body).unwrap();
+        assert!(
+            (mover.bounds.min.y + 15.5).abs() < 0.01,
+            "{:?}",
+            mover.bounds
+        );
     }
 
     fn moved(out: &Output) -> Option<&Moved> {
