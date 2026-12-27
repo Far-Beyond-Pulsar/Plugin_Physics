@@ -627,6 +627,7 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
             linear: [step, 0.0, 0.0],
             angular: [0.0, step, 0.0],
             ride: None,
+            seated: None,
         })
         .collect();
     Box::new(results)

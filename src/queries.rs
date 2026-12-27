@@ -445,15 +445,31 @@ impl Snapshot {
         };
         let first = solid().next()?;
         let mut around = Aabb::new_invalid();
-        let mut bottom = f32::INFINITY;
+        let mut bottom = f64::INFINITY;
         for slot in solid() {
             around.merge(&slot.shape.compute_aabb(&first.pose.inv_mul(&slot.pose)));
-            bottom = bottom.min(slot.shape.compute_aabb(&slot.pose).mins.y);
+            bottom = bottom.min(self.lowest(slot));
         }
         Some(Bulk {
             size: around.extents(),
-            bottom: f64::from(bottom),
+            bottom,
         })
+    }
+
+    /// The height of the lowest point of `slot`.
+    fn lowest(&self, slot: &Slot) -> f64 {
+        let in_grid = self
+            .places
+            .iter()
+            .filter(|place| place.group == slot.group)
+            .find_map(|place| place.grid.map(|grid| (place, grid)));
+        let Some((place, grid)) = in_grid else {
+            return f64::from(slot.shape.compute_aabb(&slot.pose).mins.y);
+        };
+        // Its pose is in the grid's axes, which may lie any way in the world.
+        let turn = grid.at.rotation.as_quat() * slot.pose.rotation;
+        let turned = slot.shape.compute_aabb(&Pose::from_parts(Vec3::ZERO, turn));
+        place.world(slot.pose.translation).y + f64::from(turned.mins.y)
     }
 
     pub fn overlaps(&self, with: &Placed, filter: &Filter) -> Vec<Found> {
