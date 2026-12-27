@@ -1991,6 +1991,18 @@
           "type": "bool"
         },
         {
+          "name": "feel_limit",
+          "display_name": "Feel Limit",
+          "category": "Ship forces",
+          "type": "f32"
+        },
+        {
+          "name": "feel_motion",
+          "display_name": "Feel Motion",
+          "category": "Ship forces",
+          "type": "f32"
+        },
+        {
           "name": "gravity",
           "display_name": "Gravity",
           "category": "Gravity",
@@ -2013,6 +2025,18 @@
           "display_name": "Margin",
           "category": "Volume",
           "type": "f32"
+        },
+        {
+          "name": "points",
+          "display_name": "Points",
+          "category": "Volume",
+          "type": "alloc::vec::Vec<[f32; 3]>"
+        },
+        {
+          "name": "push_back",
+          "display_name": "Push Back",
+          "category": "Ship forces",
+          "type": "bool"
         }
       ],
       "methods": [
@@ -2033,6 +2057,28 @@
           "category": "Volume",
           "params": [],
           "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_feel_limit",
+          "display_name": "Get Feel_limit",
+          "category": "Ship forces",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_feel_motion",
+          "display_name": "Get Feel_motion",
+          "category": "Ship forces",
+          "params": [],
+          "return_type": "f32",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -2083,6 +2129,28 @@
           }
         },
         {
+          "name": "get_points",
+          "display_name": "Get Points",
+          "category": "Volume",
+          "params": [],
+          "return_type": "alloc::vec::Vec<[f32; 3]>",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_push_back",
+          "display_name": "Get Push_back",
+          "category": "Ship forces",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
           "name": "set_center",
           "display_name": "Set Center",
           "category": "Volume",
@@ -2106,6 +2174,38 @@
             {
               "name": "value",
               "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_feel_limit",
+          "display_name": "Set Feel_limit",
+          "category": "Ship forces",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_feel_motion",
+          "display_name": "Set Feel_motion",
+          "category": "Ship forces",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
             }
           ],
           "return_type": null,
@@ -2170,6 +2270,38 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_points",
+          "display_name": "Set Points",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "alloc::vec::Vec<[f32; 3]>"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_push_back",
+          "display_name": "Set Push_back",
+          "category": "Ship forces",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
             }
           ],
           "return_type": null,

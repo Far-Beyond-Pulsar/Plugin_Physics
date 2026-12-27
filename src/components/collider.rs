@@ -23,7 +23,7 @@ use crate::behavior::{
 use crate::components::collider_geometry::{self, Geometry};
 use crate::components::PhysicsGridComponent;
 use crate::declare_events;
-use crate::math::{array, quat_from_euler_degrees, vector, At};
+use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
@@ -433,10 +433,10 @@ struct Tracked {
 
 #[derive(Default)]
 struct State {
-    colliders: HashMap<Entity, Tracked>,
+    colliders: StableMap<Entity, Tracked>,
     /// Publishing colliders whose last published velocity was not zero,
     /// with that velocity (a row is written again only when it changes).
-    moving: HashMap<ColliderHandle, ([f32; 3], [f32; 3])>,
+    moving: StableMap<ColliderHandle, ([f32; 3], [f32; 3])>,
 }
 
 /// Whether any enabled collider is made from its object's own geometry.
@@ -826,7 +826,7 @@ type Moved = Vec<(Entity, [f32; 3], [f32; 3])>;
 fn collect_velocities(sim: &mut Sim) -> Option<Moved> {
     sim.with_state::<State, _>(|state, sim| {
         let mut moved = Moved::new();
-        let mut moving = HashMap::new();
+        let mut moving = StableMap::default();
         for handle in sim.islands.active_bodies() {
             let Some(body) = sim.bodies.get(handle) else {
                 continue;

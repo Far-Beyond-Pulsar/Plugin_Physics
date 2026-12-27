@@ -24,7 +24,10 @@
 //! Grids nest: a grid whose object is in another grid moves in that one, and
 //! what something is in is the smallest volume that holds it.
 
+pub mod volume;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 use glam::DVec3;
 use pulsar_scenedb::Entity;
@@ -32,25 +35,39 @@ use rapier3d::prelude::*;
 
 use crate::behavior::PhysEvent;
 use crate::components::{
-    character_crossed, joints_regroup, rehome_colliders, skeletal_rig, GridGravity,
-    PhysicsGridComponent, GRID_ENTERED, GRID_LEFT,
+    character_crossed, rehome_colliders, skeletal_rig, GridGravity, PhysicsGridComponent,
+    GRID_ENTERED, GRID_LEFT,
 };
 use crate::math::{metres, single, vector, At};
 use crate::sim::Sim;
-use crate::space::{dress, GridPlace, Group, FASTEST};
+use crate::space::{dress, GridPlace, Group, Space, FASTEST};
+use volume::Volume;
 
 /// A grid's gravity changing by more than this wakes what rests in it, m/s².
 const WAKES: f32 = 0.1;
+/// And so does its spin changing by more than this, rad/s, where it is felt.
+const TURNS: f64 = 0.05;
+/// The seconds over which the ship's acceleration is smoothed: it is read from
+/// one step to the next, which rounding and hits make rough.
+const SMOOTHING: f64 = 0.1;
 /// Grids in grids past this many are not followed further out.
 const DEEPEST: usize = 8;
+/// What is aboard pushes back on the hull with no more inertia than this much
+/// of the hull's own, so that the two cannot swing each other up.
+const INERTIA: f32 = 0.5;
 
 struct Grid {
+    /// The first of `rooms`, which says how the grid is.
     instance: Entity,
     object: Entity,
     group: Group,
     /// What every machine calls it ([`frame_id`]).
     frame: u64,
     cfg: PhysicsGridComponent,
+    /// Every grid component on the object, in the order of its instances: the
+    /// room is all of theirs.
+    rooms: Vec<(Entity, PhysicsGridComponent)>,
+    volume: Arc<Volume>,
     /// The object's pose in the world as the scene last told it: what it is at
     /// when no body moves it.
     told: At,
@@ -62,8 +79,76 @@ struct Grid {
     centre: DVec3,
     /// In its own axes, m/s².
     gravity: Vector,
-    /// The gravity what rests in it was last woken for.
+    /// The gravity and spin what rests in it was last woken for.
     woken: Vector,
+    woken_spin: DVec3,
+    /// How it moved when that was last measured, for how it speeds up.
+    was: Option<(DVec3, DVec3)>,
+    /// How fast its speed and its spin change, in the world.
+    acceleration: DVec3,
+    spin_rate: DVec3,
+}
+
+impl Grid {
+    /// Take its setup from its rooms.
+    fn rebuild(&mut self) {
+        self.rooms.sort_by_key(|(instance, _)| instance.bits());
+        if let Some((instance, cfg)) = self.rooms.first() {
+            (self.instance, self.cfg) = (*instance, cfg.clone());
+        }
+        self.volume = Arc::new(Volume::of(self.rooms.iter().map(|(_, cfg)| cfg)));
+    }
+
+    fn place(&self) -> GridPlace {
+        GridPlace {
+            object: self.object,
+            at: self.at.into(),
+            volume: Arc::clone(&self.volume),
+        }
+    }
+
+    /// How much of the motion of its object is felt inside.
+    fn feel(&self) -> f32 {
+        let feel = self.cfg.feel_motion;
+        if feel.is_finite() {
+            feel.clamp(0.0, 1.0)
+        } else {
+            0.0
+        }
+    }
+
+    fn limited(&self, felt: Vector) -> Vector {
+        let felt = felt.clamp_length_max(self.cfg.feel_limit.max(0.0));
+        if felt.is_finite() {
+            felt
+        } else {
+            Vector::ZERO
+        }
+    }
+
+    /// What the object's motion does to what is at `at` (world) and stands
+    /// still in the grid, in its axes, m/s^2.
+    fn felt(&self, at: DVec3) -> Vector {
+        let feel = self.feel();
+        if feel == 0.0 {
+            return Vector::ZERO;
+        }
+        let from = at - self.centre;
+        let carried =
+            self.acceleration + self.spin_rate.cross(from) + self.spin.cross(self.spin.cross(from));
+        let felt = self.at.rotation.inverse() * single(-carried * f64::from(feel));
+        self.limited(felt)
+    }
+
+    /// And what it does besides to what goes at `velocity` in the grid's axes.
+    fn coriolis(&self, velocity: Vector) -> Vector {
+        let feel = self.feel();
+        if feel == 0.0 {
+            return Vector::ZERO;
+        }
+        let spin = self.at.rotation.inverse() * single(self.spin);
+        self.limited(spin.cross(velocity) * (-2.0 * feel))
+    }
 }
 
 /// The grids of a simulation.
@@ -87,6 +172,8 @@ pub struct Grids {
     posts: HashMap<Group, RigidBodyHandle>,
     /// Something was given another frame since the joints last looked.
     moved: bool,
+    /// How what pushes back on a hull went before the step.
+    before: Vec<(RigidBodyHandle, Vector)>,
 }
 
 impl Grids {
@@ -94,6 +181,26 @@ impl Grids {
     pub fn gravity(&self, group: Group) -> Vector {
         let grid = self.list.iter().find(|grid| grid.group == group);
         grid.map_or(Vector::ZERO, |grid| grid.gravity)
+    }
+
+    /// What pulls what stands at `point` of a grid's `group`: its gravity and
+    /// what is felt there of its object's motion, in its axes.
+    pub fn pull(&self, space: &Space, group: Group, point: Vector) -> Vector {
+        let grid = self.list.iter().find(|grid| grid.group == group);
+        grid.map_or(Vector::ZERO, |grid| {
+            grid.gravity + grid.felt(space.world(group, point))
+        })
+    }
+
+    /// The acceleration of the free `body` in its grid, in the grid's axes.
+    pub fn body_pull(&self, space: &Space, body: &RigidBody) -> Vector {
+        let group = Group::of(body.user_data);
+        let grid = self.list.iter().find(|grid| grid.group == group);
+        grid.map_or(Vector::ZERO, |grid| {
+            grid.gravity * body.gravity_scale()
+                + grid.felt(space.world(group, body.center_of_mass()))
+                + grid.coriolis(body.linvel())
+        })
     }
 
     /// Where `owner` is in the simulation when it is under the object of the
@@ -107,6 +214,11 @@ impl Grids {
                 let at = group.from_axes(metres(local.translation));
                 Pose::from_parts(at, local.rotation)
             })
+    }
+
+    /// Whether something was given another frame since this was last asked.
+    pub fn take_moved(&mut self) -> bool {
+        std::mem::take(&mut self.moved)
     }
 
     /// Where `owner` is when it is under a grid's object: that grid's group,
@@ -152,9 +264,10 @@ impl Grids {
         })
     }
 
-    /// The instances of the grids there are.
+    /// The instances of the grid components there are.
     pub fn instances(&self) -> Vec<Entity> {
-        self.list.iter().map(|grid| grid.instance).collect()
+        let rooms = self.list.iter().flat_map(|grid| &grid.rooms);
+        rooms.map(|(instance, _)| *instance).collect()
     }
 }
 
@@ -208,13 +321,12 @@ fn pose_of(sim: &Sim, object: Entity, told: At) -> At {
     }
 }
 
+/// The room that `cfg` alone makes on `object`.
 pub(crate) fn place_of(object: Entity, cfg: &PhysicsGridComponent, at: At) -> GridPlace {
-    let finite = |v: [f32; 3]| v.map(|v| if v.is_finite() { f64::from(v) } else { 0.0 });
     GridPlace {
         object,
         at: at.into(),
-        center: DVec3::from(finite(cfg.center)),
-        half: DVec3::from(finite(cfg.half_extents)).abs(),
+        volume: Arc::new(Volume::of([cfg])),
     }
 }
 
@@ -248,7 +360,7 @@ pub fn frame_id(stable_id: &str) -> u64 {
 }
 
 /// The grid of `instance` is as `cfg` says, on `object`, which the scene has at
-/// `told` and every machine calls `frame`.
+/// `told` and every machine calls `frame`. Several on one object are one grid.
 pub fn upsert(
     sim: &mut Sim,
     instance: Entity,
@@ -257,23 +369,26 @@ pub fn upsert(
     told: At,
     frame: u64,
 ) {
-    let known = sim.grids.list.iter().position(|g| g.instance == instance);
-    if let Some(index) = known {
-        if sim.grids.list[index].object == object {
-            let grid = &mut sim.grids.list[index];
-            (grid.cfg, grid.told, grid.frame) = (cfg, told, frame);
-            let place = place_of(object, &grid.cfg, grid.at);
-            let group = grid.group;
-            sim.space.set_grid(group, place);
-            return;
-        }
+    let has = |grid: &Grid| grid.rooms.iter().any(|(room, _)| *room == instance);
+    let elsewhere = sim.grids.list.iter().any(|g| has(g) && g.object != object);
+    if elsewhere {
         // It was put on another object.
         remove(sim, instance);
     }
-    // One grid per object, and there are only so many groups for them.
-    if sim.grids.list.iter().any(|g| g.object == object) {
+    if let Some(index) = sim.grids.list.iter().position(|g| g.object == object) {
+        let grid = &mut sim.grids.list[index];
+        match grid.rooms.iter_mut().find(|(room, _)| *room == instance) {
+            Some(room) => room.1 = cfg,
+            None => grid.rooms.push((instance, cfg)),
+        }
+        (grid.told, grid.frame) = (told, frame);
+        grid.rebuild();
+        let (group, place) = (grid.group, grid.place());
+        sim.space.set_grid(group, place);
+        sim.grids.list.sort_by_key(|grid| grid.instance.bits());
         return;
     }
+    // There are only so many groups for them.
     let free = (0..Group::MOST_GRIDS)
         .map(Group::grid)
         .find(|&group| sim.grids.list.iter().all(|g| g.group != group));
@@ -283,13 +398,14 @@ pub fn upsert(
     };
     let at = pose_of(sim, object, told);
     let gravity = pull_of(sim, &cfg, at, None);
-    sim.space.set_grid(group, place_of(object, &cfg, at));
-    sim.grids.list.push(Grid {
+    let mut grid = Grid {
         instance,
         object,
         group,
         frame,
-        cfg,
+        cfg: cfg.clone(),
+        rooms: vec![(instance, cfg)],
+        volume: Arc::default(),
         told,
         at,
         velocity: DVec3::ZERO,
@@ -297,17 +413,33 @@ pub fn upsert(
         centre: at.position,
         gravity,
         woken: gravity,
-    });
+        woken_spin: DVec3::ZERO,
+        was: None,
+        acceleration: DVec3::ZERO,
+        spin_rate: DVec3::ZERO,
+    };
+    grid.rebuild();
+    sim.space.set_grid(group, grid.place());
+    sim.grids.list.push(grid);
     sim.grids.list.sort_by_key(|grid| grid.instance.bits());
 }
 
-/// The grid of `instance` is gone: what was in it stays where it is in the
-/// world, or in the grid around it, and goes on as fast as it went there.
+/// The grid component of `instance` is gone. With the last one of its object
+/// the grid is: what was in it stays where it is in the world, and goes on as
+/// fast as it went there.
 pub fn remove(sim: &mut Sim, instance: Entity) {
-    let Some(index) = sim.grids.list.iter().position(|g| g.instance == instance) else {
+    let has = |grid: &Grid| grid.rooms.iter().any(|(room, _)| *room == instance);
+    let Some(index) = sim.grids.list.iter().position(has) else {
         return;
     };
-    let grid = &sim.grids.list[index];
+    let grid = &mut sim.grids.list[index];
+    if grid.rooms.len() > 1 {
+        grid.rooms.retain(|(room, _)| *room != instance);
+        grid.rebuild();
+        let (group, place) = (grid.group, grid.place());
+        sim.space.set_grid(group, place);
+        return;
+    }
     let (group, object) = (grid.group, grid.object);
     let outer = outer_group(sim, index);
     let post = sim.grids.posts.remove(&group);
@@ -347,17 +479,8 @@ pub fn remove(sim: &mut Sim, instance: Entity) {
     sim.grids.interior.retain(|_, (ship, _)| *ship != object);
     // While its place is still known.
     rehome_colliders(sim);
-    sim.grids.list.retain(|g| g.instance != instance);
+    sim.grids.list.retain(|g| g.object != object);
     sim.space.drop_grid(group);
-    regroup_joints(sim);
-}
-
-/// Join again what is to hold on to another body since something was given
-/// another frame.
-fn regroup_joints(sim: &mut Sim) {
-    if std::mem::take(&mut sim.grids.moved) {
-        joints_regroup(sim);
-    }
 }
 
 /// Whose each body of an object is.
@@ -414,6 +537,8 @@ pub fn follow(sim: &mut Sim, run: f32) {
             .get(&object)
             .and_then(|&handle| sim.bodies.get(handle))
             .filter(|body| body.is_dynamic());
+        let moved_by_physics = dynamic.is_some();
+        let mut jumped = false;
         let (at, velocity, spin, centre) = if let Some(body) = dynamic {
             let around = Group::of(body.user_data);
             let centre = sim.space.world(around, body.center_of_mass());
@@ -446,6 +571,7 @@ pub fn follow(sim: &mut Sim, run: f32) {
             let spin = turn.normalize().to_scaled_axis() / seconds;
             // Put somewhere else at once: that is no speed.
             if velocity.length() > f64::from(FASTEST) || !(velocity + spin).is_finite() {
+                jumped = true;
                 (at, DVec3::ZERO, DVec3::ZERO, at.position)
             } else {
                 (at, velocity, spin, at.position)
@@ -455,21 +581,44 @@ pub fn follow(sim: &mut Sim, run: f32) {
             // crosses is to be tested against where it is now. How fast it
             // goes is measured over the whole run, from where it was last.
             if outer.is_some() {
-                let cfg = &sim.grids.list[index].cfg;
-                let place = place_of(object, cfg, pose_of(sim, object, told));
+                let place = GridPlace {
+                    at: pose_of(sim, object, told).into(),
+                    ..sim.grids.list[index].place()
+                };
                 sim.space.set_grid(group, place);
             }
             continue;
         };
         let gravity = pull_of(sim, &sim.grids.list[index].cfg, at, outer);
+        let step = sim.step_seconds();
+        // A body's motion changes in the steps, anything else's between runs.
+        let measured = if moved_by_physics {
+            (run <= 0.0).then_some(step)
+        } else {
+            Some(run)
+        };
         let grid = &mut sim.grids.list[index];
         (grid.at, grid.velocity, grid.spin, grid.centre) = (at, velocity, spin, centre);
         grid.gravity = gravity;
-        let wakes = (gravity - grid.woken).length() > WAKES;
-        if wakes {
-            grid.woken = gravity;
+        if jumped {
+            (grid.was, grid.acceleration, grid.spin_rate) = (None, DVec3::ZERO, DVec3::ZERO);
+        } else if let Some(seconds) = measured.map(f64::from) {
+            if let Some((was, spun)) = grid.was {
+                let part = (seconds / SMOOTHING).min(1.0);
+                let acceleration = (velocity - was) / seconds;
+                grid.acceleration += (acceleration - grid.acceleration) * part;
+                let spin_rate = (spin - spun) / seconds;
+                grid.spin_rate += (spin_rate - grid.spin_rate) * part;
+            }
+            grid.was = Some((velocity, spin));
         }
-        let place = place_of(object, &grid.cfg, at);
+        let pull = gravity + grid.felt(centre);
+        let turns = grid.feel() > 0.0 && (spin - grid.woken_spin).length() > TURNS;
+        let wakes = (pull - grid.woken).length() > WAKES || turns;
+        if wakes {
+            (grid.woken, grid.woken_spin) = (pull, spin);
+        }
+        let place = grid.place();
         sim.space.set_grid(group, place);
         if wakes {
             let resting: Vec<_> = sim
@@ -479,6 +628,113 @@ pub fn follow(sim: &mut Sim, run: f32) {
                 .map(|(handle, _)| handle)
                 .collect();
             sim.wake(resting.into_iter());
+        }
+    }
+}
+
+/// Note how what is aboard a ship that it pushes back on goes, before a step.
+pub fn weigh(sim: &mut Sim) {
+    sim.grids.before.clear();
+    let groups: Vec<Group> = sim
+        .grids
+        .list
+        .iter()
+        .filter(|grid| grid.cfg.push_back)
+        .map(|grid| grid.group)
+        .collect();
+    if groups.is_empty() {
+        return;
+    }
+    let aboard = sim
+        .bodies
+        .iter()
+        .filter(|(_, body)| body.is_dynamic() && groups.contains(&Group::of(body.user_data)));
+    let before: Vec<_> = aboard
+        .map(|(handle, body)| (handle, body.linvel()))
+        .collect();
+    sim.grids.before = before;
+}
+
+/// Give a hull the weight of what is aboard and the blows it took in the step
+/// of `seconds`: what changed their motion beyond what is felt of the ship's
+/// came from the ship.
+pub fn push_back(sim: &mut Sim, seconds: f32) {
+    if sim.grids.before.is_empty() || seconds <= 0.0 {
+        return;
+    }
+    let before = std::mem::take(&mut sim.grids.before);
+    for index in 0..sim.grids.list.len() {
+        let grid = &sim.grids.list[index];
+        if !grid.cfg.push_back {
+            continue;
+        }
+        let Some(&hull) = sim.owner_body.get(&grid.object) else {
+            continue;
+        };
+        let Some(body) = sim.bodies.get(hull).filter(|body| body.is_dynamic()) else {
+            continue;
+        };
+        let (around, ship) = (Group::of(body.user_data), body.mass());
+        let aboard: Vec<(f32, Vector, Vector, f32, Vector)> = before
+            .iter()
+            .filter_map(|&(handle, was)| {
+                let body = sim.bodies.get(handle)?;
+                (Group::of(body.user_data) == grid.group).then(|| {
+                    (
+                        body.mass(),
+                        body.center_of_mass(),
+                        body.linvel() - was,
+                        body.gravity_scale(),
+                        // Nothing pushes back for this one either.
+                        grid.coriolis(was),
+                    )
+                })
+            })
+            .collect();
+        let felt_mass: f32 = aboard.iter().map(|(mass, ..)| mass * grid.feel()).sum();
+        let share = if felt_mass > 0.0 {
+            (INERTIA * ship / felt_mass).min(1.0)
+        } else {
+            1.0
+        };
+        let turn = sim.space.turn(grid.group);
+        let mut total = Vector::ZERO;
+        let blows: Vec<(Vector, DVec3)> = aboard
+            .iter()
+            .map(|&(mass, point, gained, scale, coriolis)| {
+                let at = sim.space.world(grid.group, point);
+                // What pulls where the ship is, not in it.
+                let outside = if around.is_grid() {
+                    sim.space.turn(around) * sim.grids.gravity(around)
+                } else {
+                    single(sim.gravity.at(at))
+                };
+                let inside = (grid.felt(at) + coriolis) * share - gained / seconds;
+                // What nothing pulls down weighs nothing on the ship.
+                let blow = (outside * scale + turn * inside) * (mass * seconds);
+                total += blow;
+                (blow, at)
+            })
+            .collect();
+        let blows: Vec<_> = blows
+            .into_iter()
+            .map(|(blow, at)| {
+                let blow = sim.space.into_axes(around, blow);
+                (blow, sim.space.local(around, at))
+            })
+            .collect();
+        let Some(body) = sim.bodies.get_mut(hull) else {
+            continue;
+        };
+        // A ship at rest is not woken by what rests in it.
+        let wakes = total.length() > ship * 0.05;
+        if body.is_sleeping() && !wakes {
+            continue;
+        }
+        for (blow, point) in blows {
+            if blow.is_finite() {
+                body.apply_impulse_at_point(blow, point, wakes);
+            }
         }
     }
 }
@@ -706,7 +962,6 @@ pub fn cross(sim: &mut Sim, new_only: bool) {
         sim.bodies
             .propagate_modified_body_positions_to_colliders(sim.colliders.raw());
     }
-    regroup_joints(sim);
 }
 
 /// The group a set of joined bodies belongs in, all of them; `None` when it
@@ -802,30 +1057,21 @@ fn home_of(
 /// none that is inside it, and into no smaller one.
 fn holder(sim: &Sim, from: Group, at: DVec3, of: Option<Entity>) -> Option<Group> {
     let grids = &sim.grids.list;
-    let size = |grid: &Grid| {
-        let place = sim.space.grid(grid.group);
-        place.map_or(0.0, |place| place.half.element_product())
-    };
     let own = of.and_then(|of| grids.iter().find(|grid| grid.object == of));
-    let larger = own.map(size);
+    let larger = own.map(|own| own.volume.size());
     grids
         .iter()
         .enumerate()
         .filter(|(_, grid)| {
-            let margin = if grid.group == from {
-                f64::from(grid.cfg.margin.max(0.0))
-            } else {
-                0.0
-            };
             let place = sim.space.grid(grid.group);
-            place.is_some_and(|place| place.holds(at, margin))
+            place.is_some_and(|place| place.holds(at, grid.group == from))
         })
         .filter(|&(index, grid)| {
             of.is_none_or(|of| around(sim, index).all(|outer| grids[outer].object != of))
-                && larger.is_none_or(|own| size(grid) > own)
+                && larger.is_none_or(|own| grid.volume.size() > own)
         })
         .min_by(|(_, a), (_, b)| {
-            let smaller = size(a).total_cmp(&size(b));
+            let smaller = a.volume.size().total_cmp(&b.volume.size());
             smaller.then((a.group != from).cmp(&(b.group != from)))
         })
         .map(|(_, grid)| grid.group)
@@ -869,7 +1115,7 @@ pub fn seat_bodies(sim: &mut Sim) {
         let new = sim.grids.settled.insert(handle);
         if from != group {
             move_body(sim, handle, (from, group), new);
-            report(sim, object, (from, group));
+            report(sim, Some(object), (from, group));
             seated = true;
         }
         if !new && !kinematic {
@@ -951,7 +1197,7 @@ pub(crate) fn board(
 }
 
 /// Tell that `object` went from the grid of `from` into that of `to`.
-pub(crate) fn report(sim: &mut Sim, object: Entity, (from, to): (Group, Group)) {
+pub(crate) fn report(sim: &mut Sim, object: Option<Entity>, (from, to): (Group, Group)) {
     for (group, spec) in [(from, GRID_LEFT), (to, GRID_ENTERED)] {
         if from == to {
             break;
@@ -961,7 +1207,7 @@ pub(crate) fn report(sim: &mut Sim, object: Entity, (from, to): (Group, Group)) 
                 spec,
                 owner: grid.object,
                 component: grid.instance,
-                other: Some(object),
+                other: object,
             });
         }
     }
@@ -982,7 +1228,7 @@ fn transfer(
         character_crossed(sim, handle, to, crossed.turn, crossed.added, placed);
     }
     // A bone or a post is no object's body: nothing to tell of.
-    if let Some(object) = object {
+    if object.is_some() {
         report(sim, object, (from, to));
     }
     Some(crossed)

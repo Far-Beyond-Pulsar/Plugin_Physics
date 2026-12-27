@@ -830,6 +830,32 @@ fn what_was_saved_aboard_is_loaded_aboard() {
 }
 
 #[test]
+fn several_components_on_one_object_are_one_grid_with_all_their_volumes() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, weightless());
+    let aft = world.spawn();
+    let cfg = PhysicsGridComponent {
+        center: [20.0, 0.0, 0.0],
+        ..weightless()
+    };
+    let frame = frame_id(&format!("{:?}", ship.object));
+    upsert(&mut sim, aft, ship.object, cfg, ship.at, frame);
+    let owner = world.spawn();
+    let still = RigidBodyBuilder::dynamic().can_sleep(false);
+    let body = crate_at(&mut sim, owner, DVec3::new(20.0, 0.0, 0.0), still);
+    run(&mut sim);
+    assert_eq!(group_of(&sim, body), Group::grid(0));
+
+    // The first box goes, and the grid stays with the second.
+    remove(&mut sim, ship.instance);
+    run(&mut sim);
+    assert_eq!(group_of(&sim, body), Group::grid(0));
+    remove(&mut sim, aft);
+    assert_eq!(group_of(&sim, body), Group::HOME);
+}
+
+#[test]
 fn joined_bodies_cross_as_one() {
     let mut world = World::new();
     let mut sim = Sim::with_gravity([0.0; 3]);
@@ -900,6 +926,75 @@ fn a_rover_with_a_grid_of_its_own_rides_in_a_carrier() {
     }
 }
 
+/// A ship that speeds up at 5 m/s² along X for a second: where a box that
+/// floats in it goes, seen from the ship.
+fn float_in_a_ship_that_speeds_up(feel_motion: f32) -> DVec3 {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let cfg = PhysicsGridComponent {
+        feel_motion,
+        ..weightless()
+    };
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, cfg);
+    let owner = world.spawn();
+    let floats = RigidBodyBuilder::dynamic().can_sleep(false);
+    let body = crate_at(&mut sim, owner, DVec3::ZERO, floats);
+    run(&mut sim);
+    for frame in 1..=60 {
+        let time = f64::from(frame) * f64::from(DT);
+        ship.at.position.x = 2.5 * time * time;
+        ship.tell(&mut sim);
+        run(&mut sim);
+    }
+    ship.local(place_of(&sim, body))
+}
+
+#[test]
+fn the_ships_speeding_up_is_felt_only_where_asked_for() {
+    let still = float_in_a_ship_that_speeds_up(0.0);
+    assert!(still.length() < 0.01, "{still}");
+    // Left behind by half of 5 m/s² over a second, less what the smoothing of
+    // the first steps takes.
+    let felt = float_in_a_ship_that_speeds_up(1.0);
+    assert!(felt.x < -1.7 && felt.x > -2.7, "{felt}");
+}
+
+#[test]
+fn what_rests_in_a_hovering_ship_weighs_on_it() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let cfg = PhysicsGridComponent {
+        push_back: true,
+        ..Default::default()
+    };
+    let ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, cfg);
+    // It holds its own weight, and no more.
+    let hovers = RigidBodyBuilder::dynamic()
+        .gravity_scale(0.0)
+        .additional_mass(10.0)
+        .can_sleep(false);
+    let hull = sim.insert_body(ship.object, &ship.at, hovers.build());
+    ship.floor(&mut sim, Group::grid(0), 0.0);
+    let owner = world.spawn();
+    let rests = RigidBodyBuilder::dynamic().can_sleep(false);
+    let cargo = crate_at(&mut sim, owner, DVec3::new(0.0, 0.25, 0.0), rests);
+    for _ in 0..60 {
+        run(&mut sim);
+    }
+    let before = f64::from(sim.bodies[hull].linvel().y);
+    for _ in 0..60 {
+        run(&mut sim);
+    }
+    let gained = f64::from(sim.bodies[hull].linvel().y) - before;
+    let load = f64::from(sim.bodies[cargo].mass());
+    let ship_mass = f64::from(sim.bodies[hull].mass());
+    let wanted = -9.81 * load / ship_mass;
+    assert!(
+        (gained - wanted).abs() < 0.3 * wanted.abs(),
+        "{gained} {wanted}"
+    );
+}
+
 /// A ship moored by a joint from its body to the world: the fixed body the
 /// joint holds on to is not taken aboard.
 #[test]
@@ -921,6 +1016,32 @@ fn a_ship_that_is_moored_to_the_world_stays_moored() {
     assert_eq!(group_of(&sim, post), Group::HOME);
     let went = place_of(&sim, hull).length();
     assert!(went < 0.05, "{went} m");
+}
+
+#[test]
+fn what_floats_in_a_hovering_ship_does_not_weigh_on_it() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+    let cfg = PhysicsGridComponent {
+        push_back: true,
+        ..Default::default()
+    };
+    let ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, cfg);
+    let hovers = RigidBodyBuilder::dynamic()
+        .gravity_scale(0.0)
+        .additional_mass(10.0)
+        .can_sleep(false);
+    let hull = sim.insert_body(ship.object, &ship.at, hovers.build());
+    let owner = world.spawn();
+    let floats = RigidBodyBuilder::dynamic()
+        .gravity_scale(0.0)
+        .can_sleep(false);
+    crate_at(&mut sim, owner, DVec3::new(0.0, 1.0, 0.0), floats);
+    for _ in 0..60 {
+        run(&mut sim);
+    }
+    let speed = sim.bodies[hull].linvel().length();
+    assert!(speed < 0.01, "{speed} m/s");
 }
 
 /// A room in a ship is a grid with no body of its own: right after a step, what

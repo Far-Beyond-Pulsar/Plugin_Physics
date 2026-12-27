@@ -35,7 +35,7 @@ use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{metres, single, At};
+use crate::math::{metres, single, At, StableMap, StableSet};
 use crate::motion::{Aim, Motion};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{Group, Space, NEAR};
@@ -91,7 +91,7 @@ struct Held {
     cell: IVec3,
     collider: Option<ColliderHandle>,
     /// The bodies near it.
-    bodies: HashSet<RigidBodyHandle>,
+    bodies: StableSet<RigidBodyHandle>,
     /// Its surface has been answered once since the last of them came.
     known: bool,
 }
@@ -114,13 +114,16 @@ struct Near {
 /// The ground around a session's bodies.
 #[derive(Default)]
 pub struct Ground {
-    sources: HashMap<u32, Source>,
+    // Walking these makes colliders and bodies, and the solver takes them in
+    // the order they were made: a seeded hash would make the same level run
+    // differently every time.
+    sources: StableMap<u32, Source>,
     next_source: u32,
-    blocks: HashMap<Key, Held>,
-    anchors: HashMap<Part, Anchor>,
+    blocks: StableMap<Key, Held>,
+    anchors: StableMap<Part, Anchor>,
     near: HashMap<(RigidBodyHandle, u32), Near>,
     /// Blocks to ask for: new ones and changed ones.
-    asked: HashSet<Key>,
+    asked: StableSet<Key>,
     /// What it collides with: ground is on the default layer.
     groups: InteractionGroups,
     waited: f32,
@@ -622,7 +625,7 @@ impl Ground {
                             bounds,
                             cell: IVec3::ZERO,
                             collider: None,
-                            bodies: HashSet::new(),
+                            bodies: StableSet::default(),
                             known: false,
                         }
                     });
@@ -892,7 +895,7 @@ fn kind(motion: &Motion) -> RigidBodyType {
 /// The anchor for one more collider of `part`, whose source goes by `motion`.
 fn anchor(
     sim: &mut Sim,
-    anchors: &mut HashMap<Part, Anchor>,
+    anchors: &mut StableMap<Part, Anchor>,
     motion: &Motion,
     part: Part,
 ) -> RigidBodyHandle {
@@ -912,14 +915,14 @@ fn anchor(
 }
 
 /// One collider less is on `part`.
-fn release(anchors: &mut HashMap<Part, Anchor>, part: &Part) {
+fn release(anchors: &mut StableMap<Part, Anchor>, part: &Part) {
     if let Some(anchor) = anchors.get_mut(part) {
         anchor.blocks -= 1;
     }
 }
 
 /// Takes away the collider of the block `key`.
-fn take_off(sim: &mut Sim, anchors: &mut HashMap<Part, Anchor>, key: &Key, held: &mut Held) {
+fn take_off(sim: &mut Sim, anchors: &mut StableMap<Part, Anchor>, key: &Key, held: &mut Held) {
     if let Some(collider) = held.collider.take() {
         sim.forget_info(collider);
         sim.remove_collider(collider);

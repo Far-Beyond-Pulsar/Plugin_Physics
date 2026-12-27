@@ -139,7 +139,7 @@ fn around(places: &[Shown], from: DVec3) -> Vec<Entity> {
     places
         .iter()
         .filter_map(|place| place.grid.as_ref())
-        .filter(|grid| grid.holds(from, 0.0))
+        .filter(|grid| grid.holds(from, false))
         .map(|grid| grid.object)
         .collect()
 }
@@ -473,7 +473,7 @@ impl Snapshot {
             .places
             .iter()
             .filter(|place| place.group == slot.group)
-            .find_map(|place| place.grid.map(|grid| (place, grid)));
+            .find_map(|place| place.grid.as_ref().map(|grid| (place, grid)));
         let Some((place, grid)) = in_grid else {
             return f64::from(slot.shape.compute_aabb(&slot.pose).mins.y);
         };

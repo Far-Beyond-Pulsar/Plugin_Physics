@@ -1,5 +1,7 @@
 //! A physics grid: a volume on an object (a ship, a train, a lift) in which
-//! things are simulated as if the object stood still. See [`crate::grids`].
+//! things are simulated as if the object stood still. Several on one object are
+//! one grid with all their volumes, set up as the first of them says. See
+//! [`crate::grids`].
 
 use engine_class_derive::{engine_class, world_component};
 use glam::DVec3;
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::behavior::{read_rows_with, Part, PhysicsBehavior, Rows, Touched};
 use crate::declare_events;
-use crate::grids;
+use crate::grids::{self, volume::Volume};
 use crate::math::At;
 use crate::sim::Sim;
 
@@ -37,6 +39,7 @@ pub enum GridGravity {
 #[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
 #[category("Volume", category_color = "#FF6B6B")]
 #[category("Gravity", category_color = "#4ECDC4")]
+#[category("Ship forces", category_color = "#A78BFA", default_collapsed = true)]
 #[serde(default)]
 pub struct PhysicsGridComponent {
     /// Off: what is inside is simulated in the world like anything else.
@@ -52,11 +55,27 @@ pub struct PhysicsGridComponent {
     /// enters at the box itself, so nothing flickers in a doorway.
     #[property(min = 0.0, max = 100.0, step = 0.05, category = "Volume")]
     pub margin: f32,
+    /// The corners of a convex volume, in the object's axes, metres. Four or
+    /// more that enclose space stand for the box; the first 64 count.
+    #[property(category = "Volume")]
+    pub points: Vec<[f32; 3]>,
     #[property(category = "Gravity")]
     pub gravity: GridGravity,
     /// m/s² in the object's axes, with `gravity` set to `Own`.
     #[property(step = 0.1, category = "Gravity")]
     pub gravity_vector: [f32; 3],
+    /// How much of the object's speeding up and turning is felt inside: 0
+    /// none, 1 all of it (braking, banking, a spinning station).
+    #[property(min = 0.0, max = 1.0, step = 0.05, category = "Ship forces")]
+    pub feel_motion: f32,
+    /// The most that is felt, m/s², so a collision cannot throw the crew
+    /// through a wall.
+    #[property(min = 0.0, max = 10000.0, step = 1.0, category = "Ship forces")]
+    pub feel_limit: f32,
+    /// The weight of the dynamic bodies aboard and their blows act on the
+    /// object's body, when that is dynamic.
+    #[property(category = "Ship forces")]
+    pub push_back: bool,
 }
 
 impl Default for PhysicsGridComponent {
@@ -68,6 +87,10 @@ impl Default for PhysicsGridComponent {
             margin: 0.25,
             gravity: GridGravity::Own,
             gravity_vector: [0.0, -9.81, 0.0],
+            points: Vec::new(),
+            feel_motion: 0.0,
+            feel_limit: 20.0,
+            push_back: false,
         }
     }
 }
@@ -91,13 +114,23 @@ pub(crate) fn grid_at(world: &World, point: DVec3, except: Option<Entity>) -> Op
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
         .map(|(instance, (grid, link))| (instance, link.entity(), grid))
         .collect();
-    // As the simulation chooses where boxes meet.
+    // As the simulation chooses where volumes meet: the smallest holds it.
     grids.sort_unstable_by_key(|(instance, ..)| instance.bits());
-    grids.into_iter().find_map(|(_, object, cfg)| {
-        let at = At::of(&world_transform_of(world, object)?);
-        let holds = Some(object) != except && grids::place_of(object, cfg, at).holds(point, 0.0);
-        holds.then_some(object)
-    })
+    let sizes = |object: Entity| {
+        let cfgs = grids.iter().filter(|(_, of, _)| *of == object);
+        Volume::of(cfgs.map(|(.., cfg)| *cfg)).size()
+    };
+    grids
+        .iter()
+        .filter(|(_, object, cfg)| {
+            let object = *object;
+            Some(object) != except
+                && world_transform_of(world, object)
+                    .is_some_and(|at| grids::place_of(object, cfg, At::of(&at)).holds(point, false))
+        })
+        .map(|&(_, object, _)| (sizes(object), object))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, object)| object)
 }
 
 /// The object of the grid `object` is in: the one it is under, or else the one
@@ -170,11 +203,13 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             })
         },
     );
-    let ships: Vec<Entity> = world
+    let mut ships: Vec<Entity> = world
         .query::<(&PhysicsGridComponent, &ComponentOwner)>()
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
         .map(|(_, (_, link))| link.entity())
         .collect();
+    ships.sort_unstable_by_key(|ship| ship.bits());
+    ships.dedup();
     // The grid's object that `at` is under.
     let ship_of = |mut at: Entity| -> Option<Entity> {
         for _ in 0..MAX_DEPTH {
@@ -205,7 +240,10 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             };
             let at = At::of(&at);
             for object in world.descendants_of(Some(ship)) {
-                all.extend(seen(&at, object).map(|local| (object, ship, local)));
+                // In a grid under a grid, it is the inner one's.
+                if ship_of(object) == Some(ship) {
+                    all.extend(seen(&at, object).map(|local| (object, ship, local)));
+                }
             }
         }
         interior = Some(all);
@@ -213,17 +251,19 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         // A door that swings is all that is read again. The grid's object
         // moving leaves what is under it where it is in it.
         for &moved in touched.moved {
-            let Some(ship) = ship_of(moved) else {
+            if ship_of(moved).is_none() {
                 detached.push(moved);
                 continue;
-            };
-            let Some(at) = world_transform_of(world, ship) else {
-                continue;
-            };
-            let at = At::of(&at);
+            }
             let below = world.descendants_of(Some(moved));
             for object in std::iter::once(moved).chain(below) {
-                updated.extend(seen(&at, object).map(|local| (object, ship, local)));
+                let Some(ship) = ship_of(object) else {
+                    continue;
+                };
+                let Some(at) = world_transform_of(world, ship) else {
+                    continue;
+                };
+                updated.extend(seen(&At::of(&at), object).map(|local| (object, ship, local)));
             }
         }
     }

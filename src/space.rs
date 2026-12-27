@@ -21,12 +21,14 @@
 //! nothing here regroups them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::{DVec3, IVec3, Vec3};
 use pulsar_scenedb::Entity;
 use pulsar_solids::{Placement, Region};
 use rapier3d::prelude::*;
 
+use crate::grids::volume::Volume;
 use crate::ground::is_ground;
 use crate::math::{metres, single, At};
 use crate::sim::Sim;
@@ -125,35 +127,36 @@ struct Place {
 /// Where a physics grid is in the world. Its things are simulated around the
 /// middle of its group's place, in the grid's own axes, where they stay however
 /// the grid moves.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct GridPlace {
     pub object: Entity,
     /// The grid's object in the world.
     pub at: Placement,
-    /// Its volume, in its axes: middle and half the size.
-    pub center: DVec3,
-    pub half: DVec3,
+    /// Its volume, in its axes.
+    pub volume: Arc<Volume>,
 }
 
 impl GridPlace {
-    /// Whether `p` (world) is in the volume grown by `margin` metres.
-    pub fn holds(&self, p: DVec3, margin: f64) -> bool {
-        let from = (self.at.to_local(p) - self.center).abs();
-        from.cmple(self.half + margin).all()
+    /// Whether `p` (world) is in the volume; `leaving`: by its margin, for
+    /// what is in it already.
+    pub fn holds(&self, p: DVec3, leaving: bool) -> bool {
+        self.volume.holds(self.at.to_local(p), leaving)
     }
 
     /// The box in the world around the volume.
     fn around(&self) -> Region {
         let turn = self.at.rotation;
-        let reach = (turn * DVec3::X * self.half.x).abs()
-            + (turn * DVec3::Y * self.half.y).abs()
-            + (turn * DVec3::Z * self.half.z).abs();
-        Region::around(self.at.to_world(self.center), reach)
+        let (min, max) = self.volume.bounds();
+        let half = (max - min) * 0.5;
+        let reach = (turn * DVec3::X * half.x).abs()
+            + (turn * DVec3::Y * half.y).abs()
+            + (turn * DVec3::Z * half.z).abs();
+        Region::around(self.at.to_world(min + half), reach)
     }
 }
 
 /// A group as whoever only reads the simulation needs it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Shown {
     pub group: Group,
     pub shift: DVec3,
@@ -275,7 +278,7 @@ impl Space {
         if self.grids.len() <= index {
             self.grids.resize(index + 1, None);
         }
-        if self.grids[index] != Some(place) {
+        if self.grids[index].as_ref() != Some(&place) {
             self.grids[index] = Some(place);
             self.version += 1;
         }
@@ -426,7 +429,7 @@ impl Space {
             grid: None,
         });
         let grids = (0..self.grids.len()).filter_map(|index| {
-            let grid = self.grids[index]?;
+            let grid = self.grids[index].clone()?;
             Some(Shown {
                 group: Group::grid(index),
                 shift: DVec3::ZERO,
@@ -1005,9 +1008,17 @@ mod tests {
     #[test]
     fn a_moving_planet_takes_along_what_lies_on_it() {
         let mut sim = planet();
+        // Not on the axes: four blocks of the ground meet there, in a point
+        // that stands out. A cube on it has no one way to lie, and rocks from
+        // one slope to another, by more than the turn that is looked for. A
+        // little way off it lies flat on one triangle.
         let cubes: Vec<_> = sides()
             .map(|side| {
-                let at = FAR + side * (f64::from(RADIUS) + 0.5);
+                let along = side.abs();
+                let off = DVec3::new(along.y, along.z, along.x) * 2.0
+                    + DVec3::new(along.z, along.x, along.y) * 0.75;
+                let at = (side * f64::from(RADIUS) + off).normalize();
+                let at = FAR + at * (f64::from(RADIUS) + 0.5);
                 put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
             })
             .collect();
@@ -1045,6 +1056,34 @@ mod tests {
             assert!(moved < 0.2, "{side}: it slid {moved} m");
             let turned = now.rotation.angle_between(before.at.rotation);
             assert!(turned < 0.02, "{side}: it turned {turned}");
+        }
+    }
+
+    /// The top cube lies where four blocks of the ground meet, so the order
+    /// their colliders are made in shows in the last bits of where it ends up.
+    #[test]
+    fn a_run_over_the_ground_comes_out_the_same_every_time() {
+        let end = || {
+            let mut sim = planet();
+            let cubes: Vec<_> = sides()
+                .map(|side| {
+                    let at = FAR + side * (f64::from(RADIUS) + 0.5);
+                    put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
+                })
+                .collect();
+            for step in 1..=180 {
+                show(&mut sim, travel(f64::from(step) / 60.0));
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            let ends = cubes.iter().map(|&body| {
+                let at = sim.at(&sim.bodies[body]);
+                (at.position, at.rotation)
+            });
+            ends.collect::<Vec<_>>()
+        };
+        let first = end();
+        for _ in 0..7 {
+            assert_eq!(end(), first);
         }
     }
 

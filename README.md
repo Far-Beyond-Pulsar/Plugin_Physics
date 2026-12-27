@@ -172,6 +172,11 @@ A moving interior: a ship, a train, a lift. What is in the box it names
 (`center`, `half_extents`, in the object's axes) is simulated as if the object
 stood still, and goes with it however it moves.
 
+- **Volume**: with `points` (four or more corners that enclose space, at most
+  64) it is their convex hull instead of the box. For more than one box or
+  shape, add more than one `PhysicsGridComponent` to the object: the volumes
+  are joined, and `gravity` and the ship forces are those of the first.
+
 - **Interior** is what is under the grid's object in the hierarchy: its
   colliders, and its rigid bodies wherever the box ends, so doors and lifts
   work. A kinematic one goes where its `Transform` (relative to its parent)
@@ -193,10 +198,14 @@ stood still, and goes with it however it moves.
 - **Grids in grids** (a rover in a hangar in a carrier): what something is in is
   the smallest volume that holds it, and a grid's object goes only into a grid
   with a larger volume than its own that is not inside it.
+- **Ship forces**, off by default: `feel_motion` (0 to 1) makes the object's
+  speeding up and turning felt inside, up to `feel_limit` m/s²; `push_back`
+  puts the weight and blows of the dynamic bodies aboard on the object's
+  dynamic body. Characters' weight is not passed on, and the cargo's inertia is
+  passed on up to half the ship's own mass.
 
-Not yet: convex or several volumes, water, moving ground, and interiors seen by
-other plugins as solid ground. The inertia of the grid's motion is not felt
-inside.
+Not yet: water, moving ground, interiors seen by other plugins as solid ground,
+and editing volumes in the viewport.
 
 ## Asset types
 
@@ -606,7 +615,7 @@ stops with the last component and with the session.
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
-| `src/grids.rs` | Physics grids: their frames, and what crosses into and out of them |
+| `src/grids.rs`, `grids/volume.rs` | Physics grids: their frames, their volumes, and what crosses into and out of them |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |

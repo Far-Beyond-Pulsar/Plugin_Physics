@@ -25,7 +25,7 @@ use crate::declare_events;
 use crate::grids::{self, Crossed};
 use crate::ground::Ride;
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{metres, single, vector, At};
+use crate::math::{metres, single, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{is_in, Group};
 
@@ -377,7 +377,8 @@ fn ledge(
 /// turn are in the axes of `group`.
 fn turn_up(sim: &Sim, group: Group, up: Vector, at: DVec3, most: f32) -> Option<Rotation> {
     let target = if group.is_grid() {
-        (-sim.grids.gravity(group)).try_normalize()?
+        let point = sim.space.local(group, at);
+        (-sim.pull_at(group, point)).try_normalize()?
     } else {
         single(sim.gravity.up(at)?)
     };
@@ -467,7 +468,7 @@ struct News {
 
 #[derive(Default)]
 struct State {
-    controllers: HashMap<Entity, Tracked>,
+    controllers: StableMap<Entity, Tracked>,
     /// Where each stood-on platform was before the first step of this run.
     platform_starts: HashMap<RigidBodyHandle, Pose>,
 }
@@ -1285,7 +1286,7 @@ fn follow(
     }
     // Once for the whole of them, whatever was played again on the way.
     let ended = group_of(sim, handle);
-    grids::report(sim, t.owner, (started, ended));
+    grids::report(sim, Some(t.owner), (started, ended));
     (position, stood)
 }
 
@@ -1398,12 +1399,17 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             // It crossed a grid's boundary after this run's steps: where it is
             // now already has this run's share of what it goes faster by here.
             let went = sim.grids.crossed.remove(&handle);
-            let lead = went.map_or(Vector::ZERO, |added| added * seconds);
-            let lead = if t.pilot.is_some() || t.mirrored.is_some() {
-                Vector::ZERO
-            } else {
-                lead
+            // A piloted one moves by the steps it takes now, at most for as
+            // long as was simulated; one another machine moves not at all.
+            let moves = match &t.pilot {
+                Some(pilot) => {
+                    let steps = pilot.orders.steps.len() as f32 * STEP_SECONDS;
+                    steps.min(seconds)
+                }
+                None if t.mirrored.is_some() => 0.0,
+                None => seconds,
             };
+            let lead = went.map_or(Vector::ZERO, |added| added * moves);
             let before = position.translation + t.pilot.as_ref().map_or(Vector::ZERO, |p| p.offset);
             let before = before - lead;
             // Said in the world at once: its steps may take it to another frame.
@@ -1419,8 +1425,8 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             let mut offset = Vector::ZERO;
             let mut borne = DVec3::ZERO;
             let (moved, velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
-                let (moved, stood) =
-                    follow(sim, t, &mut pilot, handle, position, (carried, ground));
+                let carried = (carried - lead, ground);
+                let (moved, stood) = follow(sim, t, &mut pilot, handle, position, carried);
                 pilot.settle(seconds);
                 offset = pilot.offset;
                 let [x, z] = pilot.velocity;
@@ -1947,6 +1953,29 @@ mod tests {
         let in_ship = DVec3::from(stand.position);
         let on_screen = pulsar_solids::Placement::from(shown_ship.at).to_world(in_ship);
         assert!(on_screen.distance(here.shown.into()) < 0.01, "{on_screen}");
+    }
+
+    /// A ship flies over a piloted character that stands: taken aboard, it
+    /// does not take a step back by how fast the ship goes.
+    #[test]
+    fn a_ship_that_passes_over_a_piloted_controller_does_not_shift_it() {
+        let mut here = Piloting::new([0.0, 0.95, 0.0], Piloted::ahead());
+        let mut ship = Deck::new(&mut here.sim, [-20.0, 1.0, 0.0]);
+        let mut aboard = false;
+        for tick in 0..120 {
+            ship.at.position.x += 20.0 * f64::from(STEP_SECONDS);
+            ship.tell(&mut here.sim);
+            let before = here.shown[0];
+            here.tick(Ask::default());
+            let body = here.sim.owner_body[&here.owner];
+            if group_of(&here.sim, body).is_grid() {
+                let went = here.shown[0] - before;
+                assert!(went.abs() < 0.1, "tick {tick}: {went}");
+                aboard = true;
+                break;
+            }
+        }
+        assert!(aboard);
     }
 
     /// The network says where it is in the world. It stands on the deck of a
