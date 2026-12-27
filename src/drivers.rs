@@ -111,7 +111,8 @@ fn apply(sim: &mut Sim, push: &StepPush) {
 /// up exactly then rose first and fell back, and a car parked on a hill crept
 /// up it.
 fn fall_first(sim: &mut Sim, seconds: f32) {
-    let driven: Vec<_> = sim.reaches.keys().copied().collect();
+    let mut driven: Vec<_> = sim.reaches.keys().copied().collect();
+    driven.sort_unstable_by_key(|body| body.into_raw_parts());
     for handle in driven {
         let Some(body) = sim.bodies.get(handle) else {
             continue;

@@ -6,8 +6,6 @@
 //! and the body's results are written back into the object's `Transform`
 //! and this component's velocities.
 
-use std::collections::HashMap;
-
 use engine_class_derive::{engine_class, world_component};
 use glam::{DMat4, DVec3, Vec3};
 pub use physics_api::body::BodyType;
@@ -27,7 +25,7 @@ use crate::behavior::{
 };
 use crate::declare_events;
 use crate::ground::Ride;
-use crate::math::{array, euler_degrees_from_quat, near, vector, At};
+use crate::math::{array, euler_degrees_from_quat, near, vector, At, StableMap};
 use crate::sim::{Sim, Weight};
 use crate::space::Group;
 
@@ -277,7 +275,7 @@ struct Tracked {
 /// Simulation-side state of this behavior, by component instance.
 #[derive(Default)]
 struct State {
-    bodies: HashMap<Entity, Tracked>,
+    bodies: StableMap<Entity, Tracked>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
