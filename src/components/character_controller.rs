@@ -229,6 +229,9 @@ struct Tracked {
     feet: f32,
     /// How it is turned from standing level in the level ([`Stance`]).
     stance: Rotation,
+    /// The grid it was last shown in, and how that was turned then: what is
+    /// asked of it in the world's axes was said from that.
+    seen: Option<(Group, Rotation)>,
     /// Vertical speed the simulation carries between runs. A component
     /// value that is neither the last one the simulation reported nor the
     /// one it last held was set by a script (a jump) and wins.
@@ -647,6 +650,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 swimming: false,
                 platform: None,
                 stood: DVec3::ZERO,
+                seen: None,
                 drift: Vector::ZERO,
                 pilot: None,
                 mirrored: None,
@@ -1037,6 +1041,43 @@ struct Walk {
     pushes: bool,
 }
 
+/// How close to `up` the normal of ground is that nothing slides down or climbs
+/// (cosine; 2.5 degrees).
+const FLAT: f32 = 0.999;
+/// How far over the ground the walk that [`held_by_flat_ground`] asks for
+/// starts, so that it does not meet the ground it goes along, m.
+const LIFT: f32 = 1.0e-3;
+
+/// Whether rapier held a walk back on flat ground. A normal it finds there can
+/// be shorter than 1 by a rounding (that of a turned collider is), and then it
+/// takes the downward pull for a slide down a slope too gentle to slide on, and
+/// drops the whole way along the ground with it.
+fn held_by_flat_ground(
+    up: Vector,
+    desired: Vector,
+    moved: Vector,
+    hits: &[CharacterCollision],
+) -> bool {
+    let along = desired - up * desired.dot(up);
+    desired.dot(up) < 0.0
+        && along.length_squared() > 1.0e-10
+        && !hits.is_empty()
+        && hits.iter().all(|hit| hit.hit.normal1.dot(up) > FLAT)
+        && moved.dot(along) < 0.9 * along.length_squared()
+}
+
+/// Whether `hit` is on ground that is on the move by itself. Rapier takes a
+/// character along with it where a walk meets it, so what that walk moved says
+/// nothing of having been held back, and a second one that starts over the
+/// ground would leave the platform's share out.
+fn on_the_move(sim: &Sim, hit: &CharacterCollision) -> bool {
+    let collider = sim.colliders.get(hit.handle);
+    let body = collider.and_then(|collider| sim.bodies.get(collider.parent()?));
+    body.is_some_and(|body| {
+        body.is_kinematic() && (body.linvel() != Vector::ZERO || body.angvel() != Vector::ZERO)
+    })
+}
+
 /// Move a controller from `position`, collide, and push. Its vertical speed
 /// and whether it stands on something are kept in `t`, which turns to the up
 /// there. Returns where it is.
@@ -1080,9 +1121,25 @@ fn walk(
         walls(sim, t, handle, &here),
     );
     let mut hits = Vec::new();
-    let movement = controller.move_shape(seconds, &queries, &shape, &position, desired, |hit| {
-        hits.push(hit)
-    });
+    let mut movement =
+        controller.move_shape(seconds, &queries, &shape, &position, desired, |hit| {
+            hits.push(hit)
+        });
+    let carried_by_it = hits.iter().any(|hit| on_the_move(sim, hit));
+    if !carried_by_it && held_by_flat_ground(up, desired, movement.translation, &hits) {
+        // The way down is done: walk what is left along the ground from where
+        // that ended. It starts just over the ground and goes a hair down, so
+        // the ground is not met and no rounding reads as a slide. Not a hair
+        // up: that asks rapier to climb, up any slope too steep to walk.
+        let level = |v: Vector| v - up * v.dot(up);
+        let rest = level(desired) - level(movement.translation) - up * 1.0e-6;
+        let lifted = movement.translation + up * LIFT;
+        let from = Pose::from_parts(position.translation + lifted, position.rotation);
+        let on =
+            controller.move_shape(seconds, &queries, &shape, &from, rest, |hit| hits.push(hit));
+        movement.translation = lifted + on.translation;
+        movement.grounded = on.grounded;
+    }
     // A stroke up beside a boat or a quay takes it out of the water.
     let level = |v: Vector| v - up * v.dot(up);
     let ahead = level(walk.velocity).normalize_or_zero();
@@ -1339,7 +1396,17 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 Vector::ZERO
             };
             let was_grounded = t.grounded;
+            // It crossed a grid's boundary after this run's steps: where it is
+            // now already has this run's share of what it goes faster by here.
+            let went = sim.grids.crossed.remove(&handle);
+            let lead = went.map_or(Vector::ZERO, |added| added * seconds);
+            let lead = if t.pilot.is_some() || t.mirrored.is_some() {
+                Vector::ZERO
+            } else {
+                lead
+            };
             let before = position.translation + t.pilot.as_ref().map_or(Vector::ZERO, |p| p.offset);
+            let before = before - lead;
             // Said in the world at once: its steps may take it to another frame.
             let before = sim.space.world(group_of(sim, handle), before);
             let feet = position.translation - t.up() * t.feet;
@@ -1394,11 +1461,17 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 )
             } else {
                 resize(sim, t, handle, &position, t.cfg.capsule());
-                // Asked in the world's axes.
+                // Asked in the world's axes, and in a grid from how it was
+                // shown: the grid may have turned since.
                 let wanted = vector(t.cfg.desired_velocity);
+                let group = group_of(sim, handle);
+                let velocity = match t.seen.filter(|&(seen, _)| seen == group) {
+                    Some((_, turn)) => turn.inverse() * wanted,
+                    None => sim.space.into_axes(group, wanted),
+                };
                 let next = Walk {
-                    velocity: sim.space.into_axes(group_of(sim, handle), wanted),
-                    carried,
+                    velocity,
+                    carried: carried - lead,
                     ground,
                     seconds,
                     pushes: true,
@@ -1435,6 +1508,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             }
             t.vertical_token = t.vertical;
             let group = group_of(sim, handle);
+            t.seen = group.is_grid().then(|| (group, sim.space.turn(group)));
             let shown = sim.space.at(
                 group,
                 &Pose::from_parts(moved.translation + offset, moved.rotation),

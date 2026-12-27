@@ -183,6 +183,8 @@ stood still, and goes with it however it moves.
   pulls where the object is) or `Weightless`.
 - `linear_velocity`, `angular_velocity` and `desired_velocity` of what is
   aboard are relative to the grid, in world axes.
+- A body driver asks `StepScene::frame_gravity` for the pull on a body aboard;
+  `Step::gravity` stays the level's.
 - Its events are `entered` and `left`, with the body's object as `other`.
 
 Not yet: nested grids, joined bodies or ragdolls aboard (they stay outside),
