@@ -4,23 +4,18 @@
 //! that kind uses); [`ColliderComponent::shape`] folds them into a
 //! [`ColliderShapeData`] for the simulation.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, PoisonError};
 
-use engine_backend::scene::content::{content_assets, content_reach};
 use engine_class_derive::{engine_class, world_component};
-use glam::{DMat4, DVec3};
+use glam::DVec3;
 use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_solids::Region;
-use pulsar_world_registry::pulsar_scene_model::attachments::owner_of;
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
-    world_matrix_of, world_transform_of,
-};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -28,14 +23,18 @@ use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
-use crate::components::collider_geometry::{self, Geometry, Soup};
+use crate::components::collider_geometry::{Geometry, Soup};
 use crate::components::PhysicsGridComponent;
 use crate::declare_events;
-use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap};
+use crate::math::{array, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
 use pulsar_events::contacts::ContactChange;
+
+mod waiting;
+
+use waiting::{due, read_geometry, Waiting};
 
 pulsar_world_registry::asset_path_type! {
     /// The mesh a convex hull or triangle mesh collider is made from.
@@ -482,39 +481,6 @@ struct Input {
     place: Option<Region>,
 }
 
-/// How long a collider waits, at most, for the geometry it is made from.
-const MAX_WAIT: Duration = Duration::from_secs(30);
-
-/// When to look again at an object whose meshes are loaded and do not all show.
-const LOOK_AGAIN: Duration = Duration::from_millis(100);
-
-/// The colliders whose geometry is read in one frame, of those that are new to
-/// a simulation that runs.
-const READ_AT_ONCE: usize = 4;
-
-/// How far around a collider that is on its way bodies wait for it, in metres.
-const AROUND: f64 = 1.0;
-
-/// The colliders of a world whose geometry is still loading.
-#[derive(Default)]
-struct Waiting(Mutex<StableMap<Entity, Wait>>);
-
-struct Wait {
-    /// When it began, or when all it is made from had its components.
-    since: Instant,
-    /// Not to be looked at before.
-    next: Instant,
-    /// Some of what it is made from has no components yet
-    /// (`ContentAssets::is_arriving`), so its place is not known either.
-    is_arriving: bool,
-}
-
-impl Wait {
-    fn is_over(&self) -> bool {
-        !self.is_arriving && self.since.elapsed() >= MAX_WAIT
-    }
-}
-
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let waiting = world.extension::<Waiting>();
     let mut waiting = waiting.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -559,137 +525,6 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     }
     read_geometry(world, &touched, &mut rows, &mut waiting);
     Some(Box::new(rows) as Part)
-}
-
-/// Those of `waiting` whose geometry is there by now, or will not come, and
-/// those whose place is known by now.
-fn due(world: &World, waiting: &StableMap<Entity, Wait>) -> Vec<Entity> {
-    let now = Instant::now();
-    let assets =
-        |instance: Entity| owner_of(world, instance).map(|owner| content_assets(world, owner));
-    // All of them at once: until its place is known, nobody waits for one.
-    let arrived = waiting.iter().filter(|(instance, wait)| {
-        wait.is_arriving && assets(**instance).is_none_or(|assets| !assets.is_arriving)
-    });
-    let loaded = waiting.iter().filter(|(instance, wait)| {
-        let is_loaded = || assets(**instance).is_none_or(|assets| !assets.is_loading);
-        !wait.is_arriving && (wait.is_over() || now >= wait.next && is_loaded())
-    });
-    arrived
-        .chain(loaded.take(READ_AT_ONCE))
-        .map(|(instance, _)| *instance)
-        .collect()
-}
-
-/// Give the colliders made from their object's geometry that geometry, or note
-/// that they wait for it. Gathering reads every triangle under the object, so
-/// only for a collider that is new or edited: a moved one keeps the shape it has.
-fn read_geometry(
-    world: &World,
-    touched: &Touched,
-    rows: &mut Rows<Input>,
-    waiting: &mut StableMap<Entity, Wait>,
-) {
-    let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
-    let mut owners: HashMap<Entity, DMat4> = HashMap::new();
-    // The rows to be given it, with their objects that are to show something.
-    let mut asked: Vec<(usize, Vec<Entity>)> = Vec::new();
-    for (index, row) in rows.upsert.iter_mut().enumerate() {
-        if !row.cfg.cfg.uses_own_geometry() {
-            waiting.remove(&row.instance);
-            continue;
-        }
-        let wait = waiting.get(&row.instance);
-        if !rows.replace && wait.is_none() && !changed.contains(&row.instance) {
-            continue;
-        }
-        let assets = content_assets(world, row.owner);
-        let is_late = wait.is_some_and(Wait::is_over);
-        // A level's first ones are there when the simulation starts.
-        let is_full = !rows.replace && asked.len() >= READ_AT_ONCE;
-        if is_full || assets.is_loading && !is_late {
-            row.waits(world, waiting, Duration::ZERO, assets.is_arriving);
-            continue;
-        }
-        // The inverse of the pose the simulation places the collider with.
-        let [x, y, z, w] = quat_from_euler_degrees(row.transform.rotation).map(f64::from);
-        let placed = DMat4::from_rotation_translation(
-            glam::DQuat::from_xyzw(x, y, z, w).normalize(),
-            DVec3::from_array(row.transform.position),
-        );
-        owners.insert(row.owner, placed.inverse());
-        asked.push((index, assets.loaded));
-    }
-    if owners.is_empty() {
-        return;
-    }
-    profiling::profile_scope!("Physics::ColliderGeometry");
-    let gathered: HashMap<Entity, Arc<Soup>> = collider_geometry::gather(world, &owners)
-        .into_iter()
-        .map(|(owner, soup)| (owner, Arc::new(soup)))
-        .collect();
-    for (index, loaded) in asked {
-        let row = &mut rows.upsert[index];
-        let soup = gathered.get(&row.owner);
-        // A component takes a loaded mesh in some frames later.
-        let shows = |object: &Entity| soup.is_some_and(|soup| soup.shown.contains(object));
-        let is_late = waiting.get(&row.instance).is_some_and(Wait::is_over);
-        if !is_late && world.asset_work_pending() && !loaded.iter().all(shows) {
-            row.waits(world, waiting, LOOK_AGAIN, false);
-            continue;
-        }
-        waiting.remove(&row.instance);
-        if is_late {
-            tracing::warn!(
-                "mesh collider: made after {} s with its geometry still loading: some of it may \
-                 be missing",
-                MAX_WAIT.as_secs()
-            );
-        }
-        let Some(soup) = soup else {
-            tracing::warn!("mesh collider: the object and the objects under it show no geometry");
-            continue;
-        };
-        let cfg = &row.cfg.cfg;
-        row.cfg.place = (!cfg.is_trigger && cfg.is_in_place()).then(|| Region {
-            min: soup.bounds.min - AROUND,
-            max: soup.bounds.max + AROUND,
-        });
-        row.cfg.geometry = Some(soup.clone());
-    }
-}
-
-impl Row<Input> {
-    /// Its geometry is not there yet. Look at it again `after` that long, or,
-    /// while it `is_arriving`, when all under its object has its components.
-    fn waits(
-        &mut self,
-        world: &World,
-        waiting: &mut StableMap<Entity, Wait>,
-        after: Duration,
-        is_arriving: bool,
-    ) {
-        let now = Instant::now();
-        let wait = waiting.entry(self.instance).or_insert(Wait {
-            since: now,
-            next: now,
-            is_arriving,
-        });
-        if wait.is_arriving {
-            wait.since = now;
-        }
-        wait.is_arriving = is_arriving;
-        wait.next = now + after;
-        self.cfg.waits = true;
-        let cfg = &self.cfg.cfg;
-        if cfg.is_trigger || !cfg.is_in_place() {
-            return;
-        }
-        let at = world_matrix_of(world, self.owner).map(|matrix| matrix.w_axis.truncate());
-        self.cfg.place = at
-            .zip(content_reach(world, self.owner))
-            .map(|(at, reach)| Region::around(at, DVec3::splat(reach + AROUND)));
-    }
 }
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
@@ -1166,6 +1001,7 @@ inventory::submit! {
 mod tests {
     use super::*;
     use crate::math::pose;
+    use std::time::{Duration, Instant};
 
     /// A ball collider on a fresh body moving at `linvel` without gravity,
     /// tracked as the behavior tracks it; its instance entity.
@@ -1329,28 +1165,6 @@ mod tests {
         assert!(!sim.awaited.is_empty());
         sim.run(told(Vec::new(), vec![instance]), 1.0 / 60.0);
         assert!(sim.awaited.is_empty());
-    }
-
-    /// Every collider whose place became known is looked at, and of those whose
-    /// geometry is there as many as are read in one frame.
-    #[test]
-    fn all_that_arrived_are_due_at_once() {
-        let mut world = World::new();
-        let now = Instant::now();
-        let count = 3 * READ_AT_ONCE;
-        for is_arriving in [true, false] {
-            let mut waiting = StableMap::default();
-            for _ in 0..count {
-                let wait = Wait {
-                    since: now,
-                    next: now,
-                    is_arriving,
-                };
-                waiting.insert(world.spawn(), wait);
-            }
-            let expected = if is_arriving { count } else { READ_AT_ONCE };
-            assert_eq!(due(&world, &waiting).len(), expected);
-        }
     }
 
     fn moved(out: &Output) -> Option<&Moved> {
