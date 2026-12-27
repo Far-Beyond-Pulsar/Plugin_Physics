@@ -10,6 +10,8 @@ use crate::components::{
     ForceFieldKind, RigidBodyComponent,
 };
 use crate::groups::tests::table;
+use engine_backend::scene::pick::PickRegistration;
+use engine_backend::scene::{HydrationProgress, RuntimeLevel};
 use glam::{DVec3, Vec3};
 use physics_api::world::{
     self, Blast, Filter, LayerMask, Physics, Placed, Push, PushKind, Ray, Shape,
@@ -1032,4 +1034,86 @@ fn a_turned_collider_is_where_it_is_turned_to() {
         z.is_none() && close(x.unwrap(), 4.75, 1.0e-3),
         "{x:?} {z:?}"
     );
+}
+
+// ── Mesh colliders in a level that is loaded a little at a time ─────────────
+
+// Physics has no class that shows something: in these tests an object with a
+// force field that is off shows 20 m of ground.
+pulsar_plugins::inventory::submit! {
+    PickRegistration {
+        origin: pulsar_plugins::engine_origin!(),
+        name: "test.ground",
+        shape: |_, _| None,
+        hit: None,
+        triangles: Some(|world, wanted, visit| {
+            let corner = |x: f32, z: f32| Vec3::new(x, 0.0, z);
+            let (a, b) = (corner(-10.0, -10.0), corner(-10.0, 10.0));
+            let (c, d) = (corner(10.0, 10.0), corner(10.0, -10.0));
+            for (instance, field) in world.query::<&ForceFieldComponent>() {
+                let Some(object) = attachments::owner_of(world, instance) else {
+                    continue;
+                };
+                if !field.enabled && wanted(object) {
+                    let _ = visit(object, [a, b, c]) && visit(object, [a, c, d]);
+                }
+            }
+        }),
+        sub_objects: None,
+    }
+}
+
+/// The object under a floor is given its components some ticks after the floor
+/// is given its own: the collider is made of both.
+#[test]
+fn a_mesh_collider_is_made_when_all_under_it_has_arrived() {
+    let object = |id: &str, parent: Option<&str>, class: &str, data: serde_json::Value| {
+        serde_json::json!({
+            "id": id, "name": id, "object_type": "Empty", "parent": parent,
+            "transform": {
+                "position": [0.0, 0.0, 0.0], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]
+            },
+            "visible": true, "locked": false, "props": {},
+            "component_instances": [{ "class_name": class, "data": data }],
+        })
+    };
+    let solid = serde_json::json!({ "shape": "TriangleMesh" });
+    let shown = serde_json::json!({ "enabled": false });
+    let file = serde_json::json!({
+        "version": "2.3", "components": {}, "metadata": {},
+        "objects": [
+            object("floor", None, "ColliderComponent", solid),
+            object("part", Some("floor"), "ForceFieldComponent", shown),
+        ],
+    });
+    let path = files().join("arriving.level");
+    std::fs::write(&path, file.to_string()).unwrap();
+    let prepared = RuntimeLevel::prepare(&path, &Default::default()).unwrap();
+    let mut hydration = prepared.begin_hydration().unwrap();
+
+    let mut level = Level::new();
+    let (falls, _) = level.crate_([0.0, 3.0, 0.0], "Default");
+    // One object's components a tick, with a tick between them.
+    let mut has_waited = false;
+    while let HydrationProgress::More = hydration.step(&mut level.world, Duration::ZERO).unwrap() {
+        level.frame(FRAME);
+        // The crate has one too.
+        has_waited |= level.world.query::<&ColliderComponent>().count() == 2
+            && level.world.query::<&ForceFieldComponent>().count() == 0;
+    }
+    assert!(has_waited, "the floor's collider came alone");
+
+    // The shape is made beside the simulation, in its own time.
+    let (started, mut lying) = (Instant::now(), 0);
+    while lying < 60 {
+        level.frame(FRAME);
+        let height = level.at(falls).y;
+        assert!(height > 0.3, "it fell through: {height}");
+        lying = if height < 0.6 { lying + 1 } else { 0 };
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "it hangs at {height}"
+        );
+        std::thread::yield_now();
+    }
 }

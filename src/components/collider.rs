@@ -500,14 +500,18 @@ const AROUND: f64 = 1.0;
 struct Waiting(Mutex<StableMap<Entity, Wait>>);
 
 struct Wait {
+    /// When it began, or when all it is made from had its components.
     since: Instant,
     /// Not to be looked at before.
     next: Instant,
+    /// Some of what it is made from has no components yet
+    /// (`ContentAssets::is_arriving`), so its place is not known either.
+    is_arriving: bool,
 }
 
 impl Wait {
     fn is_over(&self) -> bool {
-        self.since.elapsed() >= MAX_WAIT
+        !self.is_arriving && self.since.elapsed() >= MAX_WAIT
     }
 }
 
@@ -557,20 +561,23 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     Some(Box::new(rows) as Part)
 }
 
-/// Those of `waiting` whose geometry is there by now, or will not come.
+/// Those of `waiting` whose geometry is there by now, or will not come, and
+/// those whose place is known by now.
 fn due(world: &World, waiting: &StableMap<Entity, Wait>) -> Vec<Entity> {
     let now = Instant::now();
-    let is_due = |instance: Entity, wait: &Wait| {
-        wait.is_over()
-            || now >= wait.next
-                && owner_of(world, instance)
-                    .is_none_or(|owner| !content_assets(world, owner).is_loading)
-    };
-    waiting
-        .iter()
-        .filter(|(instance, wait)| is_due(**instance, wait))
+    let assets =
+        |instance: Entity| owner_of(world, instance).map(|owner| content_assets(world, owner));
+    // All of them at once: until its place is known, nobody waits for one.
+    let arrived = waiting.iter().filter(|(instance, wait)| {
+        wait.is_arriving && assets(**instance).is_none_or(|assets| !assets.is_arriving)
+    });
+    let loaded = waiting.iter().filter(|(instance, wait)| {
+        let is_loaded = || assets(**instance).is_none_or(|assets| !assets.is_loading);
+        !wait.is_arriving && (wait.is_over() || now >= wait.next && is_loaded())
+    });
+    arrived
+        .chain(loaded.take(READ_AT_ONCE))
         .map(|(instance, _)| *instance)
-        .take(READ_AT_ONCE)
         .collect()
 }
 
@@ -601,7 +608,7 @@ fn read_geometry(
         // A level's first ones are there when the simulation starts.
         let is_full = !rows.replace && asked.len() >= READ_AT_ONCE;
         if is_full || assets.is_loading && !is_late {
-            row.waits(world, waiting, Duration::ZERO);
+            row.waits(world, waiting, Duration::ZERO, assets.is_arriving);
             continue;
         }
         // The inverse of the pose the simulation places the collider with.
@@ -628,7 +635,7 @@ fn read_geometry(
         let shows = |object: &Entity| soup.is_some_and(|soup| soup.shown.contains(object));
         let is_late = waiting.get(&row.instance).is_some_and(Wait::is_over);
         if !is_late && world.asset_work_pending() && !loaded.iter().all(shows) {
-            row.waits(world, waiting, LOOK_AGAIN);
+            row.waits(world, waiting, LOOK_AGAIN, false);
             continue;
         }
         waiting.remove(&row.instance);
@@ -653,13 +660,25 @@ fn read_geometry(
 }
 
 impl Row<Input> {
-    /// Its geometry is not there yet. Look at it again `after` that long.
-    fn waits(&mut self, world: &World, waiting: &mut StableMap<Entity, Wait>, after: Duration) {
+    /// Its geometry is not there yet. Look at it again `after` that long, or,
+    /// while it `is_arriving`, when all under its object has its components.
+    fn waits(
+        &mut self,
+        world: &World,
+        waiting: &mut StableMap<Entity, Wait>,
+        after: Duration,
+        is_arriving: bool,
+    ) {
         let now = Instant::now();
         let wait = waiting.entry(self.instance).or_insert(Wait {
             since: now,
             next: now,
+            is_arriving,
         });
+        if wait.is_arriving {
+            wait.since = now;
+        }
+        wait.is_arriving = is_arriving;
         wait.next = now + after;
         self.cfg.waits = true;
         let cfg = &self.cfg.cfg;
@@ -1307,6 +1326,28 @@ mod tests {
         assert!(!sim.awaited.is_empty());
         sim.run(told(Vec::new(), vec![instance]), 1.0 / 60.0);
         assert!(sim.awaited.is_empty());
+    }
+
+    /// Every collider whose place became known is looked at, and of those whose
+    /// geometry is there as many as are read in one frame.
+    #[test]
+    fn all_that_arrived_are_due_at_once() {
+        let mut world = World::new();
+        let now = Instant::now();
+        let count = 3 * READ_AT_ONCE;
+        for is_arriving in [true, false] {
+            let mut waiting = StableMap::default();
+            for _ in 0..count {
+                let wait = Wait {
+                    since: now,
+                    next: now,
+                    is_arriving,
+                };
+                waiting.insert(world.spawn(), wait);
+            }
+            let expected = if is_arriving { count } else { READ_AT_ONCE };
+            assert_eq!(due(&world, &waiting).len(), expected);
+        }
     }
 
     fn moved(out: &Output) -> Option<&Moved> {
