@@ -11,6 +11,12 @@ pulsar_world_registry::component_api! {
         pub vertical_velocity: f32,
         /// The capsule's height as it is asked to be, metres.
         pub height: f32,
+        /// The capsule's radius, metres.
+        pub radius: f32,
+        /// The tallest step it walks up without jumping, metres.
+        pub step_height: f32,
+        /// The steepest slope it can walk up, degrees.
+        pub slope_limit_degrees: f32,
         /// The height it has: less than `height` while something overhead keeps
         /// it from growing. Only the simulation writes it.
         pub capsule_height: f32,
