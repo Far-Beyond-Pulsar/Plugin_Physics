@@ -63,6 +63,17 @@ test = "none yet: no test applies a force field (the runtime tests cover bodies,
 status = "unverified"
 
 [[class]]
+name = "PhysicsGridComponent"
+category = "Physics"
+world_registered = true
+own_gpu_columns = false
+owner = "physics_plugin::components::physics_grid"
+disposition = "non-render: physics plugin data (the volume on an object in which things are simulated in that object's frame); the plugin's runtime reads its change journal and sends what changed to the simulation thread. Nothing on the GPU reads it"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "src/grids/tests.rs: a ship that speeds up, turns and jumps with a box and a character aboard, crossing its boundary, two ships, removing one"
+status = "unverified"
+
+[[class]]
 name = "JointComponent"
 category = "Physics"
 world_registered = true

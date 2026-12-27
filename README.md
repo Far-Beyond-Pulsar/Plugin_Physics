@@ -166,6 +166,28 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
 it names (separated by commas); empty is every body.
 
+### PhysicsGridComponent
+
+A moving interior: a ship, a train, a lift. What is in the box it names
+(`center`, `half_extents`, in the object's axes) is simulated as if the object
+stood still, and goes with it however it moves.
+
+- **Interior** colliders are those of the objects under the grid's object in
+  the hierarchy, without a body of their own. The object's own colliders and
+  body are the hull and stay outside.
+- **Contents** are dynamic bodies and characters that are not under it in the
+  hierarchy. They enter at the box and leave `margin` metres outside it.
+- `gravity` is `Own` (`gravity_vector`, in the object's axes), `Outer` (what
+  pulls where the object is) or `Weightless`.
+- `linear_velocity`, `angular_velocity` and `desired_velocity` of what is
+  aboard are relative to the grid, in world axes.
+- Its events are `entered` and `left`, with the body's object as `other`.
+
+Not yet: nested grids, joined bodies or ragdolls aboard (they stay outside),
+piloted or mirrored characters aboard, kinematic or parented bodies as part of
+the interior, water, moving ground, and interiors seen by other plugins as
+solid ground. The inertia of the grid's motion is not felt inside.
+
 ## Asset types
 
 | Asset | Extension | Contents |
@@ -569,6 +591,7 @@ stops with the last component and with the session.
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
+| `src/grids.rs` | Physics grids: their frames, and what crosses into and out of them |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |

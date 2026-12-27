@@ -149,7 +149,8 @@ impl Floating {
         let before = std::mem::take(&mut sim.floating.asleep);
         let (mut asleep, mut woken) = (HashMap::new(), Vec::new());
         for (handle, body) in sim.bodies.iter() {
-            if !(body.is_dynamic() && body.is_sleeping()) {
+            // The scene's waters are not in a physics grid.
+            if !(body.is_dynamic() && body.is_sleeping()) || Group::of(body.user_data).is_grid() {
                 continue;
             }
             let group = Group::of(body.user_data);
@@ -189,6 +190,7 @@ impl Floating {
             let bodies = sim.bodies.iter().map(|(_, body)| body);
             let solids = bodies
                 .filter(|body| body.is_enabled() && !body.is_fixed())
+                .filter(|body| !Group::of(body.user_data).is_grid())
                 .filter(|body| {
                     let group = Group::of(body.user_data);
                     let at = sim.space.world(group, body.center_of_mass());
@@ -297,7 +299,7 @@ impl Floating {
             };
             let group = Group::of(body.user_data);
             let at = sim.space.world(group, body.center_of_mass());
-            if !floating.waters.is_near(at, f64::from(reach(sim, body))) {
+            if group.is_grid() || !floating.waters.is_near(at, f64::from(reach(sim, body))) {
                 continue;
             }
             let lift = floating.lift(sim, body);

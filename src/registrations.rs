@@ -44,6 +44,8 @@ component_events!(
     AIRBORNE,
     BODY_ENTERED,
     BODY_EXITED,
+    GRID_ENTERED,
+    GRID_LEFT,
 );
 
 /// The simulation: one world-wide system a frame, after the component
@@ -80,6 +82,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         })
         .class::<ForceFieldComponent>(ClassSpec {
             actor: Some(ActorTable::of_world::<ForceFieldComponent>()),
+            ..ClassSpec::default()
+        })
+        .class::<PhysicsGridComponent>(ClassSpec {
+            actor: Some(ActorTable::of_world::<PhysicsGridComponent>()),
             ..ClassSpec::default()
         })
         .class::<legacy::PhysicsComponent>(ClassSpec::default())
@@ -261,6 +267,7 @@ mod tests {
             JOINT_CLASS_NAME,
             CHARACTER_CONTROLLER_CLASS_NAME,
             FORCE_FIELD_CLASS_NAME,
+            PHYSICS_GRID_CLASS_NAME,
             "PhysicsComponent",
             "RigidbodyComponent",
         ] {
