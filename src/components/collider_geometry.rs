@@ -1,8 +1,7 @@
 //! The triangles a mesh collider is made from: the geometry an object shows,
 //! its own and that of every object under it in the hierarchy. A level's
 //! whole street becomes walkable with one `TriangleMesh` collider on the
-//! folder that holds it (another engine's "use complex collision as simple", gathered
-//! per subtree).
+//! folder that holds it.
 //!
 //! The triangles come from the engine's content geometry
 //! (`engine_backend`'s `content_triangles`, which every kind that draws
@@ -96,11 +95,11 @@ impl Builder {
     }
 }
 
-/// The nearest of `entity` and its ancestors that is in `wanted`.
-fn claimed_by(world: &World, wanted: &HashMap<Entity, DMat4>, entity: Entity) -> Option<Entity> {
+/// The nearest of `entity` and its ancestors that is in `owners`.
+pub fn claimed_by(world: &World, owners: &HashSet<Entity>, entity: Entity) -> Option<Entity> {
     let mut at = entity;
     for _ in 0..MAX_DEPTH {
-        if wanted.contains_key(&at) {
+        if owners.contains(&at) {
             return Some(at);
         }
         at = world.get::<Parent>(at)?.0;
@@ -108,20 +107,29 @@ fn claimed_by(world: &World, wanted: &HashMap<Entity, DMat4>, entity: Entity) ->
     None
 }
 
-/// The geometry of each of `owners`' subtrees, in one pass over the world's
-/// content. `owners` maps an object to the matrix taking the world into the
-/// frame its collider is placed in. A triangle belongs to the nearest owner
-/// above it. An owner whose subtree shows nothing is absent from the result.
-pub fn gather(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity, Soup> {
+/// The geometry of each of `asked`'s subtrees, in one pass over the world's
+/// content. `asked` maps an object to the matrix taking the world into the
+/// frame its collider is placed in. `owners` are all objects with such a
+/// collider, asked for or not: a triangle belongs to the nearest one above it.
+/// An object whose subtree shows nothing is absent from the result.
+pub fn gather(
+    world: &World,
+    owners: &HashSet<Entity>,
+    asked: &HashMap<Entity, DMat4>,
+) -> HashMap<Entity, Soup> {
     let mut soups: HashMap<Entity, Soup> = HashMap::new();
     // The owner and the vertex transform of the object whose triangles are
     // being visited: a mesh's triangles arrive together.
     let mut current: Option<(Entity, Option<(Entity, DMat4)>)> = None;
-    let wanted = |object| claimed_by(world, owners, object).is_some();
+    let claimed = |object| {
+        let owner = claimed_by(world, owners, object)?;
+        asked.contains_key(&owner).then_some(owner)
+    };
+    let wanted = |object| claimed(object).is_some();
     content_triangles(world, &wanted, &mut |object, corners| {
         if current.map_or(true, |(last, _)| last != object) {
-            let placed = claimed_by(world, owners, object)
-                .and_then(|owner| Some((owner, world_matrix_of(world, object)?)));
+            let placed =
+                claimed(object).and_then(|owner| Some((owner, world_matrix_of(world, object)?)));
             current = Some((object, placed));
         }
         if let Some((_, Some((owner, matrix)))) = current {
@@ -132,7 +140,7 @@ pub fn gather(world: &World, owners: &HashMap<Entity, DMat4>) -> HashMap<Entity,
                 soup.bounds.min = soup.bounds.min.min(corner);
                 soup.bounds.max = soup.bounds.max.max(corner);
             }
-            let placed = &owners[&owner];
+            let placed = &asked[&owner];
             let corners = corners.map(|corner| placed.transform_point3(corner));
             soup.triangles
                 .push(corners.map(|corner| corner.as_vec3().to_array()));

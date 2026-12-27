@@ -10,12 +10,12 @@ use engine_backend::scene::content::{content_assets, content_reach};
 use glam::{DMat4, DVec3};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Region;
-use pulsar_world_registry::pulsar_scene_model::attachments::owner_of;
+use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components, owner_of};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
 
-use super::Input;
+use super::{ColliderComponent, Input};
 use crate::behavior::{Row, Rows, Touched};
-use crate::components::collider_geometry::{self, Soup};
+use crate::components::collider_geometry::{self, claimed_by, Soup};
 use crate::math::{quat_from_euler_degrees, StableMap};
 
 /// How long a collider waits, at most, for the geometry it is made from.
@@ -71,6 +71,15 @@ pub(super) fn due(world: &World, waiting: &StableMap<Entity, Wait>) -> Vec<Entit
         .collect()
 }
 
+/// Every object with a collider that is made of what it shows. A triangle is
+/// part of the nearest one's above it, whichever of them are read now.
+fn geometry_owners(world: &World) -> HashSet<Entity> {
+    enabled_components::<ColliderComponent>(world)
+        .filter(|(_, _, collider)| collider.enabled && collider.uses_own_geometry())
+        .map(|(_, owner, _)| owner)
+        .collect()
+}
+
 /// Give the colliders made from their object's geometry that geometry, or note
 /// that they wait for it. Gathering reads every triangle under the object, so
 /// only for a collider that is new or edited: a moved one keeps the shape it has.
@@ -81,7 +90,8 @@ pub(super) fn read_geometry(
     waiting: &mut StableMap<Entity, Wait>,
 ) {
     let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
-    let mut owners: HashMap<Entity, DMat4> = HashMap::new();
+    // The objects to gather it of.
+    let mut wanted: HashMap<Entity, DMat4> = HashMap::new();
     // The rows to be given it, with their objects that are to show something.
     let mut asked: Vec<(usize, Vec<Entity>)> = Vec::new();
     for (index, row) in rows.upsert.iter_mut().enumerate() {
@@ -107,24 +117,27 @@ pub(super) fn read_geometry(
             glam::DQuat::from_xyzw(x, y, z, w).normalize(),
             DVec3::from_array(row.transform.position),
         );
-        owners.insert(row.owner, placed.inverse());
+        wanted.insert(row.owner, placed.inverse());
         asked.push((index, assets.loaded));
     }
-    if owners.is_empty() {
+    if wanted.is_empty() {
         return;
     }
     profiling::profile_scope!("Physics::ColliderGeometry");
-    let gathered: HashMap<Entity, Arc<Soup>> = collider_geometry::gather(world, &owners)
+    let owners = geometry_owners(world);
+    let gathered: HashMap<Entity, Arc<Soup>> = collider_geometry::gather(world, &owners, &wanted)
         .into_iter()
         .map(|(owner, soup)| (owner, Arc::new(soup)))
         .collect();
     for (index, loaded) in asked {
         let row = &mut rows.upsert[index];
         let soup = gathered.get(&row.owner);
+        let owner = row.owner;
+        let is_its = |object: &&Entity| claimed_by(world, &owners, **object) == Some(owner);
         // A component takes a loaded mesh in some frames later.
         let shows = |object: &Entity| soup.is_some_and(|soup| soup.shown.contains(object));
         let is_late = waiting.get(&row.instance).is_some_and(Wait::is_over);
-        if !is_late && world.asset_work_pending() && !loaded.iter().all(shows) {
+        if !is_late && world.asset_work_pending() && !loaded.iter().filter(is_its).all(shows) {
             row.waits(world, waiting, LOOK_AGAIN, false);
             continue;
         }
