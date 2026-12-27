@@ -33,6 +33,8 @@ pub struct RigEditor {
     load_error: Option<String>,
     /// The pending read of the mesh and skeleton; replaced by the next one.
     skeleton_load: Option<Task<()>>,
+    /// Bodies being generated; dropped when the mesh changes.
+    generating: Option<Task<()>>,
     focus_handle: FocusHandle,
     pub(crate) confirm: ConfirmHost,
     _subscriptions: Vec<Subscription>,
@@ -109,6 +111,7 @@ impl RigEditor {
             skeleton: None,
             load_error: None,
             skeleton_load: None,
+            generating: None,
             focus_handle: cx.focus_handle(),
             confirm: ConfirmHost::new(cx),
             _subscriptions: vec![id_subscription, follow],
@@ -122,6 +125,7 @@ impl RigEditor {
     fn reload_skeleton(&mut self, cx: &mut Context<Self>) {
         self.skeleton = None;
         self.skeleton_load = None;
+        self.generating = None;
         let path = self.doc.read(cx).path().map(PathBuf::from);
         let Some(path) = path else {
             self.load_error = Some(rust_i18n::t!("Physics.Rig.SaveFirst").to_string());
@@ -161,22 +165,37 @@ impl RigEditor {
             return;
         };
         let mesh_id = self.doc.read(cx).asset().skeletal_mesh.clone();
-        match load_skeleton_for_mesh(&path, &mesh_id) {
-            Ok((_, skeleton)) => {
-                let skeleton = skeleton.skeleton();
-                let id = mesh_id.clone();
-                self.doc.update(cx, |doc, cx| {
-                    doc.edit("Physics.Edit.GenerateBodies", None, cx, |asset| {
-                        let extra = std::mem::take(&mut asset.extra);
-                        *asset = SkeletalPhysicsAsset::from_skeleton(id, &skeleton);
-                        asset.extra = extra;
-                    });
-                });
-                self.skeleton = Some(skeleton);
-                self.load_error = duplicate_asset_diagnostic(&path, &mesh_id);
-            }
-            Err(error) => self.load_error = Some(error),
-        }
+        self.load_error = Some(rust_i18n::t!("Physics.Rig.LoadingSkeleton").to_string());
+        self.generating = Some(cx.in_task(
+            TaskDescription::new("Generate rig bodies", "assets", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Reading the mesh and skeleton");
+                let skeleton = load_skeleton_for_mesh(&path, &mesh_id)
+                    .map(|(_, skeleton)| skeleton.skeleton());
+                skeleton.map(|skeleton| {
+                    ctx.set_phase("Looking for duplicate physics assets");
+                    let warning = duplicate_asset_diagnostic(&path, &mesh_id);
+                    (mesh_id, skeleton, warning)
+                })
+            },
+            |this, loaded, cx| {
+                match loaded {
+                    Ok((id, skeleton, warning)) => {
+                        this.doc.update(cx, |doc, cx| {
+                            doc.edit("Physics.Edit.GenerateBodies", None, cx, |asset| {
+                                let extra = std::mem::take(&mut asset.extra);
+                                *asset = SkeletalPhysicsAsset::from_skeleton(id, &skeleton);
+                                asset.extra = extra;
+                            });
+                        });
+                        this.skeleton = Some(skeleton);
+                        this.load_error = warning;
+                    }
+                    Err(error) => this.load_error = Some(error),
+                }
+                cx.notify();
+            },
+        ));
         cx.notify();
     }
 
