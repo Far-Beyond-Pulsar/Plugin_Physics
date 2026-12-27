@@ -180,10 +180,14 @@ impl Sources {
         way: Vec3,
         reach: f32,
         filter: &'a Filter,
+        hulls: &'a [Entity],
     ) -> impl Iterator<Item = Hit> + 'a {
         let on = self.layers & filter.layers.0 != 0;
+        // A hull that is another plugin's geometry is not met from inside
+        // either.
         let passes = move |object: Option<Entity>| {
-            on && !object.is_some_and(|object| filter.ignore.contains(&object))
+            on && !object
+                .is_some_and(|object| filter.ignore.contains(&object) || hulls.contains(&object))
         };
         let line = pulsar_solids::Ray {
             from: ray.origin,
@@ -359,7 +363,7 @@ impl Snapshot {
             })
             .min_by(nearer);
         let reach = met.as_ref().map_or(ray.length, |hit| hit.distance);
-        let beyond = self.sources.hits(ray, direction, reach, filter);
+        let beyond = self.sources.hits(ray, direction, reach, filter, &hulls);
         met.into_iter().chain(beyond).min_by(nearer)
     }
 
@@ -386,7 +390,10 @@ impl Snapshot {
                     }),
             );
         }
-        for hit in self.sources.hits(ray, direction, ray.length, filter) {
+        for hit in self
+            .sources
+            .hits(ray, direction, ray.length, filter, &hulls)
+        {
             // Near something that moves it is a collider as well.
             let known = |other: &Hit| {
                 other.found.object == hit.found.object && other.distance <= hit.distance + SAME
