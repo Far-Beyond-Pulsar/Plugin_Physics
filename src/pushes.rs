@@ -58,13 +58,15 @@ fn one(sim: &mut Sim, push: &Push, seconds: f32) {
     if !amount.is_finite() || push.point.is_some_and(|point| !point.is_finite()) {
         return;
     }
-    let amount = vector(amount.to_array());
+    let group = Group::of(body.user_data);
+    // Asked in the world's axes.
+    let amount = sim.space.into_axes(group, vector(amount.to_array()));
     match (push.kind, push.point) {
         (PushKind::TorqueImpulse(_) | PushKind::Torque(_), _) => {
             body.apply_torque_impulse(amount, true);
         }
         (_, Some(point)) => {
-            let point = sim.space.local(Group::of(body.user_data), point);
+            let point = sim.space.local(group, point);
             body.apply_impulse_at_point(amount, point, true);
         }
         (_, None) => body.apply_impulse(amount, true),

@@ -175,6 +175,9 @@ pub struct Touched<'a> {
     pub removed: Vec<Entity>,
     /// Entities whose `ComponentOwner` changed (enabled, disabled, moved).
     pub relinked: &'a [Entity],
+    /// Objects given another parent. Watched only in a world with a physics
+    /// grid.
+    pub reparented: &'a [Entity],
     /// Objects whose `Transform` something other than physics changed.
     pub moved: &'a HashSet<Entity>,
 }
@@ -185,6 +188,7 @@ impl Touched<'_> {
             && self.changed.is_empty()
             && self.removed.is_empty()
             && self.relinked.is_empty()
+            && self.reparented.is_empty()
             && self.moved.is_empty()
     }
 }

@@ -10,7 +10,7 @@ use pulsar_scenedb::Entity;
 use rapier3d::prelude::*;
 
 use crate::groups::Layers;
-use crate::math::{array, single, vector};
+use crate::math::{array, vector};
 use crate::queries::Snapshot;
 use crate::sim::Sim;
 use crate::space::{Group, Space};
@@ -91,15 +91,17 @@ fn apply(sim: &mut Sim, push: &StepPush) {
     {
         return;
     }
-    let impulse = vector(push.impulse.to_array());
+    let group = Group::of(body.user_data);
+    let impulse = sim.space.into_axes(group, vector(push.impulse.to_array()));
+    let twist = sim.space.into_axes(group, vector(push.twist.to_array()));
     match push.point {
         Some(point) => {
-            let point = sim.space.local(Group::of(body.user_data), point);
+            let point = sim.space.local(group, point);
             body.apply_impulse_at_point(impulse, point, push.wake);
         }
         None => body.apply_impulse(impulse, push.wake),
     }
-    body.apply_torque_impulse(vector(push.twist.to_array()), push.wake);
+    body.apply_torque_impulse(twist, push.wake);
 }
 
 /// Gives the driven bodies this step's gravity at once, as they got their
@@ -115,10 +117,8 @@ fn fall_first(sim: &mut Sim, seconds: f32) {
         if !body.is_dynamic() || body.is_sleeping() {
             continue;
         }
-        let at = sim
-            .space
-            .world(Group::of(body.user_data), body.center_of_mass());
-        let weight = single(sim.gravity.at(at)) * (body.mass() * body.gravity_scale());
+        let pull = sim.pull_at(Group::of(body.user_data), body.center_of_mass());
+        let weight = pull * (body.mass() * body.gravity_scale());
         sim.push(handle, -weight, false);
         if let Some(body) = sim.bodies.get_mut(handle) {
             body.apply_impulse(weight * seconds, false);
@@ -188,9 +188,21 @@ impl StepScene for Scene<'_> {
             (0.0, Mat3::ZERO)
         };
         let group = Group::of(body.user_data);
+        // In the world's axes; in a grid, velocities stay relative to it.
+        let (linear, angular, inverse_inertia) = if group.is_grid() {
+            let turn = quat(&self.space.turn(group));
+            let axes = Mat3::from_quat(turn);
+            (
+                turn * linear,
+                turn * angular,
+                axes * inverse_inertia * axes.transpose(),
+            )
+        } else {
+            (linear, angular, inverse_inertia)
+        };
         Some(BodyState {
             position: self.space.world(group, body.translation()),
-            rotation: quat(body.rotation()),
+            rotation: quat(&(self.space.turn(group) * *body.rotation())),
             center_of_mass: self.space.world(group, body.center_of_mass()),
             linear,
             angular,

@@ -44,6 +44,8 @@ component_events!(
     AIRBORNE,
     BODY_ENTERED,
     BODY_EXITED,
+    GRID_ENTERED,
+    GRID_LEFT,
 );
 
 /// The simulation: one world-wide system a frame, after the component
@@ -82,6 +84,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             actor: Some(ActorTable::of_world::<ForceFieldComponent>()),
             ..ClassSpec::default()
         })
+        .class::<PhysicsGridComponent>(ClassSpec {
+            actor: Some(ActorTable::of_world::<PhysicsGridComponent>()),
+            ..ClassSpec::default()
+        })
         .class::<legacy::PhysicsComponent>(ClassSpec::default())
         // Levels that carry it still load; nobody adds another beside
         // `RigidBodyComponent`.
@@ -97,6 +103,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             name: "physics.contacts",
         },
     );
+
+    // The rigs' physics assets, read before Play so that no tick waits for them.
+    p.add(engine_backend::scene::game_hooks::GameSessionPrepare {
+        origin: p.origin(),
+        name: "physics.skeletal_assets",
+        prepare: crate::components::skeletal_rig::scan_ahead,
+    });
 
     // A level switch ends the level's simulation; the next one starts with
     // the new level's gravity.
@@ -254,6 +267,7 @@ mod tests {
             JOINT_CLASS_NAME,
             CHARACTER_CONTROLLER_CLASS_NAME,
             FORCE_FIELD_CLASS_NAME,
+            PHYSICS_GRID_CLASS_NAME,
             "PhysicsComponent",
             "RigidbodyComponent",
         ] {

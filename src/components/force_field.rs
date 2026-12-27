@@ -13,6 +13,7 @@ use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, 
 use crate::declare_events;
 use crate::math::{array, length, single, vector};
 use crate::sim::Sim;
+use crate::space::Group;
 use glam::DVec3;
 
 /// The class name scripts and level files use.
@@ -207,7 +208,10 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
             if !body.is_dynamic() {
                 continue;
             }
-            let (at, velocity) = (sim.at(body).position, array(body.linvel()));
+            // In the world's axes, as fields are.
+            let group = Group::of(body.user_data);
+            let velocity = array(sim.space.out_axes(group, body.linvel()));
+            let at = sim.at(body).position;
             let on = body
                 .colliders()
                 .iter()
@@ -256,7 +260,11 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
         }
         state.inside = inside;
         for (handle, force) in forces {
-            sim.push(handle, vector(force), true);
+            let group = sim.bodies.get(handle).map(|body| Group::of(body.user_data));
+            let force = sim
+                .space
+                .into_axes(group.unwrap_or(Group::HOME), vector(force));
+            sim.push(handle, force, true);
         }
     });
 }
