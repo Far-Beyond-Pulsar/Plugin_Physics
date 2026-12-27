@@ -15,6 +15,7 @@ use crate::assets::material::{PhysicsMaterial, PRESETS};
 use crate::editors::common::document::Status;
 use crate::editors::layers::LayersEditor;
 use crate::editors::material::MaterialEditor;
+use crate::editors::rig::RigEditor;
 
 fn temp_file(name: &str, content: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("physics_editor_ui_{}_{name}", std::process::id()));
@@ -112,6 +113,7 @@ fn the_material_editor_renders_edits_undoes_and_saves(cx: &mut TestAppContext) {
         d.edit("Change density", None, cx, |m| m.density = 2500.0)
     });
     doc.update(cx, |d, cx| d.save(cx));
+    ui_common::document_io::wait_for_writes();
     draw(cx);
     assert!(!unsaved(&editor, cx));
     assert_eq!(
@@ -183,6 +185,7 @@ fn an_unreadable_material_is_protected_until_the_user_starts_over(cx: &mut TestA
     assert!(doc.read_with(cx, |d, _| d.unreadable().is_none()));
     assert!(editor.read_with(cx, |e, cx| e.tab_unsaved(cx)));
     doc.update(cx, |d, cx| d.save(cx));
+    ui_common::document_io::wait_for_writes();
     assert!(std::fs::read_to_string(&path).unwrap().contains("friction"));
 }
 
@@ -287,6 +290,7 @@ fn the_layers_editor_renders_and_every_edit_redraws_cleanly(cx: &mut TestAppCont
     doc.update(cx, |d, cx| d.edit("Empty", None, cx, |s| s.layers.clear()));
     draw(cx);
     doc.update(cx, |d, cx| d.save(cx));
+    ui_common::document_io::wait_for_writes();
     let text = std::fs::read_to_string(&path).unwrap();
     assert!(text.contains("\"layers\": []"), "{text}");
 }
@@ -374,4 +378,33 @@ fn reverting_unsaved_edits_asks_first(cx: &mut TestAppContext) {
     draw(cx);
     assert!(!doc.read_with(cx, |d, _| d.is_dirty()));
     assert_eq!(doc.read_with(cx, |d, _| d.asset().friction), 0.9);
+}
+
+#[gpui::test]
+fn generated_bodies_never_replace_an_edit_made_meanwhile(cx: &mut TestAppContext) {
+    cx.update(ui::init);
+    let path = temp_file("dummy.physasset", "{}");
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| RigEditor::new(path.clone(), None, window, cx));
+    draw(cx);
+    let doc = editor.update(cx, |e, _| e.doc.clone());
+
+    let asked_for = doc.read_with(cx, |d, _| d.asset().clone());
+    doc.update(cx, |d, cx| {
+        d.edit("Physics.Edit.ChangeShape", None, cx, |a| a.version = 2)
+    });
+    assert!(!editor.update(cx, |e, cx| e.replace_bodies(
+        &asked_for,
+        |a| a.version = 9,
+        cx
+    )));
+    assert_eq!(doc.read_with(cx, |d, _| d.asset().version), 2);
+
+    let asked_for = doc.read_with(cx, |d, _| d.asset().clone());
+    assert!(editor.update(cx, |e, cx| e.replace_bodies(
+        &asked_for,
+        |a| a.version = 9,
+        cx
+    )));
+    assert_eq!(doc.read_with(cx, |d, _| d.asset().version), 9);
 }

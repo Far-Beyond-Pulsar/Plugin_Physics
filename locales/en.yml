@@ -257,6 +257,7 @@ Physics.Combine.MaxHint: "The higher of the two: the grippier / bouncier surface
 Physics.Rig.MeshPlaceholder: Skeletal mesh asset ID
 Physics.Rig.SaveFirst: Save the physics asset inside the project first
 Physics.Rig.LoadingSkeleton: Loading skeleton…
+Physics.Rig.GenerateDropped: "The asset changed while bodies were generated, so the result was dropped. Generate again."
 Physics.Rig.BodyCount: "%{count} bodies"
 Physics.Rig.JointCount: "%{count} joints"
 Physics.Rig.ShrinkTip: Shrink collider

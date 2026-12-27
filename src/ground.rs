@@ -698,6 +698,19 @@ impl Ground {
         }
     }
 
+    /// `handle` is near no ground any more. Before its group changes.
+    pub fn forget(&mut self, sim: &Sim, handle: RigidBodyHandle) {
+        let near: Vec<_> = self
+            .near
+            .keys()
+            .filter(|(body, _)| *body == handle)
+            .copied()
+            .collect();
+        for near in near {
+            self.leave(sim, near);
+        }
+    }
+
     fn leave(&mut self, sim: &Sim, near: (RigidBodyHandle, u32)) {
         let (handle, source) = near;
         let Some(left) = self.near.remove(&near) else {
@@ -983,7 +996,10 @@ const NOWHERE: Region = Region {
 /// bodies go where they are told.
 fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
     sim.bodies.get(handle).is_some_and(|body| {
-        body.is_enabled() && (body.is_dynamic() || sim.walking.contains_key(&handle))
+        body.is_enabled()
+            && (body.is_dynamic() || sim.walking.contains_key(&handle))
+            // What is in a physics grid stands on the grid's object.
+            && !Group::of(body.user_data).is_grid()
     })
 }
 

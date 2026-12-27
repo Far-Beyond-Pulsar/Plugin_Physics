@@ -1976,6 +1976,211 @@
       "methods": []
     },
     {
+      "name": "PhysicsGridComponent",
+      "properties": [
+        {
+          "name": "center",
+          "display_name": "Center",
+          "category": "Volume",
+          "type": "[f32; 3]"
+        },
+        {
+          "name": "enabled",
+          "display_name": "Enabled",
+          "category": "Volume",
+          "type": "bool"
+        },
+        {
+          "name": "gravity",
+          "display_name": "Gravity",
+          "category": "Gravity",
+          "type": "GridGravity"
+        },
+        {
+          "name": "gravity_vector",
+          "display_name": "Gravity Vector",
+          "category": "Gravity",
+          "type": "[f32; 3]"
+        },
+        {
+          "name": "half_extents",
+          "display_name": "Half Extents",
+          "category": "Volume",
+          "type": "[f32; 3]"
+        },
+        {
+          "name": "margin",
+          "display_name": "Margin",
+          "category": "Volume",
+          "type": "f32"
+        }
+      ],
+      "methods": [
+        {
+          "name": "get_center",
+          "display_name": "Get Center",
+          "category": "Volume",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_enabled",
+          "display_name": "Get Enabled",
+          "category": "Volume",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_gravity",
+          "display_name": "Get Gravity",
+          "category": "Gravity",
+          "params": [],
+          "return_type": "GridGravity",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_gravity_vector",
+          "display_name": "Get Gravity_vector",
+          "category": "Gravity",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_half_extents",
+          "display_name": "Get Half_extents",
+          "category": "Volume",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_margin",
+          "display_name": "Get Margin",
+          "category": "Volume",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_center",
+          "display_name": "Set Center",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_enabled",
+          "display_name": "Set Enabled",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_gravity",
+          "display_name": "Set Gravity",
+          "category": "Gravity",
+          "params": [
+            {
+              "name": "value",
+              "type": "GridGravity"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_gravity_vector",
+          "display_name": "Set Gravity_vector",
+          "category": "Gravity",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_half_extents",
+          "display_name": "Set Half_extents",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_margin",
+          "display_name": "Set Margin",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        }
+      ]
+    },
+    {
       "name": "RigidBodyComponent",
       "properties": [
         {

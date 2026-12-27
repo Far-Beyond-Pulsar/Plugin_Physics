@@ -113,18 +113,23 @@ impl ColliderSolids {
                     let bounds = collider.shape().compute_local_aabb();
                     let (half, pose) = (bounds.half_extents(), collider.position());
                     let centre = pose * bounds.center();
-                    let axis = |v: Vector| {
+                    let local_axis = |v: Vector| {
                         let v = pose.rotation * v;
                         Vec3::new(v.x, v.y, v.z)
                     };
+                    let group = Group::of(collider.user_data);
+                    let axis = |v: Vec3| {
+                        let v = sim.space.out_axes(group, Vector::new(v.x, v.y, v.z));
+                        Vec3::new(v.x, v.y, v.z)
+                    };
+                    let half = [
+                        axis(local_axis(Vector::new(half.x, 0.0, 0.0))),
+                        axis(local_axis(Vector::new(0.0, half.y, 0.0))),
+                        axis(local_axis(Vector::new(0.0, 0.0, half.z))),
+                    ];
                     Mover {
-                        centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into())
-                            + sim.space.shift(Group::of(collider.user_data)),
-                        half: [
-                            axis(Vector::new(half.x, 0.0, 0.0)),
-                            axis(Vector::new(0.0, half.y, 0.0)),
-                            axis(Vector::new(0.0, 0.0, half.z)),
-                        ],
+                        centre: sim.space.world(group, centre),
+                        half,
                         surface: surface_of(sim, handle),
                     }
                 }),
@@ -134,7 +139,11 @@ impl ColliderSolids {
     /// Takes over what is fixed in `sim` now.
     pub fn note(&self, sim: &Sim) {
         let fixed = |collider: &Collider| {
-            is_solid(collider) && body_of(sim, collider).is_none_or(RigidBody::is_fixed)
+            is_solid(collider)
+                && body_of(sim, collider).is_none_or(RigidBody::is_fixed)
+                // What stands in a physics grid turns with it, which others
+                // are not told: they do not see it.
+                && !Group::of(collider.user_data).is_grid()
         };
         let state = &mut *self.state();
         let State {

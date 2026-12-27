@@ -67,15 +67,18 @@ use pulsar_scenedb::{
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::Placement;
+use pulsar_world_registry::pulsar_scene_model::components::Parent;
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
+use crate::components::PhysicsGridComponent;
 use crate::floating::Floating;
 use crate::ground::Sources;
 use crate::groups::Layers;
 use crate::handle::Handle;
-use crate::math::euler_degrees_from_quat;
+use crate::math::{euler_degrees_from_quat, At};
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
 use crate::queries::Snapshot;
@@ -182,6 +185,8 @@ struct Streams {
     /// One cursor per behavior, in `behaviors()` order.
     components: Vec<ChangeCursor>,
     links: Option<ChangeCursor>,
+    /// Who was given another parent: opened once there is a physics grid.
+    parents: Option<ChangeCursor>,
     transforms: Option<ChangeCursor>,
     /// The `Transform` physics last wrote per object.
     self_writes: HashMap<Entity, TransformValue>,
@@ -793,12 +798,48 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
     if streams.rides.is_empty() {
         return;
     }
-    let frames: HashMap<Entity, Placement> = solids
+    let mut frames: HashMap<Entity, Placement> = solids
         .iter()
         .filter_map(|(_, placed)| Some((placed.of?.object, placed.source.frame()?)))
         .collect();
+    let ships: Vec<Entity> = world
+        .query::<(&PhysicsGridComponent, &ComponentOwner)>()
+        .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
+        .map(|(_, (_, link))| link.entity())
+        .collect();
     let written = &mut streams.self_writes;
-    streams.rides.retain(|&owner, riding| {
+    // Ground first: a grid's object may ride it.
+    let in_grid = |ground: &Entity| ships.contains(ground);
+    ride_along(
+        world,
+        &mut streams.rides,
+        written,
+        moved,
+        &frames,
+        |ground| !in_grid(ground),
+    );
+    for &ship in &ships {
+        if let Some(at) = world_transform_of(world, ship) {
+            frames.insert(ship, At::of(&at).into());
+        }
+    }
+    ride_along(world, &mut streams.rides, written, moved, &frames, in_grid);
+}
+
+/// Put what rides on one of the grounds `these` where that ground's frame has
+/// it, and forget those that have no frame or were moved.
+fn ride_along(
+    world: &mut World,
+    rides: &mut HashMap<Entity, Riding>,
+    written: &mut HashMap<Entity, TransformValue>,
+    moved: &HashSet<Entity>,
+    frames: &HashMap<Entity, Placement>,
+    these: impl Fn(&Entity) -> bool,
+) {
+    rides.retain(|&owner, riding| {
+        if !these(&riding.ride.ground) {
+            return true;
+        }
         let Some(ground) = frames.get(&riding.ride.ground) else {
             return false;
         };
@@ -839,6 +880,19 @@ fn read_parts(
         }
     }
 
+    // What a grid holds is what is under its object. A level without a grid
+    // pays nothing for this, and a grid that appears reads all there is.
+    let mut reparented = Vec::new();
+    if let Some(cursor) = streams.parents.as_mut() {
+        streams.scratch.clear();
+        match world.read_changes(cursor, &mut streams.scratch) {
+            ChangeRead::Overflowed => rescan = true,
+            ChangeRead::Complete => reparented.extend(streams.scratch.iter().map(|c| c.entity)),
+        }
+    } else if world.query::<&PhysicsGridComponent>().next().is_some() {
+        streams.parents = Some(world.open_change_cursor::<Parent>());
+    }
+
     let mut parts = Vec::new();
     for (index, behavior) in behaviors().iter().enumerate() {
         let mut touched = Touched {
@@ -846,6 +900,7 @@ fn read_parts(
             changed: Vec::new(),
             removed: Vec::new(),
             relinked: &links,
+            reparented: &reparented,
             moved,
         };
         streams.scratch.clear();
@@ -958,11 +1013,12 @@ mod tests {
     use super::*;
     use crate::components::{
         BodyType, CharacterControllerComponent, ColliderComponent, JointComponent, JointKind,
-        RigidBodyComponent,
+        PhysicsGridComponent, RigidBodyComponent,
     };
     use pulsar_events::gamma::{Channel, DynValue, SubscribeOptions};
     use pulsar_scenedb::Component;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
+    use pulsar_world_registry::pulsar_scene_model::{SceneWorldExt, SpawnObject};
     use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
     use std::sync::atomic::AtomicUsize;
 
@@ -1053,6 +1109,57 @@ mod tests {
         assert!(load(&world, body).position[0] > 1.0e6);
         assert_eq!(load(&world, walker).position, [5.0, 0.0, 1.0]);
         assert_eq!(streams.rides.len(), 1);
+    }
+
+    /// A scene object, as one of the hierarchy.
+    fn placed(world: &mut World, position: [f64; 3], parent: Option<Entity>) -> Entity {
+        let transform = TransformValue {
+            position,
+            ..TransformValue::default()
+        };
+        let spec = SpawnObject::new("test")
+            .with_parent(parent)
+            .with_transform(transform);
+        world.spawn_object(spec).unwrap()
+    }
+
+    /// Through SceneDB: a ship moved by its transform, with a floor under it
+    /// in the hierarchy, takes a box along.
+    #[test]
+    fn a_box_in_a_physics_grid_goes_with_the_object() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let ship = placed(&mut world, [0.0; 3], None);
+        attach(&mut world, ship, PhysicsGridComponent::default());
+        let floor = placed(&mut world, [0.0, -0.5, 0.0], Some(ship));
+        let mut slab = ColliderComponent::default();
+        slab.half_extents = [5.0, 0.5, 10.0];
+        attach(&mut world, floor, slab);
+        let crate_ = placed(&mut world, [1.0, 2.0, 0.0], None);
+        attach(&mut world, crate_, ColliderComponent::default());
+        attach(&mut world, crate_, RigidBodyComponent::default());
+        run(&mut world, &mut state, &hub, 2.0);
+        assert!(
+            (y(&world, crate_) - 0.5).abs() < 0.02,
+            "{}",
+            y(&world, crate_)
+        );
+
+        let at = |world: &World, e| world.get::<Transform>(e).unwrap().load();
+        let mut speed = 0.0;
+        for frame in 0..180 {
+            speed += 0.5;
+            let mut value = at(&world, ship);
+            value.position[0] += if frame == 90 { 1.0e5 } else { speed / 60.0 };
+            *world.get_mut::<Transform>(ship).unwrap().get_mut() = value;
+            run(&mut world, &mut state, &hub, 1.0 / 60.0);
+            let (ship, crate_) = (at(&world, ship), at(&world, crate_));
+            let off = crate_.position[0] - ship.position[0] - 1.0;
+            assert!(off.abs() < 0.05, "frame {frame}: {off} m");
+            assert!((crate_.position[1] - 0.5).abs() < 0.02, "frame {frame}");
+        }
+        // The interior is the hierarchy's to move: physics does not write it.
+        assert_eq!(at(&world, floor).position, [0.0, -0.5, 0.0]);
     }
 
     fn slab(world: &mut World) -> Entity {

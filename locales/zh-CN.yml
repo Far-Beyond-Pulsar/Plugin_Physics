@@ -257,6 +257,7 @@ Physics.Combine.MaxHint: 取较大值：抓地力更强或更弹的表面生效
 Physics.Rig.MeshPlaceholder: 骨骼网格资源 ID
 Physics.Rig.SaveFirst: 请先将物理资源保存到项目中
 Physics.Rig.LoadingSkeleton: 正在加载骨架…
+Physics.Rig.GenerateDropped: "生成刚体期间资源发生了更改，因此结果已丢弃。请重新生成。"
 Physics.Rig.BodyCount: "%{count} 个刚体"
 Physics.Rig.JointCount: "%{count} 个关节"
 Physics.Rig.ShrinkTip: 缩小碰撞体

@@ -166,6 +166,28 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
 it names (separated by commas); empty is every body.
 
+### PhysicsGridComponent
+
+A moving interior: a ship, a train, a lift. What is in the box it names
+(`center`, `half_extents`, in the object's axes) is simulated as if the object
+stood still, and goes with it however it moves.
+
+- **Interior** is what is under the grid's object in the hierarchy: its
+  colliders, and its rigid bodies wherever the box ends, so doors and lifts
+  work. A kinematic one goes where its `Transform` (relative to its parent)
+  says. The object's own colliders and body are the hull and stay outside.
+- **Contents** are dynamic bodies that are not under it in the hierarchy, and
+  characters. They enter at the box and leave `margin` metres outside it.
+  Characters driven or mirrored over a network are contents like any other.
+- `gravity` is `Own` (`gravity_vector`, in the object's axes), `Outer` (what
+  pulls where the object is) or `Weightless`.
+- `linear_velocity`, `angular_velocity` and `desired_velocity` of what is
+  aboard are relative to the grid, in world axes.
+- Its events are `entered` and `left`, with the body's object as `other`.
+
+Not yet: nested grids, joined bodies or ragdolls aboard (they stay outside),
+water, moving ground, and interiors seen by other plugins as solid ground. The inertia of the grid's motion is not felt inside.
+
 ## Asset types
 
 | Asset | Extension | Contents |
@@ -309,6 +331,9 @@ Scripts and Blueprints have the same under **Physics**:
 | `physics::sweep_sphere(start, end, radius, layers, ignore)` | as `raycast`, for a moving sphere |
 | `physics::overlap_sphere(center, radius, layers, ignore)`, `overlap_box(center, size, ..)` | the objects in it |
 | `physics::radial_impulse(center, radius, impulse, layers, ignore)` | a blast: pushes dynamic bodies away |
+| `physics::grid_of(object)`, `grid_at(point)` | the object of the physics grid something is in |
+| `physics::to_grid(grid, point)`, `from_grid(grid, point)` | a point in the axes of a grid's object, and back |
+| `physics::to_grid_direction(grid, point)`, `from_grid_direction` | the same for a direction |
 | `RigidBodyComponent` `add_impulse`, `add_impulse_at`, `add_torque_impulse` | change the velocity at once, by the impulse divided by the mass |
 | `RigidBodyComponent` `add_force`, `add_force_at`, `add_torque` | push for this frame; call every frame to keep pushing |
 
@@ -549,11 +574,13 @@ stops with the last component and with the session.
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
 - Object scale and parent transforms are ignored; bodies use the object's
-  own `Transform`. So a still body is not part of a planet that moves.
+  own `Transform` (except under a physics grid's object). So a still body is
+  not part of a planet that moves.
 - On ground that goes at hundreds of metres a second, or turns once in a few
   minutes, bodies creep by up to a few centimetres a second and never sleep.
-- A piloted character's stands are places in the world, so going back to one on
-  ground that has moved since puts it beside where it stood.
+- A piloted character's stands outside a physics grid are places in the world,
+  so going back to one on ground that has moved since puts it beside where it
+  stood.
 - `push_dynamic_bodies` on the character controller is not implemented.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
@@ -571,6 +598,7 @@ stops with the last component and with the session.
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
+| `src/grids.rs` | Physics grids: their frames, and what crosses into and out of them |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |
