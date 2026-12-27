@@ -14,7 +14,7 @@ mod force_field;
 mod joint;
 pub mod legacy;
 mod rigid_body;
-mod skeletal_rig;
+pub(crate) mod skeletal_rig;
 
 #[cfg(test)]
 pub(crate) use character_controller::character_tests;

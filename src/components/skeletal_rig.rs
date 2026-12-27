@@ -9,10 +9,11 @@
 //! exists.
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::{LazyLock, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+use editor_task_queue::{TaskDescription, TaskDuration};
 use helio_component::skinning::{
     mesh_pose_access, skeletal_pose_access, SkeletalPose, SkeletalPoseAccess,
 };
@@ -98,67 +99,138 @@ fn read_from(access: &SkeletalPoseAccess, world: &mut World, touched: &Touched) 
     }))
 }
 
+/// The project's physics assets, by the mesh each names.
+type Assets = HashMap<String, SkeletalPhysicsAsset>;
+
+/// How long a scan is answered from before the files are read again.
+const RESCAN_AFTER: Duration = Duration::from_secs(1);
+
+struct Scanned {
+    root: PathBuf,
+    at: Instant,
+    assets: Arc<Assets>,
+}
+
 #[derive(Default)]
 struct AssetCache {
-    entries: HashMap<(PathBuf, String), (Instant, Option<SkeletalPhysicsAsset>)>,
+    scanned: Option<Scanned>,
+    rescanning: bool,
     warned_ambiguous: HashSet<(PathBuf, String)>,
 }
 
 static ASSETS: LazyLock<Mutex<AssetCache>> = LazyLock::new(|| Mutex::new(AssetCache::default()));
 
-fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
-    let root = PathBuf::from(engine_state::get_project_path()?);
-    let key = (root.clone(), mesh_id.to_owned());
-    let mut cache = ASSETS.lock().ok()?;
-    if let Some((checked, asset)) = cache.entries.get(&key) {
-        if checked.elapsed() < Duration::from_secs(1) {
-            return asset.clone();
-        }
+/// Read every `.physasset` of the project at `root`. A mesh more than one
+/// file names gets no rig.
+fn scan(root: &Path) -> Assets {
+    let Some(index) = engine_fs::open_project_file_index(root).ok().flatten() else {
+        return Assets::new();
+    };
+    let Ok(files) = index.query(&engine_fs::FileIndexQuery {
+        extension: Some("physasset".to_owned()),
+        sort: engine_fs::FileIndexSort::Path,
+        ..Default::default()
+    }) else {
+        return Assets::new();
+    };
+    let mut found: HashMap<String, Vec<(PathBuf, SkeletalPhysicsAsset)>> = HashMap::new();
+    for file in files {
+        let path = index
+            .project_root()
+            .join(file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let Ok(bytes) = engine_fs::virtual_fs::read_file(&path) else {
+            continue;
+        };
+        let Ok(asset) = serde_json::from_slice::<SkeletalPhysicsAsset>(&bytes) else {
+            continue;
+        };
+        found
+            .entry(asset.skeletal_mesh.as_str().to_owned())
+            .or_default()
+            .push((path, asset));
     }
-
-    let asset = (|| {
-        let index = engine_fs::open_project_file_index(&root).ok().flatten()?;
-        let files = index
-            .query(&engine_fs::FileIndexQuery {
-                extension: Some("physasset".to_owned()),
-                sort: engine_fs::FileIndexSort::Path,
-                ..Default::default()
-            })
-            .ok()?;
-        let mut matching = None;
-        let mut matching_paths = Vec::new();
-        for file in files {
-            let path = index
-                .project_root()
-                .join(file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            let Ok(bytes) = engine_fs::virtual_fs::read_file(&path) else {
-                continue;
-            };
-            let Ok(candidate) = serde_json::from_slice::<SkeletalPhysicsAsset>(&bytes) else {
-                continue;
-            };
-            if candidate.skeletal_mesh.as_str() == mesh_id {
-                matching_paths.push(path);
-                if matching.is_none() {
-                    matching = Some(candidate);
-                }
-            }
-        }
-        if matching_paths.len() > 1 {
-            if cache.warned_ambiguous.insert(key.clone()) {
+    let mut assets = Assets::new();
+    let Ok(mut cache) = ASSETS.lock() else {
+        return assets;
+    };
+    for (mesh_id, mut files) in found {
+        let key = (root.to_path_buf(), mesh_id.clone());
+        if files.len() > 1 {
+            if cache.warned_ambiguous.insert(key) {
+                let paths: Vec<_> = files.iter().map(|(path, _)| path).collect();
                 tracing::warn!(
                     mesh_id,
-                    paths = ?matching_paths,
+                    ?paths,
                     "multiple .physasset files reference this skeletal mesh; skipping physics rig"
                 );
             }
-            return None;
+            continue;
         }
         cache.warned_ambiguous.remove(&key);
-        matching
-    })();
-    cache.entries.insert(key, (Instant::now(), asset.clone()));
-    asset
+        if let Some((_, asset)) = files.pop() {
+            assets.insert(mesh_id, asset);
+        }
+    }
+    assets
+}
+
+/// Scan `root` and answer [`load_asset`] from it. Reads the disk.
+fn scan_into_cache(root: PathBuf) -> Arc<Assets> {
+    let assets = Arc::new(scan(&root));
+    if let Ok(mut cache) = ASSETS.lock() {
+        cache.scanned = Some(Scanned {
+            root,
+            at: Instant::now(),
+            assets: assets.clone(),
+        });
+    }
+    assets
+}
+
+/// Read the physics assets before a Play session starts, off the thread that
+/// ticks it (`GameSessionPrepare`).
+pub(crate) fn scan_ahead(project_root: &Path) {
+    scan_into_cache(project_root.to_path_buf());
+}
+
+/// The physics asset of a mesh. Asked for on every tick the mesh moves: a
+/// scan older than [`RESCAN_AFTER`] still answers while the files are read
+/// again, in a task when this is the UI thread (Play in the editor).
+fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
+    let root = PathBuf::from(engine_state::get_project_path()?);
+    let mut cache = ASSETS.lock().ok()?;
+    let scanned = cache
+        .scanned
+        .as_ref()
+        .filter(|scanned| scanned.root == root)
+        .map(|scanned| (scanned.assets.clone(), scanned.at.elapsed()));
+    let assets = match scanned {
+        Some((assets, age)) if age < RESCAN_AFTER => assets,
+        Some((assets, _)) if editor_task_queue::on_ui_thread() => {
+            if !cache.rescanning {
+                cache.rescanning = true;
+                drop(cache);
+                editor_task_queue::global().submit(
+                    TaskDescription::new("Read physics assets", "physics", TaskDuration::Short),
+                    move |_| {
+                        scan_into_cache(root);
+                        if let Ok(mut cache) = ASSETS.lock() {
+                            cache.rescanning = false;
+                        }
+                        Ok::<(), String>(())
+                    },
+                );
+            }
+            assets
+        }
+        // Nothing read for this project yet (or off the UI thread, where
+        // reading now is fine).
+        _ => {
+            drop(cache);
+            scan_into_cache(root)
+        }
+    };
+    assets.get(mesh_id).cloned()
 }
 
 struct TrackedRig {
@@ -648,5 +720,50 @@ inventory::submit! {
         after_steps: Some(after_steps),
         every_run: None,
         write_back: Some(write_back),
+    }
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+
+    #[test]
+    fn a_tick_on_the_ui_thread_answers_from_what_was_read_ahead() {
+        engine_state::EngineContext::new().set_global();
+        let dir = std::env::temp_dir().join(format!("physasset_cache_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = dir.canonicalize().unwrap();
+        let asset = SkeletalPhysicsAsset::default();
+        let mesh_id = asset.skeletal_mesh.as_str().to_owned();
+        std::fs::write(
+            root.join("body.physasset"),
+            serde_json::to_vec(&asset).unwrap(),
+        )
+        .unwrap();
+        engine_state::set_project_path(root.to_string_lossy().into_owned());
+        scan_ahead(&root);
+
+        std::thread::spawn(move || {
+            let _ui = editor_task_queue::register_current_thread(
+                editor_task_queue::ThreadSpec::new("test-ui", editor_task_queue::ThreadRole::Main),
+            );
+            let blocked = || {
+                editor_task_queue::blocking_snapshots()
+                    .iter()
+                    .filter(|site| site.location.file().ends_with("skeletal_rig.rs"))
+                    .map(|site| site.count)
+                    .sum::<u64>()
+            };
+            assert_eq!(load_asset(&mesh_id), Some(asset.clone()));
+            // Long enough for the scan to be stale: it still answers, and the
+            // files are read elsewhere.
+            std::thread::sleep(RESCAN_AFTER + Duration::from_millis(100));
+            assert_eq!(load_asset(&mesh_id), Some(asset.clone()));
+            assert_eq!(blocked(), 0);
+        })
+        .join()
+        .unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -98,6 +98,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         },
     );
 
+    // The rigs' physics assets, read before Play so that no tick waits for them.
+    p.add(engine_backend::scene::game_hooks::GameSessionPrepare {
+        origin: p.origin(),
+        name: "physics.skeletal_assets",
+        prepare: crate::components::skeletal_rig::scan_ahead,
+    });
+
     // A level switch ends the level's simulation; the next one starts with
     // the new level's gravity.
     p.add(engine_backend::scene::game_hooks::LevelEndRegistration {
