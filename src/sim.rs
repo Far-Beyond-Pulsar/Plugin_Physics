@@ -33,7 +33,8 @@ use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
 use crate::drivers;
 use crate::floating::Floating;
-use crate::ground::Ground;
+use crate::grids::{self, Grids};
+use crate::ground::{Ground, Ride};
 use crate::groups::Layers;
 use crate::loose::Loose;
 use crate::math::{array, single, vector, At};
@@ -186,6 +187,8 @@ pub struct Sim {
     accumulator: f32,
     /// Where in the simulation each part of the world is.
     pub space: Space,
+    /// The physics grids, and what is in them.
+    pub grids: Grids,
     /// The scene's gravity, as of the last submission.
     told: Gravity,
     /// It, with what pulls where the simulation has that by now.
@@ -246,6 +249,7 @@ impl Default for Sim {
             states: HashMap::new(),
             accumulator: 0.0,
             space: Space::default(),
+            grids: Grids::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
             pushed: Vec::new(),
@@ -322,6 +326,32 @@ impl Sim {
     pub fn pull(&mut self, gravity: Gravity) {
         self.gravity = gravity.clone();
         self.told = gravity;
+    }
+
+    /// The gravity at `point` of `group`, in the group's axes: a grid's own in
+    /// a grid, else what pulls there in the world.
+    pub fn pull_at(&self, group: Group, point: Vector) -> Vector {
+        if group.is_grid() {
+            self.grids.gravity(group)
+        } else {
+            single(self.gravity.at(self.space.world(group, point)))
+        }
+    }
+
+    /// Where something at `at` that goes with `handle` is in the grid it is in,
+    /// or on moving ground.
+    pub fn ride(&self, handle: RigidBodyHandle, at: At) -> Option<Ride> {
+        let group = self
+            .bodies
+            .get(handle)
+            .map_or(Group::HOME, |body| Group::of(body.user_data));
+        match self.space.grid(group) {
+            Some(grid) => Some(Ride {
+                ground: grid.object,
+                at: grid.at.sees(&at.into()),
+            }),
+            None => self.ground.ride(self, handle, at),
+        }
     }
 
     /// Note that `owner`'s body appeared or disappeared; behaviors that
@@ -482,7 +512,11 @@ impl Sim {
     /// solver gives them all, which is all of it where no planet pulls.
     fn gravitate(&mut self) -> Vector {
         if self.gravity.is_uniform() {
-            return single(self.gravity.level);
+            let level = single(self.gravity.level);
+            if self.space.has_grids() {
+                self.gravitate_grids(level);
+            }
+            return level;
         }
         let falling: Vec<_> = self
             .islands
@@ -490,10 +524,7 @@ impl Sim {
             .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
             .filter(|(_, body)| body.is_dynamic())
             .map(|(handle, body)| {
-                let at = self
-                    .space
-                    .world(Group::of(body.user_data), body.center_of_mass());
-                let pull = single(self.gravity.at(at));
+                let pull = self.pull_at(Group::of(body.user_data), body.center_of_mass());
                 (handle, pull * (body.mass() * body.gravity_scale()))
             })
             .collect();
@@ -501,6 +532,27 @@ impl Sim {
             self.push(handle, force, false);
         }
         Vector::ZERO
+    }
+
+    /// The solver gives every body `level`; those in a grid are given the rest
+    /// of their grid's gravity.
+    fn gravitate_grids(&mut self, level: Vector) {
+        let falling: Vec<_> = self
+            .islands
+            .active_bodies()
+            .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
+            .filter(|(_, body)| body.is_dynamic() && Group::of(body.user_data).is_grid())
+            .map(|(handle, body)| {
+                let pull = self.grids.gravity(Group::of(body.user_data));
+                (
+                    handle,
+                    (pull - level) * (body.mass() * body.gravity_scale()),
+                )
+            })
+            .collect();
+        for (handle, force) in falling {
+            self.push(handle, force, false);
+        }
     }
 
     /// The colliders of the bodies that are awake move in a step.
@@ -645,6 +697,7 @@ impl Sim {
         } else {
             normal.normalize_or_zero()
         };
+        let into_a = self.space.out_axes(Group::of(first.user_data), into_a);
         impact.normal = [into_a.x, into_a.y, into_a.z].map(f64::from);
         impact.impulse = f64::from(pair.total_impulse_magnitude());
         // Out of each one, and so into the other.
@@ -682,7 +735,7 @@ impl Sim {
         let mass = &body.mass_properties();
         let group = Group::of(body.user_data);
         let point = self.space.local(group, impact.point.into());
-        let normal = single(impact.normal.into());
+        let normal = self.space.into_axes(group, single(impact.normal.into()));
         let turn = (point - body.center_of_mass()).cross(normal);
         let along = normal.dot(mass.effective_inv_mass * normal);
         f64::from(along + turn.dot(mass.effective_world_inv_inertia * turn))
@@ -714,6 +767,11 @@ impl Sim {
 
         drivers::gather(self);
         let dt = dt.clamp(0.0, 0.25);
+        if self.space.has_grids() {
+            grids::follow(self, dt);
+            grids::cross(self, true);
+        }
+        out.events.append(&mut self.grids.events);
         Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
         ground.aim(self, self.accumulator + dt);
@@ -770,8 +828,16 @@ impl Sim {
                 &self.collector,
             );
             self.steps += 1;
+            if self.space.has_grids() {
+                grids::follow(self, 0.0);
+            }
             self.collect_contacts();
         }
+        // The bodies and the grids' objects are at the same time again.
+        if self.space.has_grids() && steps > 0 {
+            grids::cross(self, false);
+        }
+        out.events.append(&mut self.grids.events);
         if steps == self.config.max_substeps {
             self.accumulator = 0.0;
         }

@@ -323,23 +323,30 @@ fn apply(sim: &mut Sim, part: Part) {
                         body.set_next_kinematic_position(sim.space.pose(group, &target));
                     }
                     _ if row.moved => {
-                        body.set_linvel(vector(cfg.linear_velocity), true);
-                        body.set_angvel(vector(cfg.angular_velocity), true);
+                        let group = Group::of(body.user_data);
+                        let linear = sim.space.into_axes(group, vector(cfg.linear_velocity));
+                        let angular = sim.space.into_axes(group, vector(cfg.angular_velocity));
+                        body.set_linvel(linear, true);
+                        body.set_angvel(angular, true);
                     }
                     _ => {
                         // A velocity that is not the one the last step
                         // produced was written by a script or the inspector.
+                        let group = Group::of(body.user_data);
                         if !near(cfg.linear_velocity, tracked.velocity_token.0) {
-                            body.set_linvel(vector(cfg.linear_velocity), true);
+                            let linear = vector(cfg.linear_velocity);
+                            body.set_linvel(sim.space.into_axes(group, linear), true);
                         }
                         if !near(cfg.angular_velocity, tracked.velocity_token.1) {
-                            body.set_angvel(vector(cfg.angular_velocity), true);
+                            let angular = vector(cfg.angular_velocity);
+                            body.set_angvel(sim.space.into_axes(group, angular), true);
                         }
                     }
                 }
                 sim.colliders.touch_body(body);
                 if row.moved && cfg.body_type != BodyType::Kinematic {
                     sim.put(handle, &target);
+                    sim.grids.unsettle(handle);
                 }
                 tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
                 tracked.smooth = cfg.smooth_motion;
@@ -416,16 +423,18 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             if body.body_type() != RigidBodyType::Dynamic || asleep {
                 continue;
             }
-            let r = body.rotation();
-            let linear = array(body.linvel());
-            let angular = array(body.angvel());
+            // In the world's axes; in a grid, still relative to the grid.
+            let group = Group::of(body.user_data);
+            let linear = array(sim.space.out_axes(group, body.linvel()));
+            let angular = array(sim.space.out_axes(group, body.angvel()));
             tracked.velocity_token = (linear, angular);
             let at = sim.at(body);
+            let r = at.rotation;
             results.push(BodyOut {
                 owner,
                 instance,
                 position: at.position.to_array(),
-                ride: sim.ground.ride(sim, handle, at),
+                ride: sim.ride(handle, at),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -468,7 +477,7 @@ fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
             };
             let now = sim.at(body);
             // What rides moving ground is placed with the ground.
-            if !body.is_dynamic() || sim.ground.ride(sim, handle, now).is_some() {
+            if !body.is_dynamic() || sim.ride(handle, now).is_some() {
                 continue;
             }
             let moved = from.position != now.position || from.rotation != now.rotation;

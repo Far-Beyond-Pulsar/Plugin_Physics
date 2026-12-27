@@ -22,6 +22,7 @@ use crate::assets::material::SurfaceType;
 use crate::ground::{grown, is_ground, Mover};
 use crate::groups::DEFAULT_LAYER;
 use crate::sim::{ColliderInfo, Sim};
+use crate::space::Group;
 
 /// The seconds of its motion for which what a body may meet is taken in, and
 /// the metres around it beyond that.
@@ -162,7 +163,12 @@ impl Loose {
             near.extend(found.drain(..).map(|id| (component, id)));
         }
         for (handle, body) in sim.bodies.iter() {
-            if body.is_fixed() || !body.is_enabled() || is_ground(body.user_data) {
+            if body.is_fixed()
+                || !body.is_enabled()
+                || is_ground(body.user_data)
+                // Nothing that moves by itself is in a physics grid.
+                || Group::of(body.user_data).is_grid()
+            {
                 continue;
             }
             if let Some(key) = own.get(&handle) {

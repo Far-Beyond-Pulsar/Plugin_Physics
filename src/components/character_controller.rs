@@ -24,7 +24,7 @@ use crate::behavior::{
 use crate::declare_events;
 use crate::ground::Ride;
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{single, vector, At};
+use crate::math::{metres, single, vector, At};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{is_in, Group};
 
@@ -316,7 +316,8 @@ struct Afloat {
 
 /// The water a controller at `position` is in, if any.
 fn water(sim: &Sim, t: &Tracked, group: Group, position: &Pose) -> Option<Afloat> {
-    if sim.floating.waters.is_empty() {
+    // The scene's waters are not in a grid.
+    if sim.floating.waters.is_empty() || group.is_grid() {
         return None;
     }
     let feet = position.translation - t.up() * t.feet;
@@ -365,15 +366,15 @@ fn ledge(
     stands.then_some(most - hit.time_of_impact)
 }
 
-/// Where down is for something in `group`: which way it is pulled.
-fn pull(sim: &Sim, group: Group, at: Vector) -> Vector {
-    single(sim.gravity.at(sim.space.world(group, at)))
-}
-
-/// The turn from `up` toward where gravity says up is at `at`, by at most
-/// `most` radians; none where nothing pulls or it is there.
-fn turn_up(sim: &Sim, up: Vector, at: DVec3, most: f32) -> Option<Rotation> {
-    let target = single(sim.gravity.up(at)?);
+/// The turn from `up` toward where gravity says up is at `at` (world), by at
+/// most `most` radians; none where nothing pulls or it is there. `up` and the
+/// turn are in the axes of `group`.
+fn turn_up(sim: &Sim, group: Group, up: Vector, at: DVec3, most: f32) -> Option<Rotation> {
+    let target = if group.is_grid() {
+        (-sim.grids.gravity(group)).try_normalize()?
+    } else {
+        single(sim.gravity.up(at)?)
+    };
     let axis = up.cross(target);
     let angle = axis.length().atan2(up.dot(target));
     if angle < LEAST_TURN {
@@ -389,7 +390,7 @@ fn turn_up(sim: &Sim, up: Vector, at: DVec3, most: f32) -> Option<Rotation> {
 /// Turn a controller at `position` toward the up there.
 fn stand_up(sim: &Sim, t: &mut Tracked, group: Group, position: &mut Pose, most: f32) {
     let at = sim.space.world(group, position.translation);
-    if let Some(turn) = turn_up(sim, t.up(), at, most) {
+    if let Some(turn) = turn_up(sim, group, t.up(), at, most) {
         t.stance = (turn * t.stance).normalize();
         position.rotation = (turn * position.rotation).normalize();
     }
@@ -569,11 +570,15 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
             if let Some(t) = state.controllers.get_mut(&row.instance) {
                 if row.moved {
                     let at = At::of(&row.transform);
-                    if let Some(turn) = turn_up(sim, t.up(), at.position, f32::MAX) {
+                    let body = sim.owner_body.get(&row.owner).copied();
+                    let group = body.map_or(Group::HOME, |body| group_of(sim, body));
+                    let turn = turn_up(sim, group, t.up(), at.position, f32::MAX);
+                    if let Some(turn) = turn {
                         t.stance = (turn * t.stance).normalize();
                     }
-                    if let Some(&body) = sim.owner_body.get(&row.owner) {
-                        sim.put(body, &upright(at, t.up()));
+                    if let Some(body) = body {
+                        sim.put(body, &upright(at, sim.space.out_axes(group, t.up())));
+                        sim.grids.unsettle(body);
                     }
                     if let Some(pilot) = &mut t.pilot {
                         pilot.offset = Vector::ZERO;
@@ -599,7 +604,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 continue;
             }
             let at = At::of(&row.transform);
-            let stance = turn_up(sim, Vector::Y, at.position, f32::MAX);
+            // Outside every grid at first: the grids take it from there.
+            let stance = turn_up(sim, Group::HOME, Vector::Y, at.position, f32::MAX);
             let stance = stance.unwrap_or(Rotation::IDENTITY);
             let up = stance * Vector::Y;
             let body = RigidBodyBuilder::kinematic_position_based().build();
@@ -790,10 +796,71 @@ fn push(
     }
 }
 
-/// Where in the world `body` is on its way to: where it was put, if it was.
+/// `point` of `group` as it stays while nothing moves it there: in the world,
+/// or in a grid's own axes, which the world moves under it.
+fn anchor(sim: &Sim, group: Group, point: Vector) -> DVec3 {
+    if group.is_grid() {
+        metres(point)
+    } else {
+        sim.space.world(group, point)
+    }
+}
+
+/// Where `body` is on its way to ([`anchor`]): where it was put, if it was.
 fn place(sim: &Sim, body: RigidBodyHandle) -> Option<DVec3> {
     let at = sim.bodies.get(body)?.next_position().translation;
-    Some(sim.space.world(group_of(sim, body), at))
+    Some(anchor(sim, group_of(sim, body), at))
+}
+
+/// Whether `handle` may go into or out of a physics grid: one that another
+/// machine moves stays where it is.
+pub(crate) fn crosses(sim: &mut Sim, handle: RigidBodyHandle) -> bool {
+    sim.with_state::<State, _>(|state, sim| {
+        state.controllers.values().all(|t| {
+            sim.owner_body.get(&t.owner) != Some(&handle)
+                || (t.pilot.is_none() && t.mirrored.is_none())
+        })
+    })
+}
+
+/// The controller of `handle` went into another frame: `turn` takes a direction
+/// of the old one to the new one, `group`, and `added` is what it now goes
+/// faster by there. One that was `placed` stands the way of its new frame at
+/// once.
+pub(crate) fn crossed(
+    sim: &mut Sim,
+    handle: RigidBodyHandle,
+    group: Group,
+    turn: Rotation,
+    added: Vector,
+    placed: bool,
+) {
+    sim.with_state::<State, _>(|state, sim| {
+        let owned = |t: &&mut Tracked| sim.owner_body.get(&t.owner) == Some(&handle);
+        let Some(t) = state.controllers.values_mut().find(owned) else {
+            return;
+        };
+        let velocity = turn * (t.up() * t.vertical + t.drift) + added;
+        t.stance = (turn * t.stance).normalize();
+        if placed {
+            if let Some(position) = sim.bodies.get(handle).map(|body| *body.position()) {
+                let at = sim.space.world(group, position.translation);
+                if let Some(turn) = turn_up(sim, group, t.up(), at, f32::MAX) {
+                    t.stance = (turn * t.stance).normalize();
+                }
+            }
+        }
+        // What was a fall or a jump goes on, seen from here. Much faster than
+        // before is off the ground.
+        t.vertical = velocity.dot(t.up());
+        t.drift = velocity.reject_from_normalized(t.up());
+        if added.length() > 0.5 {
+            t.grounded = false;
+        }
+        t.platform = None;
+        t.stride = None;
+        t.stood = DVec3::ZERO;
+    });
 }
 
 /// Note where the platforms are before they move, and weigh on them: a raft
@@ -818,7 +885,7 @@ fn before_step(sim: &mut Sim, _out: &mut Output) {
             let stands = handle.and_then(|handle| Some((handle, sim.bodies.get(handle)?)));
             if let Some((handle, on)) = stands.filter(|_| body.is_dynamic()) {
                 let at = on.position().translation;
-                let weight = pull(sim, group_of(sim, handle), at) * t.cfg.gravity_scale;
+                let weight = sim.pull_at(group_of(sim, handle), at) * t.cfg.gravity_scale;
                 let feet = at - t.up() * t.feet;
                 sim.push_at(platform, weight * t.cfg.mass, feet);
                 sim.stands.insert(handle, platform);
@@ -947,7 +1014,8 @@ fn walk(
         velocity += water.flow - up * wanted;
         controller.snap_to_ground = None;
     } else {
-        t.vertical += pull(sim, group, position.translation).dot(up) * cfg.gravity_scale * seconds;
+        let pull = sim.pull_at(group, position.translation);
+        t.vertical += pull.dot(up) * cfg.gravity_scale * seconds;
     }
     t.fell = t.vertical;
     let desired = (velocity + up * t.vertical) * seconds + walk.carried;
@@ -972,7 +1040,7 @@ fn walk(
         .filter(|_| stopped && t.vertical > COMES_UP)
         .and_then(|water| ledge(t, &queries, &position, ahead, water.depth + CLIMBS))
         .map(|height| {
-            let pulls = pull(sim, group, position.translation).length() * cfg.gravity_scale;
+            let pulls = sim.pull_at(group, position.translation).length() * cfg.gravity_scale;
             // The water does not slow it: it has hold of what it climbs on.
             (2.0 * pulls * (height + CLEARS)).sqrt() * (WATER_SLOWS * seconds).exp()
         });
@@ -1209,8 +1277,10 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 )
             } else {
                 resize(sim, t, handle, &position, t.cfg.capsule());
+                // Asked in the world's axes.
+                let wanted = vector(t.cfg.desired_velocity);
                 let next = Walk {
-                    velocity: vector(t.cfg.desired_velocity),
+                    velocity: sim.space.into_axes(group_of(sim, handle), wanted),
                     carried,
                     ground,
                     seconds,
@@ -1233,7 +1303,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             } else {
                 ridden.reject_from_normalized(t.up()) / seconds
             };
-            t.stood = sim.space.world(group_of(sim, handle), moved.translation);
+            t.stood = anchor(sim, group_of(sim, handle), moved.translation);
             if let Some(body) = sim.bodies.get_mut(handle) {
                 body.set_next_kinematic_position(moved);
             }
@@ -1247,13 +1317,12 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 });
             }
             t.vertical_token = t.vertical;
-            let shown = At {
-                position: sim
-                    .space
-                    .world(group_of(sim, handle), moved.translation + offset),
-                rotation: moved.rotation,
-            };
-            let ride = sim.ground.ride(sim, handle, shown);
+            let group = group_of(sim, handle);
+            let shown = sim.space.at(
+                group,
+                &Pose::from_parts(moved.translation + offset, moved.rotation),
+            );
+            let ride = sim.ride(handle, shown);
             // What rides moving ground is placed with the ground.
             let smooth = t.cfg.smooth_motion && ride.is_none() && t.mirrored.is_none();
             t.stride = smooth.then(|| Stride {
@@ -1265,8 +1334,14 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 owner: t.owner,
                 instance,
                 position: shown.position.to_array(),
-                ride: ride.filter(|_| t.platform.is_none()),
-                stance: t.stance,
+                // In a grid the grid moves it, platform or not.
+                ride: ride.filter(|_| t.platform.is_none() || group.is_grid()),
+                // As it stands in the world.
+                stance: if group.is_grid() {
+                    (sim.space.turn(group) * t.stance).normalize()
+                } else {
+                    t.stance
+                },
                 vertical: t.vertical,
                 grounded: t.grounded,
                 water_depth: t.water_depth,

@@ -12,6 +12,7 @@ use engine_class_derive::{engine_class, world_component};
 use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -20,6 +21,7 @@ use crate::behavior::{
     read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
 use crate::components::collider_geometry::{self, Geometry};
+use crate::components::PhysicsGridComponent;
 use crate::declare_events;
 use crate::math::{array, quat_from_euler_degrees, vector, At};
 use crate::sim::{ColliderInfo, Sim, SimContact};
@@ -463,6 +465,17 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     // Gathering reads every triangle under the object, so only for a collider
     // that is new or edited: a moved one keeps the shape it has.
     let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
+    // Under a grid's object a collider's object has a parent, and its geometry
+    // is gathered in the world as its pose there is.
+    if world.query::<&PhysicsGridComponent>().next().is_some() {
+        for row in &mut rows.upsert {
+            if let Some(at) = world_transform_of(world, row.owner) {
+                if row.cfg.cfg.uses_own_geometry() {
+                    row.transform = at;
+                }
+            }
+        }
+    }
     let owners: HashMap<Entity, glam::DMat4> = rows
         .upsert
         .iter()
@@ -512,12 +525,45 @@ fn place(sim: &mut Sim, t: &Tracked) {
         if t.parent.is_some() {
             collider.set_position_wrt_parent(t.local);
         } else {
-            let (group, at) = (Group::of(collider.user_data), t.at.then(&t.local));
-            let group = sim.space.moved(group, at.position);
+            let (group, at) = match sim.grids.seat(t.owner) {
+                Some((group, base)) => (group, base.then(&t.local)),
+                None => {
+                    let at = t.at.then(&t.local);
+                    let now = Group::of(collider.user_data);
+                    let group = if now.is_grid() {
+                        sim.space.group_at(at.position)
+                    } else {
+                        sim.space.moved(now, at.position)
+                    };
+                    (group, at)
+                }
+            };
             collider.set_position(sim.space.pose(group, &at));
             crate::space::dress(collider, group);
         }
     }
+}
+
+/// Put the colliders that are on no body into the grid their object is under,
+/// and those that are under none any more out of it.
+pub(crate) fn rehome(sim: &mut Sim) {
+    sim.with_state::<State, _>(|state, sim| {
+        for t in state.colliders.values_mut() {
+            if t.parent.is_some() {
+                continue;
+            }
+            let Some(collider) = sim.colliders.get(t.handle) else {
+                continue;
+            };
+            let (group, pose) = (Group::of(collider.user_data), *collider.position());
+            if sim.grids.seat(t.owner).is_some() {
+                place(sim, t);
+            } else if group.is_grid() {
+                t.at = sim.space.at(group, &pose).then(&t.local.inverse());
+                place(sim, t);
+            }
+        }
+    });
 }
 
 /// Put the collider on its layer and make it of its material.
@@ -596,8 +642,13 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
                 .insert_with_parent(builder.position(local).build(), body, &mut sim.bodies)
         }
         None => {
-            let at = at.then(&local);
-            let group = sim.space.group_at(at.position);
+            let (group, at) = match sim.grids.seat(row.owner) {
+                Some((group, base)) => (group, base.then(&local)),
+                None => {
+                    let at = at.then(&local);
+                    (sim.space.group_at(at.position), at)
+                }
+            };
             let builder = builder.position(sim.space.pose(group, &at));
             sim.colliders.insert(builder.build(), group)
         }
@@ -774,7 +825,8 @@ fn collect_velocities(sim: &mut Sim) -> Option<Moved> {
             let Some(body) = sim.bodies.get(handle) else {
                 continue;
             };
-            let angular = array(body.angvel());
+            let group = Group::of(body.user_data);
+            let angular = array(sim.space.out_axes(group, body.angvel()));
             for &collider in body.colliders() {
                 let Some(info) = sim.collider_info.get(&collider) else {
                     continue;
@@ -789,7 +841,8 @@ fn collect_velocities(sim: &mut Sim) -> Option<Moved> {
                 let Some(placed) = sim.colliders.get(collider) else {
                     continue;
                 };
-                let linear = array(body.velocity_at_point(placed.position().translation));
+                let at = body.velocity_at_point(placed.position().translation);
+                let linear = array(sim.space.out_axes(group, at));
                 if linear == [0.0; 3] && angular == [0.0; 3] {
                     continue;
                 }
