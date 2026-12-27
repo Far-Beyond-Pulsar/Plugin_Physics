@@ -577,6 +577,26 @@ mod tests {
         assert!(ask(20.0).is_empty(), "it is somewhere else");
     }
 
+    /// Runs are shorter than steps, and nobody asks again until the next
+    /// change.
+    #[test]
+    fn what_was_put_elsewhere_is_told_of_there_before_a_step() {
+        let mut sim = Sim::default();
+        let at = |x: f64| crate::math::At::upright([x, 0.0, 0.0]);
+        let body = sim.insert_at(&at(0.0), RigidBodyBuilder::fixed().build());
+        let wall = ColliderBuilder::cuboid(1.0, 1.0, 1.0);
+        sim.colliders
+            .insert_with_parent(wall, body, &mut sim.bodies);
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let solids = ColliderSolids::default();
+        solids.note(&sim);
+        sim.put(body, &at(50.0));
+        sim.run(Vec::new(), 1.0e-3);
+        solids.note(&sim);
+        let told = solids.state().solids.values().next().unwrap().region();
+        assert!((told.min.x - 49.0).abs() < 1.0e-3, "{told:?}");
+    }
+
     fn panels(solids: &ColliderSolids, width: f32) -> Vec<Panel> {
         let mut out = Vec::new();
         SolidSource::panels(solids, &Region::EVERYWHERE, width, &mut out);

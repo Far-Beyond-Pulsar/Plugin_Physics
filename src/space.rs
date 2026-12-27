@@ -934,23 +934,32 @@ mod tests {
 
     /// The round world is at `at`, in a level without gravity of its own.
     fn show(sim: &mut Sim, at: Placement) {
+        show_all(sim, &[at]);
+    }
+
+    /// As [`show`], for several.
+    fn show_all(sim: &mut Sim, worlds: &[Placement]) {
+        let object = |id: u64| Entity::from_bits(id);
+        let well = |(id, at): (u64, &Placement)| Well {
+            object: object(id),
+            centre: at.position,
+            radius: f64::from(RADIUS),
+            pull: 9.81,
+            reach: 4000.0,
+        };
         sim.pull(Gravity {
             level: DVec3::ZERO,
-            wells: vec![Well {
-                object: Entity::DANGLING,
-                centre: at.position,
-                radius: f64::from(RADIUS),
-                pull: 9.81,
-                reach: 4000.0,
-            }],
+            wells: (1..).zip(worlds).map(well).collect(),
         });
-        let source = Arc::new(Round(at));
-        let of = Some(Owner {
-            object: Entity::DANGLING,
-            component: Entity::DANGLING,
-        });
-        sim.ground
-            .show(vec![("round", PlacedSource { id: 1, of, source })]);
+        let source = |(id, at): (u64, &Placement)| {
+            let of = Some(Owner {
+                object: object(id),
+                component: object(id),
+            });
+            let source = Arc::new(Round(*at));
+            ("round", PlacedSource { id, of, source })
+        };
+        sim.ground.show((1..).zip(worlds).map(source).collect());
     }
 
     fn planet() -> Sim {
@@ -1128,6 +1137,35 @@ mod tests {
         run(&mut sim, 1.0);
         let on = there.to_local(at(&sim, body));
         assert!(on.distance(DVec3::Y * up) < 0.05, "{on}");
+    }
+
+    /// What is in the air of a world goes along too, with that world alone:
+    /// here two change places.
+    #[test]
+    fn planets_that_jump_take_along_what_falls_to_them() {
+        let place = |position: DVec3, turn: f64| Placement {
+            position,
+            rotation: glam::DQuat::from_rotation_x(turn),
+        };
+        let mut sim = Sim::default();
+        let before = [place(FAR, 0.0), place(-FAR, 0.0)];
+        show_all(&mut sim, &before);
+        let up = DVec3::Y * (f64::from(RADIUS) + 100.0);
+        let bodies = before.map(|world| {
+            let body = RigidBodyBuilder::dynamic();
+            put(&mut sim, world.position + up, body, cube())
+        });
+        run(&mut sim, 1.0);
+        let after = [place(-FAR, 1.0), place(FAR, 2.0)];
+        show_all(&mut sim, &after);
+        run(&mut sim, 1.0);
+        for (body, world) in bodies.into_iter().zip(after) {
+            let on = world.to_local(at(&sim, body));
+            // Two seconds of a fall that gets weaker with height.
+            let fallen = (up - on).y;
+            assert!((13.0..20.0).contains(&fallen), "{on}");
+            assert!(on.x.hypot(on.z) < 0.1, "{on}");
+        }
     }
 
     /// A pile ten thousand kilometres away stands as one at home does.
