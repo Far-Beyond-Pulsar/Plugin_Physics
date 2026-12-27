@@ -78,7 +78,7 @@ use crate::floating::Floating;
 use crate::ground::Sources;
 use crate::groups::Layers;
 use crate::handle::Handle;
-use crate::math::{euler_degrees_from_quat, At};
+use crate::math::{euler_degrees_from_quat, At, StableMap};
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
 use crate::queries::Snapshot;
@@ -193,7 +193,7 @@ struct Streams {
     /// Writes from runs before this submission are stale for the object.
     fences: HashMap<Entity, u64>,
     /// What is on ground that moves.
-    rides: HashMap<Entity, Riding>,
+    rides: StableMap<Entity, Riding>,
     scratch: Vec<ComponentChange>,
     /// Component writes the write-back made this frame, by behavior and
     /// instance (`WriteCtx::wrote_component`); consumed by the next
@@ -622,11 +622,14 @@ fn show_solids(world: &mut World, session: &PhysicsSession) {
         Some((entity, false)) => drop(world.remove::<SolidsHere>(entity)),
         None => {}
     }
+    // The same member in every run: where it is put moves that entity in the
+    // world's storage.
     if let Some(member) = session
         .members
         .iter()
         .copied()
-        .find(|&member| world.is_alive(member))
+        .filter(|&member| world.is_alive(member))
+        .min_by_key(|member| member.bits())
     {
         world.insert(member, SolidsHere(solids.clone()));
     }
@@ -646,7 +649,10 @@ fn show(world: &mut World, session: &PhysicsSession) {
         Some((entity, false)) => drop(world.remove::<PhysicsHere>(entity)),
         None => {}
     }
-    let member = session.members.iter().copied().find(|&m| world.is_alive(m));
+    let alive = session.members.iter().copied();
+    let member = alive
+        .filter(|&m| world.is_alive(m))
+        .min_by_key(|m| m.bits());
     if let Some(member) = member {
         world.insert(member, PhysicsHere(handle));
     }
@@ -830,7 +836,7 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
 /// it, and forget those that have no frame or were moved.
 fn ride_along(
     world: &mut World,
-    rides: &mut HashMap<Entity, Riding>,
+    rides: &mut StableMap<Entity, Riding>,
     written: &mut HashMap<Entity, TransformValue>,
     moved: &HashSet<Entity>,
     frames: &HashMap<Entity, Placement>,

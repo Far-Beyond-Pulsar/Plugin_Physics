@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
 use crate::declare_events;
-use crate::math::{vector, At};
+use crate::math::{vector, At, StableMap};
 use crate::sim::Sim;
 
 /// The class name scripts and level files use.
@@ -266,7 +266,7 @@ struct Wanted {
 
 #[derive(Default)]
 struct State {
-    joints: HashMap<Entity, Wanted>,
+    joints: StableMap<Entity, Wanted>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
@@ -329,10 +329,12 @@ fn retarget(world: &mut World, moved: &HashSet<Entity>) -> Vec<(Entity, Entity)>
         .collect();
     let mut found = Vec::new();
     for (instance, name) in waiting {
+        // Of two with the name, the same one in every run.
         let other = moved
             .iter()
             .copied()
-            .find(|&e| world.get::<Name>(e).is_some_and(|n| n.0 == name));
+            .filter(|&e| world.get::<Name>(e).is_some_and(|n| n.0 == name))
+            .min_by_key(|e| e.bits());
         if let Some(other) = other {
             let named = Named {
                 name,

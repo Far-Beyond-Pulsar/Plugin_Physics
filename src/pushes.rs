@@ -1,8 +1,6 @@
 //! Impulses and forces from outside the simulation, applied at the start of
 //! a run.
 
-use std::collections::HashSet;
-
 use glam::DVec3;
 use physics_api::world::{Blast, Push, PushKind};
 use pulsar_solids::Region;
@@ -94,7 +92,7 @@ fn around_in(sim: &mut Sim, blast: &Blast, group: Group) {
     let ignored = blast
         .ignore
         .and_then(|object| sim.owner_body.get(&object).copied());
-    let near: HashSet<RigidBodyHandle> = sim
+    let mut near: Vec<RigidBodyHandle> = sim
         .broad_phase
         .as_query_pipeline(
             &DefaultQueryDispatcher,
@@ -110,6 +108,10 @@ fn around_in(sim: &mut Sim, blast: &Blast, group: Group) {
         .filter_map(|(_, collider)| collider.parent())
         .filter(|&body| Some(body) != ignored)
         .collect();
+    // Once each, and woken in the same order in every run: the solver takes
+    // them in the order they wake.
+    near.sort_unstable_by_key(|body| body.into_raw_parts());
+    near.dedup();
     for handle in near {
         let Some(body) = sim.bodies.get_mut(handle) else {
             continue;
@@ -126,5 +128,62 @@ fn around_in(sim: &mut Sim, blast: &Blast, group: Group) {
             Vector::Y
         };
         body.apply_impulse(direction * (blast.impulse * share), true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use physics_api::world::LayerMask;
+
+    use super::*;
+    use crate::math::At;
+
+    /// A blast wakes a sleeping pile, and each cube goes on against the next:
+    /// the order they wake in shows in where they end up.
+    #[test]
+    fn a_blast_into_a_pile_comes_out_the_same_every_time() {
+        let end = || {
+            let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+            let floor = RigidBodyBuilder::fixed().build();
+            let floor = sim.insert_at(&At::upright([0.0, -1.0, 0.0]), floor);
+            sim.colliders.insert_with_parent(
+                ColliderBuilder::cuboid(20.0, 1.0, 20.0),
+                floor,
+                &mut sim.bodies,
+            );
+            let cubes: Vec<_> = (0..27)
+                .map(|i| {
+                    let at = [i % 3, i / 9, i / 3 % 3].map(|n| f64::from(n) * 1.001);
+                    let body = RigidBodyBuilder::dynamic().build();
+                    let body = sim.insert_at(&At::upright([at[0], at[1] + 0.5, at[2]]), body);
+                    let cube = ColliderBuilder::cuboid(0.5, 0.5, 0.5);
+                    sim.colliders
+                        .insert_with_parent(cube, body, &mut sim.bodies);
+                    body
+                })
+                .collect();
+            for _ in 0..240 {
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            sim.pushes.push(Pushed {
+                asked: Asked::Blast(Blast {
+                    center: DVec3::new(-1.0, 0.0, -0.5),
+                    radius: 6.0,
+                    impulse: 8.0,
+                    layers: LayerMask::ALL,
+                    ignore: None,
+                }),
+                seconds: 1.0 / 60.0,
+            });
+            for _ in 0..60 {
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            let ends = cubes.iter().map(|&body| *sim.bodies[body].position());
+            ends.collect::<Vec<_>>()
+        };
+        let first = end();
+        for _ in 0..7 {
+            assert_eq!(end(), first);
+        }
     }
 }
