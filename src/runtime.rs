@@ -86,8 +86,8 @@ use crate::settings::SimConfig;
 use crate::sim::Sim;
 use crate::solids::{ColliderSolids, SolidsHere};
 
-/// How long the simulation waits, at most, for the assets a mesh collider is
-/// made from.
+/// How long the simulation waits to start, at most, for the assets that load when
+/// play begins ([`holds_for_geometry`]).
 const MAX_GEOMETRY_WAIT_SECONDS: f32 = 30.0;
 
 /// Events kept for a frame the game thread has not collected yet.
@@ -660,8 +660,9 @@ fn show(world: &mut World, session: &PhysicsSession) {
 
 /// Whether the simulation must not start yet: a mesh collider is made from the
 /// geometry its object shows, which a level may still be loading when play
-/// begins. Starting then would build a floor with holes and drop everything
-/// through them, so nothing is simulated until the assets are in.
+/// begins. That is waited for once, for all of it: the first colliders are there
+/// before anything moves. Each one that comes later waits for its own meshes, and
+/// bodies wait at its place.
 fn holds_for_geometry(world: &World, session: &mut PhysicsSession, seconds: f32) -> bool {
     // Only before the first read: it is the one that gathers a level's colliders.
     if session.streams.opened
@@ -675,8 +676,8 @@ fn holds_for_geometry(world: &World, session: &mut PhysicsSession, seconds: f32)
         return true;
     }
     tracing::warn!(
-        "physics starts after {MAX_GEOMETRY_WAIT_SECONDS} s with assets still loading: a mesh \
-         collider may be missing geometry"
+        "physics starts after {MAX_GEOMETRY_WAIT_SECONDS} s with assets still loading: bodies \
+         wait at the mesh colliders that are not there yet"
     );
     false
 }
