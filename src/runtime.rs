@@ -378,7 +378,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 publish(&shared, output, snapshot, handled);
                 sim.problems.publish();
                 *lock(&shared.counts) = sim.counts();
-                if told {
+                if std::mem::take(&mut sim.made) || told {
                     shared.solids.note(&sim);
                 }
                 shared.solids.note_movers(&sim);

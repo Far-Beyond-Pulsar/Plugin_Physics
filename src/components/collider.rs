@@ -889,6 +889,7 @@ fn take_made(state: &mut State, sim: &mut Sim) {
         let making = state.making.remove(&instance);
         if let (Some(making), Some(builder)) = (making, builder) {
             add(state, sim, &making.row, builder);
+            sim.made = true;
         }
     }
 }

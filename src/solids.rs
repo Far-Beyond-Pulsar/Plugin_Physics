@@ -4,10 +4,10 @@
 //! Triggers are left out.
 //!
 //! The simulation's thread notes what changed after a run that was told of a
-//! change ([`ColliderSolids::note`]), and any thread reads it. Shapes are
-//! shared with the simulation, not copied. What moves it notes after a run
-//! that somebody asked for it before ([`ColliderSolids::note_movers`]), so
-//! nobody pays for it otherwise.
+//! change or took in a collider made beside it ([`ColliderSolids::note`]), and
+//! any thread reads it. Shapes are shared with the simulation, not copied. What
+//! moves it notes after a run that somebody asked for it before
+//! ([`ColliderSolids::note_movers`]), so nobody pays for it otherwise.
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};

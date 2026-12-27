@@ -197,6 +197,9 @@ pub struct Sim {
     /// Where colliders will be that are still being made: no body goes in there
     /// before they are.
     pub awaited: StableMap<Entity, Region>,
+    /// A collider that was made beside the simulation came in, which no message
+    /// of the run told of. The runtime sets it back.
+    pub made: bool,
     /// The bodies whose ground is not there in this run ([`crate::holds`]).
     pub held: HashSet<RigidBodyHandle>,
     /// The physics grids, and what is in them.
@@ -262,6 +265,7 @@ impl Default for Sim {
             accumulator: 0.0,
             behind: false,
             awaited: StableMap::default(),
+            made: false,
             held: HashSet::new(),
             space: Space::default(),
             grids: Grids::default(),

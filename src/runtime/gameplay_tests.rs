@@ -18,6 +18,7 @@ use physics_api::world::{
 };
 use pulsar_scenedb::Component;
 use pulsar_script_vm::{Host, NativeRegistry, Obj, ScriptValue, Value};
+use pulsar_solids::Region;
 use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
 use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
 use std::path::PathBuf;
@@ -1061,6 +1062,48 @@ pulsar_plugins::inventory::submit! {
         }),
         sub_objects: None,
     }
+}
+
+/// The shape of a mesh collider comes in some runs after its message, when
+/// nothing else changes: water and sound are told of it all the same.
+#[test]
+fn others_are_told_of_a_collider_made_beside_the_simulation() {
+    let mut level = Level::new();
+    level.floating([30.0, 0.0, 0.0], 1.0);
+    level.run(0.1);
+    let news = |level: &Level, cursor: u64| {
+        let mut sources = Vec::new();
+        crate::solids::sources(&level.world, &mut sources);
+        let [here] = &sources[..] else {
+            panic!("one source")
+        };
+        let mut news = Vec::new();
+        (here.source.changes(cursor, &mut news), news)
+    };
+    let (cursor, _) = news(&level, 0);
+    assert!(news(&level, cursor).1.is_empty());
+
+    let floor = level.object([0.0, 0.0, 0.0]);
+    let shown = ForceFieldComponent {
+        enabled: false,
+        ..ForceFieldComponent::default()
+    };
+    level.attach(floor, shown);
+    let solid = ColliderComponent {
+        shape: ColliderShape::TriangleMesh,
+        ..ColliderComponent::default()
+    };
+    level.attach(floor, solid);
+    let (from, to) = ([5.0, 3.0, 5.0], [5.0, -3.0, 5.0]);
+    let started = Instant::now();
+    while level.ray(from, to, &Filter::default()).is_none() {
+        level.frame(FRAME);
+        assert!(started.elapsed() < Duration::from_secs(20), "no collider");
+        std::thread::yield_now();
+    }
+    let news = news(&level, cursor).1;
+    let floor = Region::around(DVec3::ZERO, DVec3::ONE);
+    assert!(news.iter().any(|news| news.meets(&floor)), "{news:?}");
 }
 
 /// The object under a floor is given its components some ticks after the floor
