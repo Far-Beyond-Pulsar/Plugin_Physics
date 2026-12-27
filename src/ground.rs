@@ -50,7 +50,7 @@ const AROUND: f64 = 1.0;
 const TOUCH: f64 = 0.1;
 
 /// How long a body waits, at most, for ground it needs.
-const MAX_WAIT_SECONDS: f32 = 30.0;
+pub(crate) const MAX_WAIT_SECONDS: f32 = 30.0;
 
 /// The share of what an anchor is off, by rounding, that a step corrects: all
 /// of it at once would shake what lies on it.

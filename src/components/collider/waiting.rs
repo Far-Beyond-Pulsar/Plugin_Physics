@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use engine_backend::scene::content::{content_assets, content_reach};
+use engine_backend::scene::content::{content_assets, content_reach, ContentAssets};
 use glam::{DMat4, DVec3};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Region;
@@ -18,17 +18,26 @@ use crate::behavior::{Row, Rows, Touched};
 use crate::components::collider_geometry::{self, claimed_by, Soup};
 use crate::math::{quat_from_euler_degrees, StableMap};
 
-/// How long a collider waits, at most, for the geometry it is made from.
-const MAX_WAIT: Duration = Duration::from_secs(30);
+/// How long a collider waits, at most, for the meshes it is made from. A guess.
+/// With [`TAKES_IN`] it is less than a body waits for its ground
+/// ([`crate::ground::MAX_WAIT_SECONDS`]), or the body falls just before.
+const MAX_WAIT: Duration = Duration::from_secs(20);
 
-/// When to look again at an object whose meshes are loaded and do not all show.
+/// How long it waits, once they are loaded, for all of them to show. A guess: a
+/// component takes a loaded mesh in some frames later, and some show no triangles
+/// at all.
+const TAKES_IN: Duration = Duration::from_secs(3);
+
+/// When to look again at an object that is still loading or does not show all its
+/// meshes. A guess: gathering reads every triangle again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
 /// The colliders whose geometry is read in one frame, of those that are new to
-/// a simulation that runs.
+/// a simulation that runs. A guess: a house is some ten thousand triangles.
 const READ_AT_ONCE: usize = 4;
 
-/// How far around a collider that is on its way bodies wait for it, in metres.
+/// How far around a collider that is on its way bodies wait for it, in metres. As
+/// for the ground of others ([`crate::ground`]).
 const AROUND: f64 = 1.0;
 
 /// The colliders of a world whose geometry is still loading.
@@ -43,32 +52,98 @@ pub(super) struct Wait {
     /// Some of what it is made from has no components yet
     /// (`ContentAssets::is_arriving`), so its place is not known either.
     is_arriving: bool,
+    /// Since when its meshes are loaded, while not all of them show.
+    loaded_since: Option<Instant>,
+    /// It was made of what was loaded after [`MAX_WAIT`], and is made again when
+    /// the rest is. The signature it was made with.
+    made: Option<u64>,
+}
+
+/// What a collider waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum On {
+    /// Its object, or one under it, has no components yet.
+    Parts,
+    /// Meshes that are loading.
+    Meshes,
+    /// The others that are read in this frame.
+    Turn,
+    /// Components that have not taken their loaded meshes in.
+    TakingIn,
 }
 
 impl Wait {
+    fn new(now: Instant) -> Self {
+        Self {
+            since: now,
+            next: now,
+            is_arriving: false,
+            loaded_since: None,
+            made: None,
+        }
+    }
+
+    /// It is made of what is there, though some of it is still loading.
     fn is_over(&self) -> bool {
-        !self.is_arriving && self.since.elapsed() >= MAX_WAIT
+        let is_on_meshes = !self.is_arriving && self.loaded_since.is_none();
+        is_on_meshes && self.made.is_none() && self.since.elapsed() >= MAX_WAIT
+    }
+
+    /// What does not show by now shows nothing.
+    fn has_taken_in(&self) -> bool {
+        self.loaded_since
+            .is_some_and(|since| since.elapsed() >= TAKES_IN)
+    }
+
+    fn goes_on(&mut self, on: On) {
+        let now = Instant::now();
+        if self.is_arriving || on == On::Parts {
+            self.since = now;
+        }
+        self.is_arriving = on == On::Parts;
+        self.next = now;
+        match on {
+            On::Parts => self.loaded_since = None,
+            On::Meshes => {
+                self.loaded_since = None;
+                self.next += LOOK_AGAIN;
+            }
+            On::Turn => {}
+            On::TakingIn => {
+                // Most take it in within a few frames.
+                let since = *self.loaded_since.get_or_insert(now);
+                if now - since >= LOOK_AGAIN {
+                    self.next += LOOK_AGAIN;
+                }
+            }
+        }
     }
 }
 
 /// Those of `waiting` whose geometry is there by now, or will not come, and
 /// those whose place is known by now.
-pub(super) fn due(world: &World, waiting: &StableMap<Entity, Wait>) -> Vec<Entity> {
+pub(super) fn due(world: &World, waiting: &mut StableMap<Entity, Wait>) -> Vec<Entity> {
     let now = Instant::now();
-    let assets =
-        |instance: Entity| owner_of(world, instance).map(|owner| content_assets(world, owner));
-    // All of them at once: until its place is known, nobody waits for one.
-    let arrived = waiting.iter().filter(|(instance, wait)| {
-        wait.is_arriving && assets(**instance).is_none_or(|assets| !assets.is_arriving)
-    });
-    let loaded = waiting.iter().filter(|(instance, wait)| {
-        let is_loaded = || assets(**instance).is_none_or(|assets| !assets.is_loading);
-        !wait.is_arriving && (wait.is_over() || now >= wait.next && is_loaded())
-    });
-    arrived
-        .chain(loaded.take(READ_AT_ONCE))
-        .map(|(instance, _)| *instance)
-        .collect()
+    let mut due = Vec::new();
+    let mut to_read = 0;
+    for (instance, wait) in waiting.iter_mut() {
+        let assets = || owner_of(world, *instance).map(|owner| content_assets(world, owner));
+        if wait.is_arriving {
+            // All of them at once: until its place is known, nobody waits for one.
+            if assets().is_none_or(|assets| !assets.is_arriving) {
+                due.push(*instance);
+            }
+        } else if to_read < READ_AT_ONCE && now >= wait.next {
+            if wait.is_over() || assets().is_none_or(|assets| !assets.is_loading) {
+                due.push(*instance);
+                to_read += 1;
+            } else {
+                // Everything under its object was walked for that.
+                wait.next = now + LOOK_AGAIN;
+            }
+        }
+    }
+    due
 }
 
 /// Every object with a collider that is made of what it shows. A triangle is
@@ -92,23 +167,40 @@ pub(super) fn read_geometry(
     let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
     // The objects to gather it of.
     let mut wanted: HashMap<Entity, DMat4> = HashMap::new();
-    // The rows to be given it, with their objects that are to show something.
-    let mut asked: Vec<(usize, Vec<Entity>)> = Vec::new();
+    // The rows to be given it, with what they wait for.
+    let mut asked: Vec<(usize, ContentAssets)> = Vec::new();
     for (index, row) in rows.upsert.iter_mut().enumerate() {
         if !row.cfg.cfg.uses_own_geometry() {
             waiting.remove(&row.instance);
             continue;
+        }
+        let signature = row.cfg.cfg.signature();
+        let made = waiting.get(&row.instance).and_then(|wait| wait.made);
+        if made.is_some_and(|made| made != signature) {
+            // It was edited: the simulation drops the one it has.
+            waiting.remove(&row.instance);
         }
         let wait = waiting.get(&row.instance);
         if !rows.replace && wait.is_none() && !changed.contains(&row.instance) {
             continue;
         }
         let assets = content_assets(world, row.owner);
-        let is_late = wait.is_some_and(Wait::is_over);
+        // Another simulation may be told, which does not have what was made.
+        let is_late =
+            wait.is_some_and(|wait| wait.is_over() || rows.replace && wait.made.is_some());
         // A level's first ones are there when the simulation starts.
         let is_full = !rows.replace && asked.len() >= READ_AT_ONCE;
-        if is_full || assets.is_loading && !is_late {
-            row.waits(world, waiting, Duration::ZERO, assets.is_arriving);
+        let on = if assets.is_loading && !is_late {
+            Some(if assets.is_arriving {
+                On::Parts
+            } else {
+                On::Meshes
+            })
+        } else {
+            is_full.then_some(On::Turn)
+        };
+        if let Some(on) = on {
+            row.waits(world, waiting, on);
             continue;
         }
         // The inverse of the pose the simulation places the collider with.
@@ -118,7 +210,7 @@ pub(super) fn read_geometry(
             DVec3::from_array(row.transform.position),
         );
         wanted.insert(row.owner, placed.inverse());
-        asked.push((index, assets.loaded));
+        asked.push((index, assets));
     }
     if wanted.is_empty() {
         return;
@@ -129,60 +221,74 @@ pub(super) fn read_geometry(
         .into_iter()
         .map(|(owner, soup)| (owner, Arc::new(soup)))
         .collect();
-    for (index, loaded) in asked {
+    for (index, assets) in asked {
         let row = &mut rows.upsert[index];
         let soup = gathered.get(&row.owner);
-        let owner = row.owner;
-        let is_its = |object: &&Entity| claimed_by(world, &owners, **object) == Some(owner);
-        // A component takes a loaded mesh in some frames later.
+        row.takes(world, waiting, &owners, &assets, soup);
+    }
+}
+
+impl Row<Input> {
+    /// Give it `soup`, what its object shows (`None`: nothing), or wait on while
+    /// some of its loaded meshes do not show. `owners`: [`geometry_owners`].
+    fn takes(
+        &mut self,
+        world: &World,
+        waiting: &mut StableMap<Entity, Wait>,
+        owners: &HashSet<Entity>,
+        assets: &ContentAssets,
+        soup: Option<&Arc<Soup>>,
+    ) {
+        let (owner, instance) = (self.owner, self.instance);
+        let is_its = |object: &&Entity| claimed_by(world, owners, **object) == Some(owner);
         let shows = |object: &Entity| soup.is_some_and(|soup| soup.shown.contains(object));
-        let is_late = waiting.get(&row.instance).is_some_and(Wait::is_over);
-        if !is_late && world.asset_work_pending() && !loaded.iter().filter(is_its).all(shows) {
-            row.waits(world, waiting, LOOK_AGAIN, false);
-            continue;
+        let has_taken_in = waiting.get(&instance).is_some_and(Wait::has_taken_in);
+        // A component takes a loaded mesh in some frames later. None is listed
+        // here while others load.
+        let is_taking_in = !has_taken_in && world.asset_work_pending();
+        if is_taking_in && !assets.loaded.iter().filter(is_its).all(shows) {
+            self.waits(world, waiting, On::TakingIn);
+            return;
         }
-        waiting.remove(&row.instance);
-        if is_late {
+        let was_made = waiting
+            .get(&instance)
+            .is_some_and(|wait| wait.made.is_some());
+        if let (true, Some(wait)) = (assets.is_loading, waiting.get_mut(&instance)) {
+            wait.made = Some(self.cfg.cfg.signature());
+            wait.next = Instant::now() + LOOK_AGAIN;
+        } else {
+            waiting.remove(&instance);
+        }
+        if assets.is_loading && !was_made {
             tracing::warn!(
-                "mesh collider: made after {} s with its geometry still loading: some of it may \
-                 be missing",
+                "mesh collider: made after {} s with some of its meshes still loading: it is made \
+                 again when they are there",
                 MAX_WAIT.as_secs()
             );
         }
         let Some(soup) = soup else {
             tracing::warn!("mesh collider: the object and the objects under it show no geometry");
-            continue;
+            return;
         };
-        let cfg = &row.cfg.cfg;
-        row.cfg.place = (!cfg.is_trigger && cfg.is_in_place()).then(|| Region {
+        let cfg = &self.cfg.cfg;
+        self.cfg.place = (!cfg.is_trigger && cfg.is_in_place()).then(|| Region {
             min: soup.bounds.min - AROUND,
             max: soup.bounds.max + AROUND,
         });
-        row.cfg.geometry = Some(soup.clone());
+        self.cfg.geometry = Some(soup.clone());
+        self.cfg.is_remade = was_made && !assets.is_loading;
     }
-}
 
-impl Row<Input> {
-    /// Its geometry is not there yet. Look at it again `after` that long, or,
-    /// while it `is_arriving`, when all under its object has its components.
-    fn waits(
-        &mut self,
-        world: &World,
-        waiting: &mut StableMap<Entity, Wait>,
-        after: Duration,
-        is_arriving: bool,
-    ) {
-        let now = Instant::now();
-        let wait = waiting.entry(self.instance).or_insert(Wait {
-            since: now,
-            next: now,
-            is_arriving,
-        });
-        if wait.is_arriving {
-            wait.since = now;
+    /// Its geometry is not there yet. One that was made of some of it stays as it
+    /// is meanwhile, and nobody waits for it.
+    fn waits(&mut self, world: &World, waiting: &mut StableMap<Entity, Wait>, on: On) {
+        let wait = waiting
+            .entry(self.instance)
+            .or_insert_with(|| Wait::new(Instant::now()));
+        wait.goes_on(on);
+        if wait.made.is_some() {
+            return;
         }
-        wait.is_arriving = is_arriving;
-        wait.next = now + after;
         self.cfg.waits = true;
         let cfg = &self.cfg.cfg;
         if cfg.is_trigger || !cfg.is_in_place() {

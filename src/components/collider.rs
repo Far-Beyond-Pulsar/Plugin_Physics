@@ -476,8 +476,11 @@ struct Input {
     geometry: Option<Arc<Soup>>,
     /// The geometry is still loading, and comes in a later row.
     waits: bool,
-    /// With either, where the collider will be, for the bodies that wait for
-    /// it. `None` when none is to.
+    /// The collider was made while some of its geometry was loading, and `geometry`
+    /// is all of it: its settings are the same.
+    is_remade: bool,
+    /// With `geometry` or `waits`, where the collider will be, for the bodies that
+    /// wait for it. `None` when none is to.
     place: Option<Region>,
 }
 
@@ -485,7 +488,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let waiting = world.extension::<Waiting>();
     let mut waiting = waiting.0.lock().unwrap_or_else(PoisonError::into_inner);
     let mut changed = touched.changed.clone();
-    changed.extend(due(world, &waiting));
+    changed.extend(due(world, &mut waiting));
     let touched = Touched {
         changed,
         removed: touched.removed.clone(),
@@ -501,6 +504,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
                 cfg: cfg.clone(),
                 geometry: None,
                 waits: false,
+                is_remade: false,
                 place: None,
             })
         },
@@ -640,7 +644,7 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
     let signature = cfg.signature();
     if let Some(t) = state.colliders.get_mut(&row.instance) {
         t.publishes = publishes(cfg);
-        if t.signature == signature {
+        if t.signature == signature && !row.cfg.is_remade {
             if row.moved {
                 t.at = At::of(&row.transform);
                 place(sim, t);
@@ -1106,6 +1110,7 @@ mod tests {
                 },
                 waits: geometry.is_none(),
                 geometry,
+                is_remade: false,
                 place: Some(Region::around(DVec3::ZERO, DVec3::new(10.0, 1.0, 10.0))),
             },
         };
@@ -1165,6 +1170,51 @@ mod tests {
         assert!(!sim.awaited.is_empty());
         sim.run(told(Vec::new(), vec![instance]), 1.0 / 60.0);
         assert!(sim.awaited.is_empty());
+    }
+
+    /// A house whose door loads late is made without it, and again when it is
+    /// there, though nobody edited its collider. Until then it stays as it is.
+    #[test]
+    fn a_collider_that_is_made_again_takes_the_place_of_the_first() {
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let ground = |to: f32, is_remade: bool| {
+            let soup = Soup::of(vec![[[0.0, 0.0, 0.0], [0.0, 0.0, to], [to, 0.0, 0.0]]]);
+            let row = Row {
+                instance,
+                owner,
+                transform: Default::default(),
+                moved: false,
+                cfg: Input {
+                    cfg: ColliderComponent {
+                        shape: ColliderShape::TriangleMesh,
+                        ..ColliderComponent::default()
+                    },
+                    geometry: Some(Arc::new(soup)),
+                    waits: false,
+                    is_remade,
+                    place: None,
+                },
+            };
+            Box::new(Rows {
+                replace: false,
+                upsert: vec![row],
+                remove: Vec::new(),
+            })
+        };
+        let reaches = |sim: &Sim| {
+            let mut colliders = sim.colliders.iter();
+            let (_, collider) = colliders.next().expect("it is made");
+            assert!(colliders.next().is_none(), "one of them");
+            collider.compute_aabb().maxs.x
+        };
+
+        apply(&mut sim, ground(5.0, false));
+        assert!((reaches(&sim) - 5.0).abs() < 0.01);
+        apply(&mut sim, ground(10.0, false));
+        assert!((reaches(&sim) - 5.0).abs() < 0.01, "nothing was edited");
+        apply(&mut sim, ground(10.0, true));
+        assert!((reaches(&sim) - 10.0).abs() < 0.01);
     }
 
     fn moved(out: &Output) -> Option<&Moved> {

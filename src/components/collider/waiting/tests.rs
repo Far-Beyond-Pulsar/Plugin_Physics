@@ -88,6 +88,18 @@ fn frame(world: &mut World, changed: &[Entity]) -> Vec<Row<Input>> {
     })
 }
 
+/// The collider has waited this much longer.
+fn age(world: &World, collider: Entity, by: Duration) {
+    let waiting = world.extension::<Waiting>();
+    let mut waiting = waiting.0.lock().unwrap();
+    let wait = waiting.get_mut(&collider).expect("it waits");
+    wait.since -= by;
+    wait.next -= by;
+    if let Some(since) = &mut wait.loaded_since {
+        *since -= by;
+    }
+}
+
 /// The objects whose triangles the row brings.
 fn shown(row: &Row<Input>) -> Vec<Entity> {
     let soup = row.cfg.geometry.as_ref().expect("it has its geometry");
@@ -119,6 +131,77 @@ fn a_mesh_collider_leaves_out_what_one_under_it_is_made_of() {
     assert_eq!(shown, [(house, vec![house]), (door, vec![door])]);
 }
 
+/// A lamp shows no triangles though its mesh is loaded: the house is solid a
+/// moment later, whatever else in the world loads.
+#[test]
+fn what_shows_nothing_is_waited_for_only_a_moment() {
+    let mut world = World::new();
+    let house = object(&mut world, None);
+    show(&mut world, house, "house", true);
+    let lamp = object(&mut world, Some(house));
+    let light = show(&mut world, lamp, "lamp", false);
+    let collider = solid(&mut world, house);
+    load(&mut world);
+    keep_loading(&mut world);
+
+    // It may take its mesh in yet.
+    let rows = frame(&mut world, &[collider]);
+    assert!(rows[0].cfg.waits && rows[0].cfg.geometry.is_none());
+    age(&world, collider, TAKES_IN);
+    let rows = frame(&mut world, &[]);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(shown(&rows[0]), [house]);
+    assert!(frame(&mut world, &[]).is_empty(), "it waits no more");
+
+    // One that takes it in meanwhile is part of the collider at once.
+    let rows = frame(&mut world, &[collider]);
+    assert!(rows[0].cfg.waits);
+    let mut field = world.get_mut::<ForceFieldComponent>(light).unwrap();
+    field.enabled = false;
+    drop(field);
+    let rows = frame(&mut world, &[]);
+    assert_eq!(shown(&rows[0]), [house, lamp]);
+}
+
+/// A house that takes longer to load than bodies wait is solid as far as it is
+/// there, and all of it once the rest is.
+#[test]
+fn what_loads_after_the_longest_wait_is_added() {
+    // Before the bodies give up.
+    assert!(MAX_WAIT + TAKES_IN < Duration::from_secs_f32(crate::ground::MAX_WAIT_SECONDS));
+
+    let mut world = World::new();
+    let house = object(&mut world, None);
+    show(&mut world, house, "house", true);
+    load(&mut world);
+    let door = object(&mut world, Some(house));
+    let late = show(&mut world, door, "late", false);
+    let collider = solid(&mut world, house);
+
+    let rows = frame(&mut world, &[collider]);
+    assert!(rows[0].cfg.waits && rows[0].cfg.geometry.is_none());
+    age(&world, collider, MAX_WAIT);
+    let rows = frame(&mut world, &[]);
+    assert_eq!(shown(&rows[0]), [house]);
+    assert!(!rows[0].cfg.waits && !rows[0].cfg.is_remade);
+
+    // Looked at again, it stays what it is.
+    age(&world, collider, MAX_WAIT);
+    assert!(frame(&mut world, &[]).is_empty());
+    let rows = frame(&mut world, &[collider]);
+    assert!(!rows[0].cfg.waits && rows[0].cfg.geometry.is_none());
+
+    load(&mut world);
+    let mut field = world.get_mut::<ForceFieldComponent>(late).unwrap();
+    field.enabled = false;
+    drop(field);
+    age(&world, collider, LOOK_AGAIN);
+    let rows = frame(&mut world, &[]);
+    assert_eq!(shown(&rows[0]), [house, door]);
+    assert!(rows[0].cfg.is_remade);
+    assert!(frame(&mut world, &[]).is_empty(), "it waits no more");
+}
+
 /// Every collider whose place became known is looked at, and of those whose
 /// geometry is there as many as are read in one frame.
 #[test]
@@ -130,13 +213,12 @@ fn all_that_arrived_are_due_at_once() {
         let mut waiting = StableMap::default();
         for _ in 0..count {
             let wait = Wait {
-                since: now,
-                next: now,
                 is_arriving,
+                ..Wait::new(now)
             };
             waiting.insert(world.spawn(), wait);
         }
         let expected = if is_arriving { count } else { READ_AT_ONCE };
-        assert_eq!(due(&world, &waiting).len(), expected);
+        assert_eq!(due(&world, &mut waiting).len(), expected);
     }
 }
