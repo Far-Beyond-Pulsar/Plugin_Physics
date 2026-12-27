@@ -186,9 +186,17 @@ stood still, and goes with it however it moves.
 - A body driver asks `StepScene::frame_gravity` for the pull on a body aboard;
   `Step::gravity` stays the level's.
 - Its events are `entered` and `left`, with the body's object as `other`.
+- **Joints and ragdolls**: joined bodies cross as one, by their common centre of
+  mass, and go into a grid when one of them is under its object. A joint from
+  inside to the grid's own body (a hinged door) holds on to the grid. Bodies
+  joined to something that stands stay where that is.
+- **Grids in grids** (a rover in a hangar in a carrier): what something is in is
+  the smallest volume that holds it, and a grid's object goes only into a grid
+  with a larger volume than its own that is not inside it.
 
-Not yet: nested grids, joined bodies or ragdolls aboard (they stay outside),
-water, moving ground, and interiors seen by other plugins as solid ground. The inertia of the grid's motion is not felt inside.
+Not yet: convex or several volumes, water, moving ground, and interiors seen by
+other plugins as solid ground. The inertia of the grid's motion is not felt
+inside.
 
 ## Asset types
 
