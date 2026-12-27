@@ -9,6 +9,7 @@ use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
 use pulsar_scenedb::Entity;
 use rapier3d::prelude::*;
 
+use crate::grids::Grids;
 use crate::groups::Layers;
 use crate::math::{array, vector};
 use crate::queries::Snapshot;
@@ -59,6 +60,7 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
         space: &sim.space,
         owner_body: &sim.owner_body,
         walking: &sim.walking,
+        grids: &sim.grids,
         layers: &sim.layers,
         seconds,
     };
@@ -133,6 +135,7 @@ struct Scene<'a> {
     space: &'a Space,
     owner_body: &'a HashMap<Entity, RigidBodyHandle>,
     walking: &'a HashMap<RigidBodyHandle, Vector>,
+    grids: &'a Grids,
     layers: &'a Layers,
     seconds: f32,
 }
@@ -211,6 +214,14 @@ impl StepScene for Scene<'_> {
             motion,
             asleep: body.is_sleeping(),
         })
+    }
+
+    fn frame_gravity(&self, object: Entity) -> Option<Vec3> {
+        let body = self.bodies.get(*self.owner_body.get(&object)?)?;
+        let group = Group::of(body.user_data);
+        group
+            .is_grid()
+            .then(|| quat(&self.space.turn(group)) * vec3(self.grids.gravity(group)))
     }
 
     fn layers(&self, names: &str) -> LayerMask {
