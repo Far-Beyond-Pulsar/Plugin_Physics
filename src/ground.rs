@@ -843,19 +843,33 @@ impl Ground {
     }
 
     /// The bodies that may be, within `seconds`, where something solid is still
-    /// to come, or an object's collider still being made.
+    /// to come, or an object's collider still being made, and those whose own is.
     fn awaits(&self, sim: &Sim, seconds: f32) -> HashSet<RigidBodyHandle> {
         if self.coming.is_empty() && sim.awaited.is_empty() {
             return HashSet::new();
+        }
+        // A body that moves takes its collider along, so nobody waits for that
+        // but the body.
+        let mut unshaped = HashSet::new();
+        let mut places = self.coming.to_vec();
+        for awaited in sim.awaited.values() {
+            let body = sim.owner_body.get(&awaited.owner);
+            let body = body.filter(|body| sim.bodies.get(**body).is_some_and(|it| !it.is_fixed()));
+            match body {
+                Some(body) => _ = unshaped.insert(*body),
+                None => places.extend(awaited.place),
+            }
         }
         let is_awaited = |handle: &RigidBodyHandle| {
             if !needs_ground(sim, *handle) {
                 return false;
             }
+            if unshaped.contains(handle) {
+                return true;
+            }
             // Once for each body: it goes over all its colliders.
             let sweeps = Mover::of(sim, *handle).map(|mover| mover.sweeps(seconds));
-            let mut places = self.coming.iter().chain(sim.awaited.values());
-            sweeps.is_some_and(|sweeps| places.any(|place| sweeps.meets(place)))
+            sweeps.is_some_and(|sweeps| places.iter().any(|place| sweeps.meets(place)))
         };
         let handles = sim.bodies.iter().map(|(handle, _)| handle);
         handles.filter(is_awaited).collect()

@@ -10,7 +10,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, PoisonError};
 
 use engine_class_derive::{engine_class, world_component};
-use glam::DVec3;
+use glam::{DMat3, DVec3};
 use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
@@ -27,7 +27,7 @@ use crate::components::collider_geometry::{Geometry, Soup};
 use crate::components::PhysicsGridComponent;
 use crate::declare_events;
 use crate::math::{array, vector, At, StableMap};
-use crate::sim::{ColliderInfo, Sim, SimContact};
+use crate::sim::{Awaited, ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
 use pulsar_events::contacts::ContactChange;
@@ -456,6 +456,8 @@ struct State {
 /// A collider whose shape is made beside the simulation.
 struct Making {
     row: Row<Input>,
+    /// Where it was to be when the shape was begun, and its object then.
+    began: Option<(Region, At)>,
     /// `None` when there is nothing to simulate.
     made: Receiver<Option<ColliderBuilder>>,
 }
@@ -649,6 +651,13 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
                 t.at = At::of(&row.transform);
                 place(sim, t);
             }
+            if let Some(making) = state.making.get_mut(&row.instance) {
+                // It is being made again.
+                if row.moved {
+                    making.row.transform = row.transform;
+                }
+                making.row.cfg.cfg.clone_from(cfg);
+            }
             if t.layer != cfg.layer || t.material != cfg.physics_material.0 {
                 t.layer.clone_from(&cfg.layer);
                 t.material.clone_from(&cfg.physics_material.0);
@@ -661,35 +670,46 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
     if let Some(making) = state.making.get_mut(&row.instance) {
         if !asked && making.row.cfg.cfg.signature() == signature {
             // The shape on its way is for where the object is now.
-            let from = DVec3::from_array(making.row.transform.position);
-            if let Some(place) = sim.awaited.get_mut(&row.instance) {
-                let by = DVec3::from_array(row.transform.position) - from;
-                place.min += by;
-                place.max += by;
+            if let Some(awaited) = sim.awaited.get_mut(&row.instance) {
+                let now = At::of(&row.transform);
+                let began = making.began.as_ref();
+                awaited.place = began.map(|(place, from)| carried(place, from, &now));
             }
             making.row = row;
             return;
         }
     }
-    forget(state, sim, row.instance);
     let geometry = row.cfg.geometry.take();
     let body = sim.owner_body.get(&row.owner);
     let moves = body
         .and_then(|body| sim.bodies.get(*body))
         .is_some_and(|body| !body.is_fixed());
-    if let Some(place) = row.cfg.place {
-        // A body that moves needs its own collider at once, and nobody waits in
-        // a physics grid.
-        let in_grid = sim.grids.seat(row.owner).is_some();
-        let beside = geometry.is_some() && !at_once && !moves && !in_grid;
-        if row.cfg.waits || beside {
-            sim.awaited.insert(row.instance, place);
+    // A body that moves needs its own collider at once, and nobody waits in a
+    // physics grid.
+    let in_grid = sim.grids.seat(row.owner).is_some();
+    let beside = geometry.is_some() && row.cfg.place.is_some() && !at_once && !moves && !in_grid;
+    // What is made again stays as it is until then, and nobody waits for it.
+    let stays = beside && row.cfg.is_remade && state.colliders.contains_key(&row.instance);
+    if stays {
+        state.making.remove(&row.instance);
+    } else {
+        forget(state, sim, row.instance);
+        if !row.cfg.cfg.is_trigger && (row.cfg.waits || beside) {
+            let awaited = Awaited {
+                owner: row.owner,
+                place: row.cfg.place,
+            };
+            sim.awaited.insert(row.instance, awaited);
         }
-        if let (Some(soup), true) = (&geometry, beside) {
-            let made = make(row.cfg.cfg.clone(), soup.clone());
-            state.making.insert(row.instance, Making { row, made });
-            return;
-        }
+    }
+    if let (Some(soup), true) = (&geometry, beside) {
+        let made = make(row.cfg.cfg.clone(), soup.clone());
+        let at = At::of(&row.transform);
+        let began = row.cfg.place.map(|place| (place, at));
+        state
+            .making
+            .insert(row.instance, Making { row, began, made });
+        return;
     }
     if row.cfg.waits {
         return;
@@ -698,6 +718,16 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
     if let Some(builder) = row.cfg.cfg.builder(geometry.as_ref()) {
         add(state, sim, &row, builder);
     }
+}
+
+/// The box around `place`, which was fixed to what was at `from` and is at `to`.
+fn carried(place: &Region, from: &At, to: &At) -> Region {
+    let turn = to.rotation.as_dquat() * from.rotation.as_dquat().inverse();
+    let middle = (place.min + place.max) * 0.5;
+    let half = (place.max - place.min) * 0.5;
+    let axes = DMat3::from_quat(turn);
+    let half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
+    Region::around(to.position + turn * (middle - from.position), half)
 }
 
 /// Make the shape of `cfg` from `soup` beside the simulation: it can take many
@@ -726,8 +756,9 @@ fn take_made(state: &mut State, sim: &mut Sim) {
         }
     }
     for (instance, builder) in done {
-        sim.awaited.remove(&instance);
         let making = state.making.remove(&instance);
+        // With the one it takes the place of.
+        forget(state, sim, instance);
         if let (Some(making), Some(builder)) = (making, builder) {
             add(state, sim, &making.row, builder);
             sim.made = true;
@@ -1193,7 +1224,7 @@ mod tests {
                     geometry: Some(Arc::new(soup)),
                     waits: false,
                     is_remade,
-                    place: None,
+                    place: Some(Region::around(DVec3::ZERO, DVec3::splat(20.0))),
                 },
             };
             Box::new(Rows {
@@ -1209,12 +1240,100 @@ mod tests {
             collider.compute_aabb().maxs.x
         };
 
+        let until_made = |sim: &mut Sim| {
+            let started = Instant::now();
+            while sim.with_state::<State, _>(|state, sim| {
+                take_made(state, sim);
+                !state.making.is_empty()
+            }) {
+                assert!(
+                    started.elapsed() < Duration::from_secs(20),
+                    "it is not made"
+                );
+                std::thread::yield_now();
+            }
+        };
+
         apply(&mut sim, ground(5.0, false));
+        assert!(!sim.awaited.is_empty(), "there is none yet");
+        until_made(&mut sim);
         assert!((reaches(&sim) - 5.0).abs() < 0.01);
         apply(&mut sim, ground(10.0, false));
         assert!((reaches(&sim) - 5.0).abs() < 0.01, "nothing was edited");
         apply(&mut sim, ground(10.0, true));
+        assert!((reaches(&sim) - 5.0).abs() < 0.01, "it is there meanwhile");
+        assert!(sim.awaited.is_empty(), "nobody waits for it");
+        until_made(&mut sim);
         assert!((reaches(&sim) - 10.0).abs() < 0.01);
+    }
+
+    /// A crate whose mesh is still loading has no shape to land on: it stays where
+    /// it is, and holds nobody else.
+    #[test]
+    fn a_body_waits_for_its_own_shape() {
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        let falling = [0.0, -2.0, 0.0];
+        let (_, other) = moving_ball(&mut sim, &mut world, [0.0, 4.0, 0.0], falling, false);
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let body = RigidBodyBuilder::dynamic().gravity_scale(0.0);
+        let body = body.linvel(vector(falling)).build();
+        let body = sim.insert_body(owner, &At::upright([0.0; 3]), body);
+        let row = |geometry: Option<Arc<Soup>>| Row {
+            instance,
+            owner,
+            transform: Default::default(),
+            moved: true,
+            cfg: Input {
+                cfg: ColliderComponent {
+                    shape: ColliderShape::ConvexHull,
+                    ..ColliderComponent::default()
+                },
+                waits: geometry.is_none(),
+                geometry,
+                is_remade: false,
+                place: Some(Region::around(DVec3::ZERO, DVec3::splat(10.0))),
+            },
+        };
+        let told = |row: Row<Input>| {
+            Box::new(Rows {
+                replace: false,
+                upsert: vec![row],
+                remove: Vec::new(),
+            })
+        };
+        let height = |sim: &Sim, body: RigidBodyHandle| sim.bodies[body].translation().y;
+
+        apply(&mut sim, told(row(None)));
+        for _ in 0..60 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        assert!(height(&sim, body).abs() < 0.01, "it is held");
+        assert!(height(&sim, other) < 2.5, "the other is not");
+
+        let [a, b, c, d] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let soup = Soup::of(vec![[a, b, c], [a, b, d], [a, c, d], [b, c, d]]);
+        apply(&mut sim, told(row(Some(Arc::new(soup)))));
+        assert!(sim.awaited.is_empty(), "it is there at once");
+        for _ in 0..60 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        assert!(height(&sim, body) < -1.5, "it goes on");
+    }
+
+    /// Who waits for a long wall that is turned while it is made waits where it
+    /// is then.
+    #[test]
+    fn an_awaited_place_turns_with_its_object() {
+        let place = Region::around(DVec3::new(15.0, 0.0, 0.0), DVec3::new(5.0, 1.0, 1.0));
+        let from = At::upright([10.0, 0.0, 0.0]);
+        let to = At {
+            position: DVec3::new(100.0, 0.0, 0.0),
+            rotation: pose([0.0; 3], [0.0, 90.0, 0.0]).rotation,
+        };
+        let now = carried(&place, &from, &to);
+        let near = |a: DVec3, b: DVec3| (a - b).length() < 1.0e-3;
+        assert!(near(now.min, DVec3::new(99.0, -1.0, -10.0)), "{now:?}");
+        assert!(near(now.max, DVec3::new(101.0, 1.0, 0.0)), "{now:?}");
     }
 
     fn moved(out: &Output) -> Option<&Moved> {

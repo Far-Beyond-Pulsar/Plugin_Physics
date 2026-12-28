@@ -133,6 +133,15 @@ fn apply_sleeping(config: SimConfig, body: &mut RigidBody) {
     }
 }
 
+/// A collider that is still being made ([`Sim::awaited`]).
+pub struct Awaited {
+    /// Its object.
+    pub owner: Entity,
+    /// Where it will be; `None` when nobody is to wait for it, or when that is
+    /// not known.
+    pub place: Option<Region>,
+}
+
 /// One session's Rapier world.
 pub struct Sim {
     pipeline: PhysicsPipeline,
@@ -194,12 +203,12 @@ pub struct Sim {
     behind: bool,
     /// Where in the simulation each part of the world is.
     pub space: Space,
-    /// Where colliders will be that are still being made: no body goes in there
-    /// before they are.
+    /// Colliders that are still being made. No body goes where one will be, and
+    /// one of a body that moves holds that body, which has no shape yet.
     ///
     /// Not for who is in a physics grid: a collider there is made at once, but
     /// nobody waits for one whose meshes still load.
-    pub awaited: StableMap<Entity, Region>,
+    pub awaited: StableMap<Entity, Awaited>,
     /// A collider that was made beside the simulation came in, which no message
     /// of the run told of. The runtime sets it back.
     pub made: bool,

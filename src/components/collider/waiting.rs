@@ -10,12 +10,13 @@ use engine_backend::scene::content::{content_assets, content_reach, ContentAsset
 use glam::{DMat4, DVec3};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Region;
-use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components, owner_of};
+use pulsar_world_registry::pulsar_scene_model::attachments::{self, enabled_components, owner_of};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
 
 use super::{ColliderComponent, Input};
 use crate::behavior::{Row, Rows, Touched};
 use crate::components::collider_geometry::{self, claimed_by, Soup};
+use crate::components::{BodyType, RigidBodyComponent};
 use crate::math::{quat_from_euler_degrees, StableMap};
 
 /// How long a collider waits, at most, for the meshes it is made from. A guess.
@@ -132,10 +133,14 @@ pub(super) fn due(world: &World, waiting: &mut StableMap<Entity, Wait>) -> Vec<E
             if assets().is_none_or(|assets| !assets.is_arriving) {
                 due.push(*instance);
             }
-        } else if to_read < READ_AT_ONCE && now >= wait.next {
+        } else if now >= wait.next {
+            let takes_turns = owner_of(world, *instance).is_none_or(|it| !moves(world, it));
+            if takes_turns && to_read >= READ_AT_ONCE {
+                continue;
+            }
             if wait.is_over() || assets().is_none_or(|assets| !assets.is_loading) {
                 due.push(*instance);
-                to_read += 1;
+                to_read += usize::from(takes_turns);
             } else {
                 // Everything under its object was walked for that.
                 wait.next = now + LOOK_AGAIN;
@@ -143,6 +148,16 @@ pub(super) fn due(world: &World, waiting: &mut StableMap<Entity, Wait>) -> Vec<E
         }
     }
     due
+}
+
+/// Whether `object` has a body that moves. Its collider takes no turns: the body
+/// is held until it has it.
+fn moves(world: &World, object: Entity) -> bool {
+    let mut instances = attachments::instances(world, object);
+    instances.any(|instance| {
+        let body = world.get::<RigidBodyComponent>(instance);
+        body.is_some_and(|body| body.enabled && body.body_type != BodyType::Static)
+    })
 }
 
 /// Every object with a collider that is made of what it shows. A triangle is
@@ -168,6 +183,7 @@ pub(super) fn read_geometry(
     let mut wanted: HashMap<Entity, DMat4> = HashMap::new();
     // The rows to be given it, with what they wait for.
     let mut asked: Vec<(usize, ContentAssets)> = Vec::new();
+    let mut to_read = 0;
     for (index, row) in rows.upsert.iter_mut().enumerate() {
         if !row.cfg.cfg.uses_own_geometry() {
             waiting.remove(&row.instance);
@@ -180,7 +196,11 @@ pub(super) fn read_geometry(
             waiting.remove(&row.instance);
         }
         let wait = waiting.get(&row.instance);
-        if !rows.replace && wait.is_none() && !changed.contains(&row.instance) {
+        if !rows.replace && !changed.contains(&row.instance) {
+            // It only moved. One that has not been made is waited for elsewhere.
+            if wait.is_some_and(|wait| wait.made.is_none()) {
+                row.say_where(world);
+            }
             continue;
         }
         let assets = content_assets(world, row.owner);
@@ -188,7 +208,8 @@ pub(super) fn read_geometry(
         let is_late =
             wait.is_some_and(|wait| wait.is_over() || rows.replace && wait.made.is_some());
         // A level's first ones are there when the simulation starts.
-        let is_full = !rows.replace && asked.len() >= READ_AT_ONCE;
+        let takes_turns = !rows.replace && !moves(world, row.owner);
+        let is_full = takes_turns && to_read >= READ_AT_ONCE;
         let on = if assets.is_loading && !is_late {
             Some(if assets.is_arriving {
                 On::Parts
@@ -210,6 +231,7 @@ pub(super) fn read_geometry(
         );
         wanted.insert(row.owner, placed.inverse());
         asked.push((index, assets));
+        to_read += usize::from(takes_turns);
     }
     if wanted.is_empty() {
         return;
@@ -285,9 +307,13 @@ impl Row<Input> {
             .entry(self.instance)
             .or_insert_with(|| Wait::new(Instant::now()));
         wait.goes_on(on);
-        if wait.made.is_some() {
-            return;
+        if wait.made.is_none() {
+            self.say_where(world);
         }
+    }
+
+    /// There is none yet: say where it will be.
+    fn say_where(&mut self, world: &World) {
         self.cfg.waits = true;
         let cfg = &self.cfg.cfg;
         if cfg.is_trigger || !cfg.is_in_place() {
