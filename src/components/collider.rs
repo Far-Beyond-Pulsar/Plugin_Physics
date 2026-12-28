@@ -7,10 +7,9 @@
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
-use std::sync::{Arc, PoisonError};
+use std::sync::{Arc, PoisonError, Weak};
 
 use engine_class_derive::{engine_class, world_component};
-use glam::DMat3;
 use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
@@ -26,7 +25,7 @@ use crate::behavior::{
 use crate::components::collider_geometry::{Geometry, Soup};
 use crate::components::PhysicsGridComponent;
 use crate::declare_events;
-use crate::math::{array, vector, At, StableMap};
+use crate::math::{array, carried, vector, At, StableMap};
 use crate::sim::{Awaited, ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
@@ -460,6 +459,8 @@ struct Making {
     began: Option<(Region, At)>,
     /// `None` when there is nothing to simulate.
     made: Receiver<Option<ColliderBuilder>>,
+    /// Who makes it stops when this is gone.
+    _wanted: Arc<()>,
 }
 
 /// Whether any enabled collider is made from its object's own geometry.
@@ -635,7 +636,8 @@ fn apply(sim: &mut Sim, part: Part) {
             forget(state, sim, instance);
         }
         for row in rows.upsert {
-            upsert(state, sim, row, rows.replace);
+            // All of it is read again while the simulation runs, too.
+            upsert(state, sim, row, rows.replace && sim.steps() == 0);
         }
     });
 }
@@ -674,6 +676,7 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
                 let now = At::of(&row.transform);
                 let began = making.began.as_ref();
                 awaited.place = began.map(|(place, from)| carried(place, from, &now));
+                awaited.at = now;
             }
             making.row = row;
             return;
@@ -681,13 +684,13 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
     }
     let geometry = row.cfg.geometry.take();
     let body = sim.owner_body.get(&row.owner);
-    let moves = body
-        .and_then(|body| sim.bodies.get(*body))
-        .is_some_and(|body| !body.is_fixed());
-    // What a body that moves is made of is small, and it is held until then.
-    // Nobody waits in a physics grid.
+    let is_held = body.is_some_and(|body| sim.waits_for_its_shape(*body));
+    // Such a body is held until it has its own, and nobody waits for a trigger. For
+    // any other, those near it wait, who are not known without a place. Nobody waits
+    // in a physics grid.
     let in_grid = sim.grids.seat(row.owner).is_some();
-    let beside = geometry.is_some() && row.cfg.place.is_some() && !at_once && !moves && !in_grid;
+    let can_wait = is_held || row.cfg.cfg.is_trigger || row.cfg.place.is_some();
+    let beside = geometry.is_some() && can_wait && !at_once && !in_grid;
     // What is made again stays as it is until then, and nobody waits for it.
     let stays = beside && row.cfg.is_remade && state.colliders.contains_key(&row.instance);
     if stays {
@@ -698,45 +701,48 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
             let awaited = Awaited {
                 owner: row.owner,
                 place: row.cfg.place,
+                at: At::of(&row.transform),
             };
             sim.awaited.insert(row.instance, awaited);
         }
     }
     if let (Some(soup), true) = (&geometry, beside) {
-        let made = make(row.cfg.cfg.clone(), soup.clone());
+        let wanted = Arc::new(());
+        let made = make(row.cfg.cfg.clone(), soup.clone(), Arc::downgrade(&wanted));
         let at = At::of(&row.transform);
         let began = row.cfg.place.map(|place| (place, at));
-        state
-            .making
-            .insert(row.instance, Making { row, began, made });
+        let making = Making {
+            began,
+            made,
+            _wanted: wanted,
+            row,
+        };
+        state.making.insert(making.row.instance, making);
         return;
     }
     if row.cfg.waits {
         return;
     }
-    let geometry = geometry.and_then(|soup| soup.weld());
+    let geometry = geometry.and_then(|soup| soup.weld(&|| true));
     if let Some(builder) = row.cfg.cfg.builder(geometry.as_ref()) {
         add(state, sim, &row, builder);
     }
 }
 
-/// The box around `place`, which was fixed to what was at `from` and is at `to`.
-fn carried(place: &Region, from: &At, to: &At) -> Region {
-    let turn = to.rotation.as_dquat() * from.rotation.as_dquat().inverse();
-    let middle = (place.min + place.max) * 0.5;
-    let half = (place.max - place.min) * 0.5;
-    let axes = DMat3::from_quat(turn);
-    let half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
-    Region::around(to.position + turn * (middle - from.position), half)
-}
-
 /// Make the shape of `cfg` from `soup` beside the simulation: it can take many
-/// steps' time.
-fn make(cfg: ColliderComponent, soup: Arc<Soup>) -> Receiver<Option<ColliderBuilder>> {
+/// steps' time. It stops when what `wanted` names is gone.
+fn make(
+    cfg: ColliderComponent,
+    soup: Arc<Soup>,
+    wanted: Weak<()>,
+) -> Receiver<Option<ColliderBuilder>> {
     let (done, made) = channel();
     editor_task_queue::pools::spawn_background(move || {
         // One that panics ends its collider and not the pool's process.
-        let make = std::panic::AssertUnwindSafe(|| cfg.builder(soup.weld().as_ref()));
+        let make = std::panic::AssertUnwindSafe(|| {
+            let geometry = soup.weld(&|| wanted.strong_count() > 0);
+            cfg.builder(geometry.as_ref())
+        });
         if let Ok(builder) = std::panic::catch_unwind(make) {
             // Nobody listens any more when the collider went away meanwhile.
             let _ = done.send(builder);
@@ -1269,6 +1275,34 @@ mod tests {
         assert!((reaches(&sim) - 10.0).abs() < 0.01);
     }
 
+    /// A lift that goes on by its velocity takes the place where bodies wait along.
+    #[test]
+    fn a_body_waits_where_a_lift_has_gone() {
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        let falling = [0.0, -2.0, 0.0];
+        let (_, over) = moving_ball(&mut sim, &mut world, [20.0, 8.0, 0.0], falling, false);
+        let (_, left) = moving_ball(&mut sim, &mut world, [0.0, 8.0, 0.0], falling, false);
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let lift = RigidBodyBuilder::kinematic_velocity_based();
+        let lift = lift.linvel(vector([10.0, 0.0, 0.0])).build();
+        let lift = sim.insert_body(owner, &At::upright([0.0; 3]), lift);
+        let awaited = Awaited {
+            owner,
+            place: Some(Region::around(DVec3::ZERO, DVec3::new(5.0, 1.0, 5.0))),
+            at: At::upright([0.0; 3]),
+        };
+        sim.awaited.insert(instance, awaited);
+        for step in 0..420 {
+            if step == 120 {
+                sim.bodies[lift].set_linvel(vector([0.0; 3]), true);
+            }
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        let height = |body: RigidBodyHandle| sim.bodies[body].translation().y;
+        assert!(height(over) > 0.4, "it fell to {}", height(over));
+        assert!(height(left) < -4.0, "nothing is there");
+    }
+
     /// A lift goes on without its collider, so what is over it waits.
     #[test]
     fn a_body_waits_for_the_shape_of_a_lift() {
@@ -1282,6 +1316,7 @@ mod tests {
         let awaited = Awaited {
             owner,
             place: Some(Region::around(DVec3::ZERO, DVec3::splat(3.0))),
+            at: At::upright([0.0; 3]),
         };
         sim.awaited.insert(instance, awaited);
         for _ in 0..120 {
@@ -1393,7 +1428,18 @@ mod tests {
         let [a, b, c, d] = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
         let soup = Soup::of(vec![[a, b, c], [a, b, d], [a, c, d], [b, c, d]]);
         apply(&mut sim, told(row(Some(Arc::new(soup)))));
-        assert!(sim.awaited.is_empty(), "it is there at once");
+        // It is made beside the simulation, and holds the body until then.
+        assert!(!sim.awaited.is_empty(), "no step waits for its shape");
+        let started = Instant::now();
+        while !sim.awaited.is_empty() {
+            assert!(height(&sim, body).abs() < 0.01, "it is held");
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "it is not made"
+            );
+            sim.run(Vec::new(), 1.0 / 60.0);
+            std::thread::yield_now();
+        }
         for _ in 0..60 {
             sim.run(Vec::new(), 1.0 / 60.0);
         }

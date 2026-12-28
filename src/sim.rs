@@ -140,6 +140,8 @@ pub struct Awaited {
     /// Where it will be; `None` when that is not known. Nobody waits for it
     /// while its object is in a physics grid.
     pub place: Option<Region>,
+    /// Where its object was when that was so.
+    pub at: At,
 }
 
 /// One session's Rapier world.
@@ -640,6 +642,15 @@ impl Sim {
                 body.wake_up(true);
             }
         }
+    }
+
+    /// Whether this body is held while its own collider is made: one that physics
+    /// moves. Any other goes on without it, and those near it wait.
+    pub fn waits_for_its_shape(&self, handle: RigidBodyHandle) -> bool {
+        let body = self.bodies.get(handle);
+        body.is_some_and(|body| {
+            !body.is_enabled() || body.is_dynamic() || self.walking.contains_key(&handle)
+        })
     }
 
     /// Steps so far.

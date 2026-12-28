@@ -6,17 +6,18 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use engine_backend::scene::content::{content_assets, content_reach, ContentAssets};
+use engine_backend::scene::content::{
+    content_assets, content_reach, known_reach, ContentAssets, ContentReach,
+};
 use glam::{DMat4, DVec3};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Region;
 use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components, owner_of};
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
 
 use super::{ColliderComponent, Input};
 use crate::behavior::{Row, Rows, Touched};
 use crate::components::collider_geometry::{self, claimed_by, Soup};
-use crate::math::{quat_from_euler_degrees, StableMap};
+use crate::math::{carried, quat_from_euler_degrees, At, StableMap};
 
 /// How long a collider waits, at most, for the meshes it is made from. A guess.
 /// The bodies near it wait as long, so it must end.
@@ -28,16 +29,22 @@ const MAX_WAIT: Duration = Duration::from_secs(20);
 const TAKES_IN: Duration = Duration::from_secs(3);
 
 /// When to look again at an object that is still loading or does not show all its
-/// meshes. A guess: gathering reads every triangle again.
+/// meshes. A guess: gathering goes through every object under it again.
 const LOOK_AGAIN: Duration = Duration::from_millis(100);
 
-/// The colliders whose geometry is read in one frame, of those that are new to
-/// a simulation that runs. A guess: a house is some ten thousand triangles.
+/// The colliders whose content is gathered in one frame, of those that are new to
+/// a simulation that runs. A guess: their triangles are gone through elsewhere, so
+/// it costs what the objects under them do.
 const READ_AT_ONCE: usize = 4;
 
 /// How far around a collider that is on its way bodies wait for it, in metres. As
 /// for the ground of others ([`crate::ground`]).
 const AROUND: f64 = 1.0;
+
+/// How far around the object of a collider bodies wait while a worker finds out how
+/// far its content goes, in metres. A guess: a large house. It takes a moment, and
+/// only for what play brings into the world; a level knows it of its objects.
+const UNTIL_KNOWN: f64 = 50.0;
 
 /// The colliders of a world whose geometry is still loading.
 #[derive(Default)]
@@ -56,6 +63,11 @@ pub(super) struct Wait {
     /// It was made of what was loaded after [`MAX_WAIT`], and is made again when
     /// the rest is. The signature it was made with.
     made: Option<u64>,
+    /// How far its content goes, once somebody asked, and how large its object was
+    /// then. What else changes under the object while it waits is not looked at.
+    reach: Option<(ContentReach, [f32; 3])>,
+    /// The simulation was told so.
+    is_placed: bool,
 }
 
 /// What a collider waits for.
@@ -79,7 +91,18 @@ impl Wait {
             is_arriving: false,
             loaded_since: None,
             made: None,
+            reach: None,
+            is_placed: false,
         }
+    }
+
+    /// The simulation is to be told where it will be: that was found out.
+    fn is_found(&self) -> bool {
+        !self.is_placed
+            && self
+                .reach
+                .as_ref()
+                .is_some_and(|(reach, _)| reach.get().is_some())
     }
 
     /// It is made of what is there, though some of it is still loading.
@@ -98,6 +121,8 @@ impl Wait {
         let now = Instant::now();
         if self.is_arriving || on == On::Parts {
             self.since = now;
+            // It was that of a part.
+            self.reach = None;
         }
         self.is_arriving = on == On::Parts;
         self.next = now;
@@ -132,6 +157,8 @@ pub(super) fn due(world: &World, waiting: &mut StableMap<Entity, Wait>) -> Vec<E
             if assets().is_none_or(|assets| !assets.is_arriving) {
                 due.push(*instance);
             }
+        } else if wait.is_found() && wait.made.is_none() {
+            due.push(*instance);
         } else if now >= wait.next {
             if to_read >= READ_AT_ONCE {
                 continue;
@@ -158,8 +185,8 @@ fn geometry_owners(world: &World) -> HashSet<Entity> {
 }
 
 /// Give the colliders made from their object's geometry that geometry, or note
-/// that they wait for it. Gathering reads every triangle under the object, so
-/// only for a collider that is new or edited: a moved one keeps the shape it has.
+/// that they wait for it. Gathering goes through every object under it, so only
+/// for a collider that is new or edited: a moved one keeps the shape it has.
 pub(super) fn read_geometry(
     world: &World,
     touched: &Touched,
@@ -183,11 +210,11 @@ pub(super) fn read_geometry(
             // It was edited: the simulation drops the one it has.
             waiting.remove(&row.instance);
         }
-        let wait = waiting.get(&row.instance);
+        let wait = waiting.get_mut(&row.instance);
         if !rows.replace && !changed.contains(&row.instance) {
             // It only moved. One that has not been made is waited for elsewhere.
-            if wait.is_some_and(|wait| wait.made.is_none()) {
-                row.say_where(world);
+            if let Some(wait) = wait.filter(|wait| wait.made.is_none()) {
+                row.say_where(world, wait);
             }
             continue;
         }
@@ -279,11 +306,15 @@ impl Row<Input> {
             tracing::warn!("mesh collider: the object and the objects under it show no geometry");
             return;
         };
-        let cfg = &self.cfg.cfg;
-        self.cfg.place = (!cfg.is_trigger && cfg.is_in_place()).then(|| Region {
-            min: soup.bounds.min - AROUND,
-            max: soup.bounds.max + AROUND,
-        });
+        let (cfg, at) = (&self.cfg.cfg, At::of(&self.transform));
+        self.cfg.place = soup
+            .bounds
+            .filter(|_| !cfg.is_trigger)
+            .map(|bounds| Region {
+                min: bounds.min - AROUND,
+                max: bounds.max + AROUND,
+            })
+            .map(|shown| carried(&shown, &at, &at.then(&cfg.local_pose())));
         self.cfg.geometry = Some(soup.clone());
         self.cfg.is_remade = was_made && !assets.is_loading;
     }
@@ -296,21 +327,32 @@ impl Row<Input> {
             .or_insert_with(|| Wait::new(Instant::now()));
         wait.goes_on(on);
         if wait.made.is_none() {
-            self.say_where(world);
+            self.say_where(world, wait);
         }
     }
 
     /// There is none yet: say where it will be.
-    fn say_where(&mut self, world: &World) {
+    fn say_where(&mut self, world: &World, wait: &mut Wait) {
         self.cfg.waits = true;
         let cfg = &self.cfg.cfg;
-        if cfg.is_trigger || !cfg.is_in_place() {
+        if cfg.is_trigger {
             return;
         }
-        let at = world_matrix_of(world, self.owner).map(|matrix| matrix.w_axis.truncate());
-        self.cfg.place = at
-            .zip(content_reach(world, self.owner))
-            .map(|(at, reach)| Region::around(at, DVec3::splat(reach + AROUND)));
+        let scale = self.transform.scale;
+        let reach = if wait.is_arriving {
+            // Asked now, it would only be that of the parts that are there.
+            known_reach(world, self.owner).map(Some)
+        } else {
+            if wait.reach.as_ref().is_none_or(|(_, asked)| *asked != scale) {
+                wait.reach = Some((content_reach(world, self.owner), scale));
+            }
+            wait.reach.as_ref().and_then(|(reach, _)| reach.get())
+        };
+        wait.is_placed = reach.is_some();
+        let at = At::of(&self.transform).then(&cfg.local_pose()).position;
+        self.cfg.place = reach
+            .unwrap_or(Some(UNTIL_KNOWN))
+            .map(|reach| Region::around(at, DVec3::splat(reach + AROUND)));
     }
 }
 

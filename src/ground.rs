@@ -37,7 +37,7 @@ use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{metres, single, At, StableMap, StableSet};
+use crate::math::{carried, metres, single, At, StableMap, StableSet};
 use crate::motion::{Aim, Motion};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{Group, Space, NEAR};
@@ -855,17 +855,15 @@ impl Ground {
         let mut places = self.coming.to_vec();
         for awaited in sim.awaited.values() {
             let body = sim.owner_body.get(&awaited.owner);
-            let body = body.filter(|handle| {
-                let body = sim.bodies.get(**handle);
-                body.is_some_and(|body| {
-                    !body.is_enabled() || body.is_dynamic() || sim.walking.contains_key(*handle)
-                })
-            });
             match body {
-                Some(body) => _ = unshaped.insert(*body),
+                Some(body) if sim.waits_for_its_shape(*body) => _ = unshaped.insert(*body),
                 // Else a grid's object would wait for what is aboard.
-                None if sim.grids.seat(awaited.owner).is_some() => {}
-                None => places.extend(awaited.place),
+                _ if sim.grids.seat(awaited.owner).is_some() => {}
+                // It goes with a body that others do not push, such as a lift.
+                _ => places.extend(awaited.place.map(|place| {
+                    let body = body.and_then(|body| sim.bodies.get(*body));
+                    body.map_or(place, |body| carried(&place, &awaited.at, &sim.at(body)))
+                })),
             }
         }
         let is_awaited = |handle: &RigidBodyHandle| {

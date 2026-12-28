@@ -4,8 +4,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::BuildHasherDefault;
 
-use glam::DVec3;
-use pulsar_solids::Placement;
+use glam::{DMat3, DVec3};
+use pulsar_solids::{Placement, Region};
 use pulsar_world_registry::pulsar_scene_model::TransformValue;
 use rapier3d::prelude::{Pose, Rotation, Vector};
 
@@ -100,6 +100,16 @@ impl From<Placement> for At {
             rotation: at.rotation.as_quat(),
         }
     }
+}
+
+/// The box around `place`, which was fixed to what was at `from` and is at `to`.
+pub fn carried(place: &Region, from: &At, to: &At) -> Region {
+    let turn = to.rotation.as_dquat() * from.rotation.as_dquat().inverse();
+    let middle = (place.min + place.max) * 0.5;
+    let half = (place.max - place.min) * 0.5;
+    let axes = DMat3::from_quat(turn);
+    let half = axes.x_axis.abs() * half.x + axes.y_axis.abs() * half.y + axes.z_axis.abs() * half.z;
+    Region::around(to.position + turn * (middle - from.position), half)
 }
 
 pub fn metres(v: Vector) -> DVec3 {

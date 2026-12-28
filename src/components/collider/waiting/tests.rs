@@ -1,7 +1,11 @@
+use std::sync::LazyLock;
+use std::thread::ThreadId;
+
+use engine_backend::scene::level_streaming::StreamingClassRegistration;
 use pulsar_scenedb::handle_ledger::{HandleId, HandleLedgerRegistration};
 use pulsar_scenedb::{register_loader, AssetId, Component};
 use pulsar_world_registry::pulsar_scene_model::attachments::{spawn_instance, NewInstance};
-use pulsar_world_registry::pulsar_scene_model::{SceneWorldExt, SpawnObject};
+use pulsar_world_registry::pulsar_scene_model::{SceneWorldExt, SpawnObject, Transform};
 
 use super::*;
 use crate::components::collider::{read, ColliderShape, COLLIDER_CLASS_NAME};
@@ -21,6 +25,25 @@ pulsar_scenedb::inventory::submit! {
             let field = unsafe { &*value.cast::<ForceFieldComponent>() };
             named.extend(mesh_of(field));
         },
+    }
+}
+
+/// The threads on which a class was asked how far it goes.
+static ASKED_ON: LazyLock<Mutex<HashSet<ThreadId>>> = LazyLock::new(Mutex::default);
+
+// It goes as far as it is strong, and takes a moment to say so, as from a disk.
+pulsar_plugins::inventory::submit! {
+    StreamingClassRegistration {
+        origin: "physics:waiting_test",
+        class_name: FORCE_FIELD_CLASS_NAME,
+        reach: |value| {
+            ASKED_ON.lock().unwrap().insert(std::thread::current().id());
+            std::thread::sleep(Duration::from_millis(50));
+            let field = value.downcast_ref::<ForceFieldComponent>()?;
+            Some(field.strength)
+        },
+        in_metres: false,
+        as_loaded: None,
     }
 }
 
@@ -197,6 +220,69 @@ fn what_loads_after_the_longest_wait_is_added() {
     assert_eq!(shown(&rows[0]), [house, door]);
     assert!(rows[0].cfg.is_remade);
     assert!(frame(&mut world, &[]).is_empty(), "it waits no more");
+}
+
+/// Of a house that play brings in, a worker finds out how far it goes. No frame
+/// waits for that: bodies wait around the house until then, and after that where
+/// it will be.
+#[test]
+fn no_frame_waits_for_how_far_a_new_house_goes() {
+    let mut world = World::new();
+    let house = object(&mut world, None);
+    let shown = show(&mut world, house, "house", false);
+    let mut field = world.get_mut::<ForceFieldComponent>(shown).unwrap();
+    field.strength = 200.0;
+    drop(field);
+    let collider = solid(&mut world, house);
+    let across = |rows: &[Row<Input>]| {
+        let place = rows[0].cfg.place.expect("bodies wait for it");
+        (place.max - place.min).max_element() * 0.5 - AROUND
+    };
+
+    let started = Instant::now();
+    let rows = frame(&mut world, &[collider]);
+    assert!((across(&rows) - UNTIL_KNOWN).abs() < 0.01);
+    let rows = loop {
+        let rows = frame(&mut world, &[]);
+        if !rows.is_empty() {
+            break rows;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "nobody says");
+        std::thread::yield_now();
+    };
+    assert!(rows[0].cfg.waits);
+    assert!((across(&rows) - 200.0).abs() < 0.01);
+    assert!(frame(&mut world, &[]).is_empty(), "it is told once");
+    let this = std::thread::current().id();
+    assert!(!ASKED_ON.lock().unwrap().contains(&this), "a frame asked");
+
+    // Twice as large, it goes twice as far.
+    let mut at = world.get::<Transform>(house).unwrap().load();
+    at.scale = [2.0; 3];
+    world.insert(house, Transform::new(at));
+    let started = Instant::now();
+    let mut rows = frame(&mut world, &[collider]);
+    while rows.is_empty() || (across(&rows) - 400.0).abs() > 0.01 {
+        assert!(started.elapsed() < Duration::from_secs(20), "it is not");
+        rows = frame(&mut world, &[]);
+        std::thread::yield_now();
+    }
+}
+
+/// Bodies wait where the collider will be, which need not be where its object is.
+#[test]
+fn the_place_of_a_collider_beside_its_object_is_known() {
+    let mut world = World::new();
+    let house = object(&mut world, None);
+    show(&mut world, house, "house", false);
+    let collider = solid(&mut world, house);
+    let mut component = world.get_mut::<ColliderComponent>(collider).unwrap();
+    component.center = [0.0, 300.0, 0.0];
+    drop(component);
+    let rows = frame(&mut world, &[collider]);
+    let place = rows[0].cfg.place.expect("bodies wait for it");
+    let middle = (place.min + place.max) * 0.5;
+    assert!(middle.distance(DVec3::Y * 300.0) < 0.01, "{middle}");
 }
 
 /// Every collider whose place became known is looked at, and of those whose
