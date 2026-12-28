@@ -855,7 +855,12 @@ impl Ground {
         let mut places = self.coming.to_vec();
         for awaited in sim.awaited.values() {
             let body = sim.owner_body.get(&awaited.owner);
-            let body = body.filter(|body| needs_ground(sim, **body));
+            let body = body.filter(|handle| {
+                let body = sim.bodies.get(**handle);
+                body.is_some_and(|body| {
+                    !body.is_enabled() || body.is_dynamic() || sim.walking.contains_key(*handle)
+                })
+            });
             match body {
                 Some(body) => _ = unshaped.insert(*body),
                 None => places.extend(awaited.place),

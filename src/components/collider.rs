@@ -697,7 +697,8 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
         if !row.cfg.cfg.is_trigger && (row.cfg.waits || beside) {
             let awaited = Awaited {
                 owner: row.owner,
-                place: row.cfg.place,
+                // Else the grid's object would wait for what is aboard.
+                place: row.cfg.place.filter(|_| !in_grid),
             };
             sim.awaited.insert(row.instance, awaited);
         }
@@ -1290,6 +1291,52 @@ mod tests {
         let height = |body: RigidBodyHandle| sim.bodies[body].translation().y;
         assert!(height(cargo) > 2.5, "it waits over the lift");
         assert!(height(away) < 0.5, "another does not");
+    }
+
+    /// The door of a ship is inside the ship: this flies on while it loads.
+    #[test]
+    fn a_ship_does_not_wait_for_what_is_aboard() {
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        let (ship, grid) = (world.spawn(), world.spawn());
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let at = At::upright([0.0; 3]);
+        let hull = RigidBodyBuilder::dynamic().gravity_scale(0.0);
+        let hull = hull.linvel(vector([1.0, 0.0, 0.0])).build();
+        let hull = sim.insert_body(ship, &at, hull);
+        let shape = ColliderBuilder::ball(2.0).build();
+        sim.colliders
+            .insert_with_parent(shape, hull, &mut sim.bodies);
+        let door = RigidBodyBuilder::kinematic_position_based().build();
+        sim.insert_body(owner, &at, door);
+        crate::grids::upsert(&mut sim, grid, ship, Default::default(), at, 1);
+        crate::grids::set_interior(&mut sim, vec![(owner, ship, pose([0.0; 3], [0.0; 3]))]);
+        let row = Row {
+            instance,
+            owner,
+            transform: Default::default(),
+            moved: true,
+            cfg: Input {
+                cfg: ColliderComponent {
+                    shape: ColliderShape::ConvexHull,
+                    ..ColliderComponent::default()
+                },
+                waits: true,
+                geometry: None,
+                is_remade: false,
+                place: Some(Region::around(DVec3::ZERO, DVec3::splat(10.0))),
+            },
+        };
+        let rows = Rows {
+            replace: false,
+            upsert: vec![row],
+            remove: Vec::new(),
+        };
+        apply(&mut sim, Box::new(rows));
+        assert!(sim.awaited.contains_key(&instance));
+        for _ in 0..60 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        assert!(sim.bodies[hull].translation().x > 0.9, "it flies on");
     }
 
     /// A crate whose mesh is still loading has no shape to land on: it stays where
