@@ -68,11 +68,15 @@ use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
+    local_for_entity, world_transform_of, MAX_DEPTH,
+};
+use pulsar_world_registry::pulsar_scene_model::{
+    ComponentOwner, SceneWorldExt, Transform, TransformValue,
+};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
-use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
+use crate::behavior::{behaviors, Apart, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
 use crate::components::PhysicsGridComponent;
 use crate::floating::Floating;
 use crate::ground::Sources;
@@ -194,6 +198,8 @@ struct Streams {
     fences: HashMap<Entity, u64>,
     /// What is on ground that moves.
     rides: StableMap<Entity, Riding>,
+    /// What is under a grid's object and goes its own way.
+    apart: StableMap<Entity, Apart>,
     scratch: Vec<ComponentChange>,
     /// Component writes the write-back made this frame, by behavior and
     /// instance (`WriteCtx::wrote_component`); consumed by the next
@@ -583,6 +589,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
             apply(world, events, ids, finished, streams, &moved);
         }
         go_along(world, streams, &around.solids, &moved);
+        stay_apart(world, streams, &moved);
     }
     let parts = {
         profiling::profile_scope!("Physics::Read");
@@ -782,6 +789,7 @@ fn apply(
             stale: &stale,
             written: &mut streams.self_writes,
             rides: &mut streams.rides,
+            apart: &mut streams.apart,
             component_writes: &mut streams.self_component_writes,
         };
         write_back(world, batch, &mut ctx);
@@ -813,12 +821,13 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
         .map(|(_, (_, link))| link.entity())
         .collect();
-    let written = &mut streams.self_writes;
+    let (written, apart) = (&mut streams.self_writes, &mut streams.apart);
     // Ground first: a grid's object may ride it.
     let in_grid = |ground: &Entity| ships.contains(ground);
     ride_along(
         world,
         &mut streams.rides,
+        apart,
         written,
         moved,
         &frames,
@@ -829,7 +838,51 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
             frames.insert(ship, At::of(&at).into());
         }
     }
-    ride_along(world, &mut streams.rides, written, moved, &frames, in_grid);
+    ride_along(
+        world,
+        &mut streams.rides,
+        apart,
+        written,
+        moved,
+        &frames,
+        in_grid,
+    );
+}
+
+/// Puts what is under a grid's object and not in its grid where it is in the
+/// world, now that what is above it has gone where it goes.
+fn stay_apart(world: &mut World, streams: &mut Streams, moved: &HashSet<Entity>) {
+    if streams.apart.is_empty() {
+        return;
+    }
+    streams.apart.retain(|&owner, place| {
+        !moved.contains(&owner) && crate::components::moves(world, place.component, owner)
+    });
+    let depth = |&object: &Entity| {
+        let above = std::iter::successors(world.parent_of(object), |&at| world.parent_of(at));
+        above.take(MAX_DEPTH).count()
+    };
+    // One that is under another goes after it.
+    let mut order: Vec<Entity> = streams.apart.keys().copied().collect();
+    order.sort_by_cached_key(depth);
+    for owner in order {
+        let place = &streams.apart[&owner];
+        let at = TransformValue {
+            position: place.position,
+            rotation: place.rotation,
+            ..TransformValue::default()
+        };
+        let local = local_for_entity(world, owner, at);
+        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
+            continue;
+        };
+        let mut value = transform.load();
+        (value.position, value.rotation) = (local.position, local.rotation);
+        if value != transform.load() {
+            *transform.get_mut() = value;
+            streams.self_writes.insert(owner, value);
+        }
+    }
 }
 
 /// Put what rides on one of the grounds `these` where that ground's frame has
@@ -837,6 +890,7 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
 fn ride_along(
     world: &mut World,
     rides: &mut StableMap<Entity, Riding>,
+    apart: &mut StableMap<Entity, Apart>,
     written: &mut HashMap<Entity, TransformValue>,
     moved: &HashSet<Entity>,
     frames: &HashMap<Entity, Placement>,
@@ -852,14 +906,23 @@ fn ride_along(
         if moved.contains(&owner) {
             return false;
         }
+        let at = ground.then(&riding.ride.at);
+        let position = at.position.to_array();
+        let turn = || euler_degrees_from_quat(at.rotation.as_quat().to_array());
+        if let Some(place) = apart.get_mut(&owner) {
+            place.position = position;
+            if riding.turns {
+                place.rotation = turn();
+            }
+            return true;
+        }
         let Some(mut transform) = world.get_mut::<Transform>(owner) else {
             return false;
         };
-        let at = ground.then(&riding.ride.at);
         let mut value = transform.load();
-        value.position = at.position.to_array();
+        value.position = position;
         if riding.turns {
-            value.rotation = euler_degrees_from_quat(at.rotation.as_quat().to_array());
+            value.rotation = turn();
         }
         if value != transform.load() {
             *transform.get_mut() = value;
@@ -1166,6 +1229,120 @@ mod tests {
         }
         // The interior is the hierarchy's to move: physics does not write it.
         assert_eq!(at(&world, floor).position, [0.0, -0.5, 0.0]);
+    }
+
+    /// A weightless box of a kilogram under `ship`, tied to the object `to` a
+    /// metre away.
+    fn tied(world: &mut World, ship: Entity, position: [f64; 3], name: &str, to: &str) -> Entity {
+        let spec = SpawnObject::new(name)
+            .with_parent(Some(ship))
+            .with_transform(TransformValue {
+                position,
+                ..TransformValue::default()
+            });
+        let object = world.spawn_object(spec).unwrap();
+        let mut body = RigidBodyComponent::default();
+        (body.mass, body.gravity_scale) = (1.0, 0.0);
+        attach(world, object, body);
+        if !to.is_empty() {
+            let mut joint = JointComponent::default();
+            joint.kind = JointKind::BallSocket;
+            joint.anchor = [1.0, 0.0, 0.0];
+            joint.connected_object = to.into();
+            attach(world, object, joint);
+        }
+        object
+    }
+
+    fn grid() -> PhysicsGridComponent {
+        PhysicsGridComponent {
+            gravity: crate::components::GridGravity::Weightless,
+            ..PhysicsGridComponent::default()
+        }
+    }
+
+    /// Moves `ship` for a frame, by its transform.
+    fn sail(world: &mut World, ship: Entity, by: [f64; 3], turn: f32) {
+        let mut transform = world.get_mut::<Transform>(ship).unwrap();
+        let value = transform.get_mut();
+        for (at, by) in value.position.iter_mut().zip(by) {
+            *at += by;
+        }
+        value.rotation[1] += turn;
+    }
+
+    /// Through SceneDB: what a ship has under it and is tied to the dock is
+    /// shown at the dock while the ship leaves, awake or asleep.
+    #[test]
+    fn what_is_tied_to_the_dock_is_shown_there_when_its_ship_leaves() {
+        for smooth in [false, true] {
+            let mut world = World::new();
+            let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+            let ship = placed(&mut world, [10.0, 0.0, 0.0], None);
+            attach(&mut world, ship, grid());
+            let post = SpawnObject::new("post").with_transform(TransformValue {
+                position: [13.0, 0.0, 0.0],
+                ..TransformValue::default()
+            });
+            let post = world.spawn_object(post).unwrap();
+            let mut stands = RigidBodyComponent::default();
+            stands.body_type = BodyType::Static;
+            attach(&mut world, post, stands);
+            let cargo = tied(&mut world, ship, [2.0, 0.0, 0.0], "cargo", "post");
+            let body = attachments::instances(&world, cargo)[0];
+            world
+                .get_mut::<RigidBodyComponent>(body)
+                .unwrap()
+                .smooth_motion = smooth;
+            run(&mut world, &mut state, &hub, 0.1);
+            for frame in 0..240 {
+                sail(&mut world, ship, [0.05, 0.1, 0.0], 0.5);
+                run(&mut world, &mut state, &hub, 1.0 / 60.0);
+                let shown = world_transform_of(&world, cargo).unwrap();
+                let off = glam::DVec3::from(shown.position).distance(glam::DVec3::X * 12.0);
+                assert!(off < 0.02, "frame {frame}, smooth {smooth}: {off} m");
+                let turned = shown.rotation.map(f32::abs).into_iter().sum::<f32>();
+                assert!(turned < 0.5, "frame {frame}: {:?}", shown.rotation);
+            }
+            // Its body gone, it is the ship's again.
+            world.remove::<RigidBodyComponent>(body);
+            run(&mut world, &mut state, &hub, 0.1);
+            let at = world.get::<Transform>(cargo).unwrap().load();
+            sail(&mut world, ship, [1.0, 0.0, 0.0], 0.0);
+            run(&mut world, &mut state, &hub, 0.1);
+            assert_eq!(world.get::<Transform>(cargo).unwrap().load(), at);
+        }
+    }
+
+    /// Cargo of two ships that is joined is in one of their grids: both ends
+    /// are shown together, wherever the ships go.
+    #[test]
+    fn the_joined_cargo_of_two_ships_is_shown_together() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let ships = [0.0, 6.0].map(|x| {
+            let ship = placed(&mut world, [x, 0.0, 0.0], None);
+            attach(&mut world, ship, grid());
+            ship
+        });
+        let ends = [
+            tied(&mut world, ships[0], [2.0, 0.0, 0.0], "one", "other"),
+            tied(&mut world, ships[1], [-3.0, 0.0, 0.0], "other", ""),
+        ];
+        run(&mut world, &mut state, &hub, 0.1);
+        for frame in 0..120 {
+            sail(&mut world, ships[0], [0.0, 0.05, 0.0], 0.0);
+            sail(&mut world, ships[1], [0.0, 0.05, 0.0], 0.0);
+            run(&mut world, &mut state, &hub, 1.0 / 60.0);
+            let [one, other] = ends.map(|end| {
+                let at = world_transform_of(&world, end).unwrap();
+                glam::DVec3::from(at.position)
+            });
+            let apart = one.distance(other);
+            assert!((apart - 1.0).abs() < 0.05, "frame {frame}: {apart} m");
+            let behind = world_transform_of(&world, ships[0]).unwrap().position[1] - one.y;
+            assert!(behind.abs() < 0.2, "frame {frame}: {behind} m");
+        }
     }
 
     fn slab(world: &mut World) -> Entity {

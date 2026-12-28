@@ -199,6 +199,8 @@ stood still, and goes with it however it moves.
   to the world goes along instead. The joined contents of two grids are all in
   one place, always the same: in one of the grids, or outside when their centre
   is in neither. The deck of a grid they are not in does not hold them.
+  Such a body stays under its object in the hierarchy, and its `Transform` is
+  written in every frame, so that it does not go along with that object.
 - **A grid's object that is joined to something outside** (a rover to its
   wheels, a ship to what it tows) crosses with it, as one. It is pulled into no
   grid by a joint alone: their common centre has to be inside.
