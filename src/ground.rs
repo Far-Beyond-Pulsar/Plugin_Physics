@@ -7,12 +7,13 @@
 //! character are colliders, so a planet costs what stands on it.
 //!
 //! Each body keeps the blocks around it, asked for again once it nears the
-//! end of them; a sleeping body keeps its own. One that is too fast for that
-//! asks in every run for those around it and where it first meets ground. A block that changes keeps its
-//! collider until the new surface is known, then the bodies near it wake. A
-//! body never falls through ground that is still loading: it is held where it is
-//! ([`Ground::lacking`], [`crate::holds`]), as it is where a source is still
-//! being made. Everything else goes on.
+//! end of them; a sleeping body keeps its own. A body that goes
+//! more than [`LONGEST`] in a run asks in every run for those around it and those
+//! where it first meets ground. A block that changes keeps its collider until the
+//! new surface is known, then the bodies near it wake. A body never falls through
+//! ground that is still loading: it is held where it is ([`Ground::lacking`],
+//! [`crate::holds`]), as it is where a source is still being made. Everything
+//! else goes on.
 //!
 //! # Ground that moves
 //!
@@ -286,7 +287,7 @@ impl Mover {
         if goes > LONGEST {
             ahead = seconds.max(ahead * (LONGEST / goes) as f32);
             // On ground that turns, the way does not grow evenly with the time.
-            if long(ahead) > LONGEST {
+            if long(ahead) > LONGEST * 1.01 {
                 ahead = seconds;
             }
         }
@@ -1442,6 +1443,22 @@ pub(crate) mod tests {
             let widest = floor.0.lock().unwrap().widest;
             assert!(widest < LONGEST + 4.0, "{speed} m/s: {widest} m");
             assert!(at(&sim, handle).y > -1.0, "{speed} m/s: it fell through");
+        }
+    }
+
+    /// A fast body looks as far ahead as it may, whatever its speed.
+    #[test]
+    fn a_fast_body_looks_ahead_at_every_speed() {
+        let (floor, _) = scene();
+        let motion = Motion::new(Placement::IDENTITY);
+        for speed in 65..900 {
+            let mover = Mover {
+                bounds: Region::around(DVec3::Y * 100.0, DVec3::splat(0.5)),
+                velocity: DVec3::X * (f64::from(speed) + 0.37),
+            };
+            let region = mover.blocks(&*floor, &motion, 1.0 / 60.0, &mut Vec::new());
+            let length = region.max.x - region.min.x;
+            assert!((16.0..LONGEST + 4.0).contains(&length), "{speed}: {length}");
         }
     }
 
