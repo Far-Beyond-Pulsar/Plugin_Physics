@@ -684,8 +684,8 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
     let moves = body
         .and_then(|body| sim.bodies.get(*body))
         .is_some_and(|body| !body.is_fixed());
-    // A body that moves needs its own collider at once, and nobody waits in a
-    // physics grid.
+    // What a body that moves is made of is small, and it is held until then.
+    // Nobody waits in a physics grid.
     let in_grid = sim.grids.seat(row.owner).is_some();
     let beside = geometry.is_some() && row.cfg.place.is_some() && !at_once && !moves && !in_grid;
     // What is made again stays as it is until then, and nobody waits for it.
@@ -757,9 +757,10 @@ fn take_made(state: &mut State, sim: &mut Sim) {
     }
     for (instance, builder) in done {
         let making = state.making.remove(&instance);
-        // With the one it takes the place of.
-        forget(state, sim, instance);
+        sim.awaited.remove(&instance);
         if let (Some(making), Some(builder)) = (making, builder) {
+            // With the one it takes the place of.
+            forget(state, sim, instance);
             add(state, sim, &making.row, builder);
             sim.made = true;
         }
@@ -1266,6 +1267,29 @@ mod tests {
         assert!(sim.awaited.is_empty(), "nobody waits for it");
         until_made(&mut sim);
         assert!((reaches(&sim) - 10.0).abs() < 0.01);
+    }
+
+    /// A lift goes on without its collider, so what is over it waits.
+    #[test]
+    fn a_body_waits_for_the_shape_of_a_lift() {
+        let (mut sim, mut world) = (Sim::default(), World::new());
+        let falling = [0.0, -2.0, 0.0];
+        let (_, cargo) = moving_ball(&mut sim, &mut world, [0.0, 4.0, 0.0], falling, false);
+        let (_, away) = moving_ball(&mut sim, &mut world, [50.0, 4.0, 0.0], falling, false);
+        let (owner, instance) = (world.spawn(), world.spawn());
+        let lift = RigidBodyBuilder::kinematic_position_based().build();
+        sim.insert_body(owner, &At::upright([0.0; 3]), lift);
+        let awaited = Awaited {
+            owner,
+            place: Some(Region::around(DVec3::ZERO, DVec3::splat(3.0))),
+        };
+        sim.awaited.insert(instance, awaited);
+        for _ in 0..120 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+        }
+        let height = |body: RigidBodyHandle| sim.bodies[body].translation().y;
+        assert!(height(cargo) > 2.5, "it waits over the lift");
+        assert!(height(away) < 0.5, "another does not");
     }
 
     /// A crate whose mesh is still loading has no shape to land on: it stays where

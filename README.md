@@ -584,7 +584,8 @@ stops with the last component and with the session.
 
 ## Current limits
 
-- Mesh colliders (convex hull, triangle mesh) are skipped with a warning.
+- A mesh collider is made of what its object shows. One that names a mesh by its
+  path is skipped with a warning.
 - The bodies of a skeletal rig are on the `Default` layer, have no material,
   and are not pushed by `add_impulse` on their object (a blast does push them).
 - The colliders' layers are not in their collision source rows

@@ -848,13 +848,14 @@ impl Ground {
         if self.coming.is_empty() && sim.awaited.is_empty() {
             return HashSet::new();
         }
-        // A body that moves takes its collider along, so nobody waits for that
-        // but the body.
+        // A body that physics moves waits for its own collider, and takes it
+        // along: nobody else waits for that. Others go on without theirs, so what
+        // may stand on them waits.
         let mut unshaped = HashSet::new();
         let mut places = self.coming.to_vec();
         for awaited in sim.awaited.values() {
             let body = sim.owner_body.get(&awaited.owner);
-            let body = body.filter(|body| sim.bodies.get(**body).is_some_and(|it| !it.is_fixed()));
+            let body = body.filter(|body| needs_ground(sim, **body));
             match body {
                 Some(body) => _ = unshaped.insert(*body),
                 None => places.extend(awaited.place),
