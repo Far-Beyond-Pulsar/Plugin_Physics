@@ -439,10 +439,13 @@ ground (`ground.rs`). A source cuts its surface into blocks of triangles; only
 the blocks around dynamic bodies and characters are colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
-loading, or a source that is still being made will be there
-(`SolidSource::coming`), it stays where it is (at most 30 s), so nothing falls
-through. What it touches or is joined to stays with it, everything else goes on,
-and it goes on as fast as it was (`holds.rs`).
+loading, or comes where a source says that something solid is still to come
+(`SolidSource::all_coming`: a planet that is being made, a level's cell that is
+being read), it stays where it is, so nothing falls through. For a block it waits
+30 s at most, and elsewhere for as long as the source says so. The places are read
+with the rest of a frame, so a simulation that is behind does not let go of a body
+before it has the colliders that came. What it touches or is joined to stays with
+it, everything else goes on, and it goes on as fast as it was (`holds.rs`).
 What hits it is told whose it is and what it is made of where it was hit (`Hit`,
 and what a ray or a sweep finds): the terrain's object, and "wood" on planks.
 
