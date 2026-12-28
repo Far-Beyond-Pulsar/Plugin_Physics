@@ -167,9 +167,6 @@ fn what_shows_nothing_is_waited_for_only_a_moment() {
 /// there, and all of it once the rest is.
 #[test]
 fn what_loads_after_the_longest_wait_is_added() {
-    // Before the bodies give up.
-    assert!(MAX_WAIT + TAKES_IN < Duration::from_secs_f32(crate::ground::MAX_WAIT_SECONDS));
-
     let mut world = World::new();
     let house = object(&mut world, None);
     show(&mut world, house, "house", true);

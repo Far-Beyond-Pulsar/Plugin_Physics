@@ -66,7 +66,7 @@ use pulsar_scenedb::{
 };
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
-use pulsar_solids::Placement;
+use pulsar_solids::{Placement, Region};
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
@@ -75,7 +75,7 @@ use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
 use crate::components::PhysicsGridComponent;
 use crate::floating::Floating;
-use crate::ground::Sources;
+use crate::ground::{Coming, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
 use crate::math::{euler_degrees_from_quat, At, StableMap};
@@ -105,6 +105,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// What other plugins have in the scene that bodies meet.
 struct Around {
     solids: Sources,
+    /// Where something solid is still to come.
+    coming: Arc<[Region]>,
     /// The bodies that are no objects.
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
@@ -213,6 +215,7 @@ pub(crate) struct PhysicsSession {
     /// thread lives while this is not empty.
     members: HashSet<Entity>,
     streams: Streams,
+    coming: Coming,
     /// The hub the physics events are registered on, and their ids there.
     events: Option<(EventHub, EventIds)>,
     /// Reports a change of the project's physics settings.
@@ -246,6 +249,7 @@ impl PhysicsSession {
             thread,
             members: HashSet::new(),
             streams: Streams::default(),
+            coming: Coming::default(),
             events: None,
             geometry_wait: 0.0,
             settings: Watch::new(
@@ -362,7 +366,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             profiling::profile_scope!("Physics::Frame");
             if let Some(around) = around {
-                sim.ground.show(around.solids);
+                sim.ground.show(around.solids, around.coming);
                 sim.loose.show(around.loose);
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
@@ -553,9 +557,11 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     }
 
     show_solids(world, session);
+    // In this order: what broke off the ground is told of once that is.
+    let solids = pulsar_solids::sources(world);
     let around = Around {
-        // In this order: what broke off the ground is told of once that is.
-        solids: pulsar_solids::sources(world),
+        coming: session.coming.of(&solids),
+        solids,
         loose: pulsar_solids::loose::sources(world),
         gravity,
         waters: Liquids::of(world),

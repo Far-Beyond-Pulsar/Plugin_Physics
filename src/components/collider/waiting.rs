@@ -19,8 +19,7 @@ use crate::components::collider_geometry::{self, claimed_by, Soup};
 use crate::math::{quat_from_euler_degrees, StableMap};
 
 /// How long a collider waits, at most, for the meshes it is made from. A guess.
-/// With [`TAKES_IN`] it is less than a body waits for its ground
-/// ([`crate::ground::MAX_WAIT_SECONDS`]), or the body falls just before.
+/// The bodies near it wait as long, so it must end.
 const MAX_WAIT: Duration = Duration::from_secs(20);
 
 /// How long it waits, once they are loaded, for all of them to show. A guess: a
