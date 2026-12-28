@@ -194,7 +194,16 @@ stood still, and goes with it however it moves.
 - **Joints and ragdolls**: joined bodies cross as one, by their common centre of
   mass, and go into a grid when one of them is under its object. A joint from
   inside to the grid's own body (a hinged door) holds on to the grid. Bodies
-  joined to something that stands stay where that is.
+  joined to an object that stands outside (a bollard on the dock) stay outside
+  with it, also when they are under the grid's object; the fixed end of a joint
+  to the world goes along instead. The joined contents of two grids are all in
+  one place, always the same: in one of the grids, or outside when their centre
+  is in neither. The deck of a grid they are not in does not hold them.
+  Such a body stays under its object in the hierarchy, and its `Transform` is
+  written in every frame, so that it does not go along with that object.
+- **A grid's object that is joined to something outside** (a rover to its
+  wheels, a ship to what it tows) crosses with it, as one. It is pulled into no
+  grid by a joint alone: their common centre has to be inside.
 - **Grids in grids** (a rover in a hangar in a carrier): what something is in is
   the smallest volume that holds it, and a grid's object goes only into a grid
   with a larger volume than its own that is not inside it.
@@ -205,7 +214,8 @@ stood still, and goes with it however it moves.
   passed on up to half the ship's own mass.
 
 Not yet: water, moving ground, interiors seen by other plugins as solid ground,
-and editing volumes in the viewport.
+a joint between two grids that leaves each end on its own deck, and editing
+volumes in the viewport.
 
 ## Asset types
 

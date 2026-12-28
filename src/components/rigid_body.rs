@@ -21,7 +21,7 @@ use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::behavior::{
-    read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
+    read_rows, Apart, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
 use crate::ground::Ride;
@@ -393,6 +393,15 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
     }
 }
 
+/// Whether the component `instance` still moves `object`.
+pub(crate) fn moves(world: &World, instance: Entity, object: Entity) -> bool {
+    let link = world.get::<ComponentOwner>(instance);
+    link.is_some_and(|link| link.is_enabled() && link.entity() == object)
+        && world
+            .get::<RigidBodyComponent>(instance)
+            .is_some_and(|body| body.enabled && body.body_type == BodyType::Dynamic)
+}
+
 /// One dynamic body's results.
 struct BodyOut {
     owner: Entity,
@@ -405,6 +414,8 @@ struct BodyOut {
     /// For a body under a grid's object and in its grid: that object, and the
     /// pose in its axes.
     seated: Option<(Entity, DVec3, Rotation)>,
+    /// Under a grid's object and not in its grid.
+    apart: bool,
 }
 
 /// The `Transform` of `object`, which is under `ship` in the hierarchy, that
@@ -471,6 +482,7 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 // The hierarchy takes a child along.
                 ride: seated.map_or_else(|| sim.ride(handle, at), |_| None),
                 seated,
+                apart: seated.is_none() && sim.grids.is_under(owner),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -485,6 +497,9 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
 /// A smoothed body's pose between two steps.
 struct Between {
     owner: Entity,
+    instance: Entity,
+    /// [`BodyOut::apart`].
+    apart: bool,
     position: [f64; 3],
     rotation: [f32; 3],
 }
@@ -505,8 +520,10 @@ fn before_step(sim: &mut Sim, _out: &mut Output) {
 fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
     let mut shown = Vec::new();
     sim.with_state::<State, _>(|state, sim| {
-        for tracked in state.bodies.values_mut().filter(|t| t.smooth) {
-            let Some(from) = tracked.from else { continue };
+        for (&instance, tracked) in &mut state.bodies {
+            let Some(from) = tracked.from.filter(|_| tracked.smooth) else {
+                continue;
+            };
             let handle = sim.owner_body.get(&tracked.owner).copied();
             let Some((handle, body)) = handle.and_then(|h| Some((h, sim.bodies.get(h)?))) else {
                 continue;
@@ -525,6 +542,8 @@ fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
             let r = at.rotation;
             shown.push(Between {
                 owner: tracked.owner,
+                instance,
+                apart: sim.grids.is_under(tracked.owner),
                 position: at.position.to_array(),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
             });
@@ -552,6 +571,15 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
                 return;
             };
             for body in *shown {
+                if body.apart {
+                    let place = Apart {
+                        component: body.instance,
+                        position: body.position,
+                        rotation: body.rotation,
+                    };
+                    ctx.place_apart(body.owner, place);
+                    continue;
+                }
                 ctx.write_transform(world, body.owner, |t| {
                     t.position = body.position;
                     t.rotation = body.rotation;
@@ -567,10 +595,19 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
         let (position, rotation) = local.map_or((body.position, body.rotation), |local| {
             (local.position, local.rotation)
         });
-        let written = ctx.write_transform(world, body.owner, |t| {
-            t.position = position;
-            t.rotation = rotation;
-        });
+        let written = if body.apart {
+            let place = Apart {
+                component: body.instance,
+                position,
+                rotation,
+            };
+            ctx.place_apart(body.owner, place)
+        } else {
+            ctx.write_transform(world, body.owner, |t| {
+                t.position = position;
+                t.rotation = rotation;
+            })
+        };
         if !written {
             continue;
         }
@@ -626,6 +663,7 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
             angular: [0.0, step, 0.0],
             ride: None,
             seated: None,
+            apart: false,
         })
         .collect();
     Box::new(results)

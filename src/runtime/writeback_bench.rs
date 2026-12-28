@@ -68,6 +68,7 @@ fn frame_costs(n: usize, frames: usize, legacy: bool) -> (f64, f64, f64, usize) 
                 stale: &stale,
                 written: &mut s.streams.self_writes,
                 rides: &mut s.streams.rides,
+                apart: &mut s.streams.apart,
                 component_writes: &mut s.streams.self_component_writes,
             };
             write_back(&mut s.world, batch, &mut ctx);
@@ -131,6 +132,7 @@ fn frame(s: &mut Scene, step: f32) -> Vec<Entity> {
         stale: &stale,
         written: &mut s.streams.self_writes,
         rides: &mut s.streams.rides,
+        apart: &mut s.streams.apart,
         component_writes: &mut s.streams.self_component_writes,
     };
     write_back(&mut s.world, batch, &mut ctx);
