@@ -926,6 +926,209 @@ fn a_rover_with_a_grid_of_its_own_rides_in_a_carrier() {
     }
 }
 
+/// A metre of rod between two bodies that stand a metre apart along X.
+fn rod() -> FixedJointBuilder {
+    FixedJointBuilder::new()
+        .local_anchor1(Vector::new(0.5, 0.0, 0.0))
+        .local_anchor2(Vector::new(-0.5, 0.0, 0.0))
+}
+
+fn under(object: Entity, ship: &Ship, at: DVec3) -> (Entity, Entity, Pose) {
+    let local = Pose::from_translation(ship.local(at).as_vec3());
+    (object, ship.object, local)
+}
+
+#[test]
+fn a_bollard_on_the_dock_keeps_what_a_ship_has_tied_to_it() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, weightless());
+    let [cargo, bollard] = [(); 2].map(|()| world.spawn());
+    let places = [DVec3::new(4.0, 0.0, 0.0), DVec3::new(5.0, 0.0, 0.0)];
+    let loose = RigidBodyBuilder::dynamic().can_sleep(false);
+    let tied = crate_at(&mut sim, cargo, places[0], loose);
+    let stands = crate_at(&mut sim, bollard, places[1], RigidBodyBuilder::fixed());
+    set_interior(&mut sim, vec![under(cargo, &ship, places[0])]);
+    sim.impulse_joints.insert(tied, stands, rod(), true);
+    run(&mut sim);
+    for frame in 0..60 {
+        ship.at.position.y += 30.0 * f64::from(DT);
+        ship.tell(&mut sim);
+        let events = run(&mut sim).events;
+        assert!(events.is_empty(), "frame {frame}: {} events", events.len());
+        for (body, place) in [tied, stands].into_iter().zip(places) {
+            assert_eq!(group_of(&sim, body), Group::HOME, "frame {frame}");
+            let moved = place_of(&sim, body).distance(place);
+            assert!(moved < 0.02, "frame {frame}: {moved} m");
+        }
+    }
+    // Cast off, the cargo is the ship's again.
+    let joints: Vec<_> = sim.impulse_joints.iter().map(|(joint, _)| joint).collect();
+    for joint in joints {
+        sim.impulse_joints.remove(joint, true);
+    }
+    run(&mut sim);
+    assert_eq!(group_of(&sim, tied), Group::grid(0));
+    assert_eq!(group_of(&sim, stands), Group::HOME);
+}
+
+#[test]
+fn a_joint_to_the_world_from_under_a_ship_goes_with_the_ship() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let mut ship = Ship::new(&mut sim, &mut world, DVec3::ZERO, weightless());
+    let lamp = world.spawn();
+    let at = DVec3::new(2.0, 0.0, 0.0);
+    let hangs = RigidBodyBuilder::dynamic().can_sleep(false);
+    let hangs = crate_at(&mut sim, lamp, at, hangs);
+    set_interior(&mut sim, vec![under(lamp, &ship, at)]);
+    let place = At::upright(at + DVec3::X);
+    let post = sim.insert_at(&place, RigidBodyBuilder::fixed().build());
+    sim.impulse_joints.insert(hangs, post, rod(), true);
+    // Both are taken aboard before the ship leaves.
+    run(&mut sim);
+    for frame in 0..60 {
+        ship.at.position.y += 30.0 * f64::from(DT);
+        ship.tell(&mut sim);
+        run(&mut sim);
+        assert_eq!(group_of(&sim, post), Group::grid(0), "frame {frame}");
+        let moved = ship.local(place_of(&sim, hangs)).distance(at);
+        assert!(moved < 0.05, "frame {frame}: {moved} m");
+    }
+}
+
+#[test]
+fn a_rover_drives_its_jointed_wheels_into_a_carrier() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let room = PhysicsGridComponent {
+        half_extents: [20.0, 10.0, 20.0],
+        ..weightless()
+    };
+    let mut carrier = Ship::new(&mut sim, &mut world, DVec3::ZERO, room);
+    let cab = PhysicsGridComponent {
+        half_extents: [0.4, 0.4, 0.4],
+        ..weightless()
+    };
+    // It comes in through the side at 10 m/s.
+    let start = DVec3::new(22.0, 0.0, 0.0);
+    let rover = Ship::new(&mut sim, &mut world, start, cab);
+    let drives = || {
+        let body = RigidBodyBuilder::dynamic().can_sleep(false);
+        body.linvel(Vector::new(-10.0, 0.0, 0.0))
+    };
+    let hull = crate_at(&mut sim, rover.object, start, drives());
+    let wheels = [-1.0, 1.0].map(|side| {
+        let owner = world.spawn();
+        let at = start + DVec3::new(side, 0.0, 0.0);
+        let wheel = crate_at(&mut sim, owner, at, drives());
+        let axle =
+            RevoluteJointBuilder::new(Vector::Z).local_anchor1(Vector::new(side as f32, 0.0, 0.0));
+        sim.impulse_joints.insert(hull, wheel, axle, true);
+        wheel
+    });
+    let bodies = [hull, wheels[0], wheels[1]];
+    run(&mut sim);
+    for body in bodies {
+        assert_eq!(group_of(&sim, body), Group::HOME);
+    }
+    let mut entered = 0;
+    for _ in 0..30 {
+        let events = run(&mut sim).events;
+        entered += events.iter().filter(|e| e.spec == GRID_ENTERED).count();
+    }
+    // All of it at once, once each, and as fast as before.
+    assert_eq!(entered, 3);
+    for body in bodies {
+        assert_eq!(group_of(&sim, body), Group::grid(0));
+    }
+    let gone = place_of(&sim, hull).x - start.x;
+    let wanted = -10.0 * 31.0 * f64::from(DT);
+    assert!((gone - wanted).abs() < 0.2, "{gone} m, not {wanted}");
+
+    for &body in &bodies {
+        sim.bodies[body].set_linvel(Vector::ZERO, true);
+    }
+    let rest = bodies.map(|body| carrier.local(place_of(&sim, body)));
+    for frame in 0..90 {
+        carrier.at.position.z += 30.0 * f64::from(DT);
+        carrier.at.rotation = Rotation::from_rotation_x(frame as f32 * DT);
+        carrier.tell(&mut sim);
+        run(&mut sim);
+        for (body, rest) in bodies.into_iter().zip(rest) {
+            assert_eq!(group_of(&sim, body), Group::grid(0), "frame {frame}");
+            let moved = carrier.local(place_of(&sim, body)).distance(rest);
+            assert!(moved < 0.05, "frame {frame}: {moved} m");
+        }
+    }
+}
+
+#[test]
+fn a_rope_from_a_carrier_does_not_pull_a_ship_outside_aboard() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let room = PhysicsGridComponent {
+        half_extents: [8.0, 8.0, 8.0],
+        ..weightless()
+    };
+    let carrier = Ship::new(&mut sim, &mut world, DVec3::ZERO, room);
+    let cab = PhysicsGridComponent {
+        half_extents: [0.4, 0.4, 0.4],
+        ..weightless()
+    };
+    let at = DVec3::new(20.0, 0.0, 0.0);
+    let shuttle = Ship::new(&mut sim, &mut world, at, cab);
+    let drifts = || RigidBodyBuilder::dynamic().can_sleep(false);
+    let hull = crate_at(&mut sim, carrier.object, DVec3::ZERO, drifts());
+    let towed = crate_at(&mut sim, shuttle.object, at, drifts());
+    let winch = world.spawn();
+    let hook = crate_at(&mut sim, winch, DVec3::ZERO, drifts());
+    set_interior(&mut sim, vec![under(winch, &carrier, DVec3::ZERO)]);
+    let rope = RopeJointBuilder::new(25.0);
+    sim.impulse_joints.insert(hook, towed, rope, true);
+    sim.impulse_joints.insert(hull, towed, rope, true);
+    for frame in 0..30 {
+        run(&mut sim);
+        for body in [hull, towed, hook] {
+            assert_eq!(group_of(&sim, body), Group::HOME, "frame {frame}");
+        }
+    }
+}
+
+#[test]
+fn what_joins_the_cargo_of_two_ships_does_not_swing_between_them() {
+    let mut world = World::new();
+    let mut sim = Sim::with_gravity([0.0; 3]);
+    let near = Ship::new(&mut sim, &mut world, DVec3::ZERO, weightless());
+    let beside = DVec3::new(12.0, 0.0, 0.0);
+    let far = Ship::new(&mut sim, &mut world, beside, weightless());
+    let places = [DVec3::new(5.5, 0.0, 0.0), DVec3::new(6.5, 0.0, 0.0)];
+    let owners = [(); 2].map(|()| world.spawn());
+    let bodies = [0, 1].map(|index| {
+        let loose = RigidBodyBuilder::dynamic().can_sleep(false);
+        crate_at(&mut sim, owners[index], places[index], loose)
+    });
+    set_interior(
+        &mut sim,
+        vec![
+            under(owners[0], &near, places[0]),
+            under(owners[1], &far, places[1]),
+        ],
+    );
+    sim.impulse_joints.insert(bodies[0], bodies[1], rod(), true);
+    run(&mut sim);
+    let home = group_of(&sim, bodies[0]);
+    for frame in 0..60 {
+        let events = run(&mut sim).events;
+        assert!(events.is_empty(), "frame {frame}: {} events", events.len());
+        for (body, place) in bodies.into_iter().zip(places) {
+            assert_eq!(group_of(&sim, body), home, "frame {frame}");
+            let moved = place_of(&sim, body).distance(place);
+            assert!(moved < 0.02, "frame {frame}: {moved} m");
+        }
+    }
+}
+
 /// A ship that speeds up at 5 m/s² along X for a second: where a box that
 /// floats in it goes, seen from the ship.
 fn float_in_a_ship_that_speeds_up(feel_motion: f32) -> DVec3 {

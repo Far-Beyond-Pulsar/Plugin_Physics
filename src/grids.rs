@@ -26,7 +26,7 @@
 
 pub mod volume;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use glam::DVec3;
@@ -771,82 +771,325 @@ pub(crate) fn seen_from(
     post
 }
 
-/// Bodies that joints hold together.
+/// Bodies that one frame has to hold: a joint holds only within one.
 struct Set {
     members: Vec<RigidBodyHandle>,
-    /// The grids' objects it is joined to.
-    tied: Vec<Entity>,
+    home: Home,
 }
 
-/// The sets of joined bodies and the bones of rigs, in an order every run
-/// finds alike, and every body that is in a joint.
-fn joined(sim: &Sim, bones: &[RigidBodyHandle]) -> (Vec<Set>, HashSet<RigidBodyHandle>) {
-    type Key = (u32, u32);
-    fn root(of: &mut BTreeMap<Key, (RigidBodyHandle, Key)>, mut key: Key) -> Key {
-        while let Some(&(_, up)) = of.get(&key) {
-            if up == key {
-                break;
-            }
-            key = up;
+/// Where a [`Set`] belongs.
+enum Home {
+    /// In the grid with this group, which it is joined to or under.
+    Aboard(Group),
+    /// In the world outside every grid, where this object stands.
+    Standing(RigidBodyHandle),
+    /// Where this end of a joint to the world is.
+    Post(RigidBodyHandle),
+    /// Where it is.
+    Here,
+    /// In what holds this place of the world. The grid is the largest whose
+    /// object is among them.
+    At(DVec3, Option<usize>),
+}
+
+/// Joined bodies on the way to a [`Set`]; `None` in [`Joined::parts`] when it
+/// went into another.
+#[derive(Default)]
+struct Part {
+    members: Vec<RigidBodyHandle>,
+    /// The sum of the places in the world by mass, and the mass, of what moves.
+    moment: DVec3,
+    mass: f64,
+    /// An object among them that stands outside every grid's object: it goes
+    /// nowhere, so neither does what is joined to it.
+    stands: Option<RigidBodyHandle>,
+    /// The fixed end of a joint to the world, which is no object: it goes along
+    /// with what is under a grid's object.
+    post: Option<RigidBodyHandle>,
+    /// The grid one of them is under the object of, and whether that one stands.
+    under: Option<(usize, bool)>,
+    /// The grids whose objects' bodies are among them.
+    hulls: Vec<usize>,
+    /// One of `hulls` is under no other grid's object.
+    loose: bool,
+    /// It is a rig on a grid's object that has no body to go with.
+    bodiless: bool,
+    /// The furthest out of the grids whose objects it is joined to, by size.
+    reach: Option<usize>,
+}
+
+impl Part {
+    fn add(&mut self, other: Self) {
+        self.members.extend(other.members);
+        self.moment += other.moment;
+        self.mass += other.mass;
+        self.stands = self.stands.or(other.stands);
+        self.post = self.post.or(other.post);
+        self.under = match (self.under, other.under) {
+            // Where one of them stands is where the others go.
+            (Some((_, false)), Some((grid, true))) => Some((grid, true)),
+            (own, theirs) => own.or(theirs),
+        };
+        self.hulls.extend(other.hulls);
+        self.loose |= other.loose;
+        self.bodiless |= other.bodiless;
+        self.reach = self.reach.max(other.reach);
+    }
+
+    fn centre(&self) -> Option<DVec3> {
+        (self.mass > 0.0).then(|| self.moment / self.mass)
+    }
+}
+
+/// The joined bodies of a simulation, in the order of their handles, which
+/// every run finds alike.
+struct Joined {
+    parts: Vec<Option<Part>>,
+    /// The part each was put into.
+    up: Vec<usize>,
+}
+
+impl Joined {
+    fn root(&self, mut part: usize) -> usize {
+        while self.up[part] != part {
+            part = self.up[part];
         }
-        key
+        part
     }
-    fn add(of: &mut BTreeMap<Key, (RigidBodyHandle, Key)>, handle: RigidBodyHandle) -> Key {
-        let key = handle.into_raw_parts();
-        of.entry(key).or_insert((handle, key));
-        key
+
+    fn join(&mut self, a: usize, b: usize) {
+        let (a, b) = (self.root(a), self.root(b));
+        let (into, from) = (a.min(b), a.max(b));
+        if into == from {
+            return;
+        }
+        self.up[from] = into;
+        if let (Some(from), Some(into)) = (self.parts[from].take(), &mut self.parts[into]) {
+            into.add(from);
+        }
     }
-    // The bodies that stand for a grid's object.
-    let mut hulls: HashMap<RigidBodyHandle, Entity> = HashMap::new();
-    for grid in &sim.grids.list {
-        let ends = [
-            sim.owner_body.get(&grid.object),
-            sim.grids.posts.get(&grid.group),
-        ];
-        hulls.extend(ends.into_iter().flatten().map(|&end| (end, grid.object)));
+}
+
+/// `handle` as a [`Part`] of its own.
+fn part_of(
+    sim: &Sim,
+    handle: RigidBodyHandle,
+    owner: Option<Entity>,
+    rig: Option<Entity>,
+    hull: Option<usize>,
+) -> Part {
+    let mut part = Part {
+        members: vec![handle],
+        hulls: hull.into_iter().collect(),
+        ..Default::default()
+    };
+    let grids = &sim.grids.list;
+    let index_of = |ship: Entity| grids.iter().position(|grid| grid.object == ship);
+    let above = owner
+        .or(rig)
+        .and_then(|object| sim.grids.interior.get(&object))
+        .and_then(|(ship, _)| index_of(*ship));
+    part.loose = hull.is_some() && above.is_none();
+    part.bodiless = above.is_none()
+        && rig.is_some_and(|ship| index_of(ship).is_some() && !sim.owner_body.contains_key(&ship));
+    let Some(body) = sim.bodies.get(handle) else {
+        return part;
+    };
+    let walks = sim.walking.contains_key(&handle);
+    // A kinematic bone goes where its animation has it: it does not stand.
+    let animated = body.is_kinematic() && rig.is_some();
+    let stands = !body.is_dynamic() && !walks && !animated;
+    part.under = above.map(|grid| (grid, stands));
+    if stands {
+        if above.is_none() {
+            let at = if owner.is_some() {
+                &mut part.stands
+            } else {
+                &mut part.post
+            };
+            *at = Some(handle);
+        }
+        return part;
     }
-    let mut of = BTreeMap::new();
-    let mut ties: Vec<(Key, Entity)> = Vec::new();
-    let mut linked = HashSet::new();
-    for &bone in bones {
-        add(&mut of, bone);
+    let (point, weight) = if walks {
+        (body.next_position().translation, 1.0)
+    } else {
+        (body.center_of_mass(), f64::from(body.mass().max(1.0e-3)))
+    };
+    part.moment = sim.space.world(Group::of(body.user_data), point) * weight;
+    part.mass = weight;
+    part
+}
+
+/// The sets of joined bodies and the bones of rigs.
+///
+/// A joint to a grid's object is one to the grid when what it holds is aboard,
+/// and then the two are in different frames ([`seen_from`]). Otherwise the
+/// object is one of the set, and goes where the others go. Which it is, is
+/// decided from the smallest grid to the largest: what a rover carries is known
+/// before the rover is looked at as what a carrier may hold.
+fn joined(
+    sim: &Sim,
+    owners: &HashMap<RigidBodyHandle, Entity>,
+    bones: &HashMap<RigidBodyHandle, Entity>,
+) -> Vec<Set> {
+    let grids = &sim.grids.list;
+    let mut order: Vec<usize> = (0..grids.len()).collect();
+    order.sort_by(|&a, &b| {
+        let by_size = grids[a].volume.size().total_cmp(&grids[b].volume.size());
+        by_size.then(grids[a].object.bits().cmp(&grids[b].object.bits()))
+    });
+    let mut rank = vec![0; grids.len()];
+    for (place, &grid) in order.iter().enumerate() {
+        rank[grid] = place;
     }
+    let mut hulls: HashMap<RigidBodyHandle, usize> = HashMap::new();
+    let mut posts: HashMap<RigidBodyHandle, usize> = HashMap::new();
+    for (index, grid) in grids.iter().enumerate() {
+        hulls.extend(sim.owner_body.get(&grid.object).map(|&hull| (hull, index)));
+        posts.extend(sim.grids.posts.get(&grid.group).map(|&post| (post, index)));
+    }
+
+    let mut bodies: BTreeMap<(u32, u32), RigidBodyHandle> = BTreeMap::new();
+    let ends = sim.impulse_joints.iter();
+    let ends = ends.flat_map(|(_, joint)| [joint.body1(), joint.body2()]);
+    // A rig on a grid's own object is part of its hull.
+    let rigged = bones.iter().flat_map(|(&bone, ship)| {
+        let hull = sim.owner_body.get(ship).copied();
+        [Some(bone), hull.filter(|hull| hulls.contains_key(hull))]
+    });
+    for handle in ends.chain(rigged.flatten()) {
+        if !posts.contains_key(&handle) {
+            bodies.insert(handle.into_raw_parts(), handle);
+        }
+    }
+    let index: HashMap<RigidBodyHandle, usize> = bodies
+        .values()
+        .enumerate()
+        .map(|(index, &handle)| (handle, index))
+        .collect();
+    let mut all = Joined {
+        up: (0..bodies.len()).collect(),
+        parts: bodies
+            .values()
+            .map(|handle| {
+                let (owner, rig) = (owners.get(handle), bones.get(handle));
+                let hull = hulls.get(handle).copied();
+                Some(part_of(sim, *handle, owner.copied(), rig.copied(), hull))
+            })
+            .collect(),
+    };
+    for (bone, handle) in bodies.values().enumerate() {
+        let hull = bones.get(handle).and_then(|ship| sim.owner_body.get(ship));
+        let hull = hull.filter(|hull| hulls.contains_key(hull));
+        if let Some(&hull) = hull.and_then(|hull| index.get(hull)) {
+            all.join(bone, hull);
+        }
+    }
+    // What is joined to a grid's object, by the larger of two of those.
+    let mut ties: Vec<Vec<usize>> = vec![Vec::new(); grids.len()];
     for (_, joint) in sim.impulse_joints.iter() {
-        let (a, b) = (joint.body1(), joint.body2());
-        linked.extend([a, b]);
-        match (hulls.get(&a), hulls.get(&b)) {
+        let end = |handle: RigidBodyHandle| {
+            let grid = hulls.get(&handle).or_else(|| posts.get(&handle)).copied();
+            (index.get(&handle).copied(), grid)
+        };
+        let ((a, on_a), (b, on_b)) = (end(joint.body1()), end(joint.body2()));
+        let tie = match (on_a, on_b) {
             (None, None) => {
-                let (a, b) = (add(&mut of, a), add(&mut of, b));
-                let (a, b) = (root(&mut of, a), root(&mut of, b));
-                if let Some(entry) = of.get_mut(&a.max(b)) {
-                    entry.1 = a.min(b);
+                if let (Some(a), Some(b)) = (a, b) {
+                    all.join(a, b);
                 }
+                continue;
             }
-            (Some(&ship), None) => ties.push((add(&mut of, b), ship)),
-            (None, Some(&ship)) => ties.push((add(&mut of, a), ship)),
-            (Some(_), Some(_)) => {}
+            (Some(grid), None) => (b, grid),
+            (None, Some(grid)) => (a, grid),
+            (Some(own), Some(other)) if rank[own] < rank[other] => (a, other),
+            (Some(own), Some(_)) => (b, own),
+        };
+        if let (Some(part), grid) = tie {
+            ties[grid].push(part);
         }
     }
-    let mut sets: BTreeMap<Key, Set> = BTreeMap::new();
-    let keys: Vec<Key> = of.keys().copied().collect();
-    for key in keys {
-        let top = root(&mut of, key);
-        let set = sets.entry(top).or_insert_with(|| Set {
-            members: Vec::new(),
-            tied: Vec::new(),
-        });
-        if let Some(&(handle, _)) = of.get(&key) {
-            set.members.push(handle);
+
+    let mut under: Vec<Vec<usize>> = vec![Vec::new(); grids.len()];
+    for index in 0..all.parts.len() {
+        if let Some((above, _)) = all.parts[index].as_ref().and_then(|part| part.under) {
+            under[above].push(index);
         }
     }
-    ties.sort_unstable_by_key(|(key, ship)| (*key, ship.bits()));
-    for (key, ship) in ties {
-        let top = root(&mut of, key);
-        if let Some(set) = sets.get_mut(&top) {
-            set.tied.push(ship);
+    for (grid, tied) in ties.iter().enumerate() {
+        for &index in tied {
+            let root = all.root(index);
+            if let Some(part) = &mut all.parts[root] {
+                part.reach = part.reach.max(Some(rank[grid]));
+            }
         }
     }
-    (sets.into_values().collect(), linked)
+
+    let mut sets = Vec::new();
+    for (place, &grid) in order.iter().enumerate() {
+        let ship = &grids[grid];
+        let tied: BTreeSet<usize> = ties[grid].iter().map(|&part| all.root(part)).collect();
+        let below = under[grid].iter().map(|&part| all.root(part));
+        let looked_at: BTreeSet<usize> = tied.iter().copied().chain(below).collect();
+        let hull = sim.owner_body.get(&ship.object);
+        let hull = hull.and_then(|hull| index.get(hull)).copied();
+        for index in looked_at {
+            let Some(part) = &all.parts[index] else {
+                continue;
+            };
+            if part.hulls.contains(&grid) {
+                continue;
+            }
+            let inside = || {
+                let smaller = |&hull: &usize| grids[hull].volume.size() < ship.volume.size();
+                let from = part.members.first().and_then(|&body| sim.bodies.get(body));
+                let within = from.is_some_and(|body| Group::of(body.user_data) == ship.group);
+                let place = sim.space.grid(ship.group);
+                part.post.is_none()
+                    && part.hulls.iter().all(smaller)
+                    && part
+                        .centre()
+                        .zip(place)
+                        .is_some_and(|(at, p)| p.holds(at, within))
+            };
+            // What is joined to something further out as well stays with that.
+            let boards = part.stands.is_none()
+                && part.reach <= Some(place)
+                && match part.under {
+                    // No rope pulls a ship aboard that is not there.
+                    Some((above, _)) if above == grid => !part.loose || inside(),
+                    Some((above, _)) if rank[above] > place => false,
+                    _ => inside(),
+                };
+            if boards {
+                if let Some(part) = all.parts[index].take() {
+                    sets.push(Set {
+                        members: part.members,
+                        home: Home::Aboard(ship.group),
+                    });
+                }
+            } else if let Some(hull) = hull.filter(|_| tied.contains(&index)) {
+                all.join(index, hull);
+            }
+        }
+    }
+    let rest = all.parts.into_iter().flatten().map(|part| {
+        let largest = part.hulls.iter().copied().max_by_key(|&hull| rank[hull]);
+        let home = match (part.stands, part.post, part.centre()) {
+            _ if part.bodiless => Home::Here,
+            (Some(body), ..) => Home::Standing(body),
+            (None, Some(post), _) => Home::Post(post),
+            (None, None, Some(at)) => Home::At(at, largest),
+            (None, None, None) => Home::Here,
+        };
+        Set {
+            members: part.members,
+            home,
+        }
+    });
+    sets.extend(rest);
+    sets
 }
 
 /// Move what left a grid, or came into one; with `new_only`, only what was not
@@ -860,8 +1103,7 @@ pub fn cross(sim: &mut Sim, new_only: bool) {
     profiling::profile_scope!("Physics::Grids");
     let owners = owners(sim);
     let bones: HashMap<RigidBodyHandle, Entity> = skeletal_rig::bones(sim).into_iter().collect();
-    let loose: Vec<RigidBodyHandle> = bones.keys().copied().collect();
-    let (sets, linked) = joined(sim, &loose);
+    let sets = joined(sim, &owners, &bones);
     let in_sets: HashSet<RigidBodyHandle> = sets
         .iter()
         .flat_map(|set| set.members.iter().copied())
@@ -870,10 +1112,7 @@ pub fn cross(sim: &mut Sim, new_only: bool) {
     let mut bodies: Vec<(Entity, RigidBodyHandle)> = sim
         .owner_body
         .iter()
-        // A ship that is joined to something stays where the joint is.
-        .filter(|(object, handle)| {
-            !in_sets.contains(handle) && !(ships.contains(object) && linked.contains(handle))
-        })
+        .filter(|(_, handle)| !in_sets.contains(handle))
         .map(|(&object, &handle)| (object, handle))
         .collect();
     bodies.sort_unstable_by_key(|(object, _)| object.bits());
@@ -931,7 +1170,7 @@ pub fn cross(sim: &mut Sim, new_only: bool) {
         if new_only && settled && groups.all(|group| Some(group) == first) {
             continue;
         }
-        let Some(to) = home_of(sim, &set, &owners, &bones) else {
+        let Some(to) = home_of(sim, &set) else {
             sim.grids.settled.extend(set.members.iter().copied());
             continue;
         };
@@ -966,88 +1205,31 @@ pub fn cross(sim: &mut Sim, new_only: bool) {
 
 /// The group a set of joined bodies belongs in, all of them; `None` when it
 /// stays as it is.
-fn home_of(
-    sim: &mut Sim,
-    set: &Set,
-    owners: &HashMap<RigidBodyHandle, Entity>,
-    bones: &HashMap<RigidBodyHandle, Entity>,
-) -> Option<Group> {
-    // One of them under a grid's object takes them all in.
-    let under = set.members.iter().find_map(|handle| {
-        let owner = owners.get(handle).or_else(|| bones.get(handle))?;
-        let (ship, _) = sim.grids.interior.get(owner)?;
-        let grid = sim.grids.list.iter().find(|grid| grid.object == *ship)?;
-        Some(grid.group)
-    });
-    if under.is_some() {
-        return under;
-    }
-    // A rig on a grid's own object is part of its hull: it is where that
-    // object's body is, and stays where it is without one.
-    let hull_of = set
-        .members
-        .iter()
-        .filter_map(|handle| bones.get(handle))
-        .find(|&&owner| sim.grids.list.iter().any(|grid| grid.object == owner));
-    if let Some(ship) = hull_of {
-        let body = sim.owner_body.get(ship);
-        let body = body.and_then(|&hull| sim.bodies.get(hull));
-        return body.map(|body| Group::of(body.user_data));
-    }
-    let (mut centre, mut mass, mut held, mut from) = (DVec3::ZERO, 0.0, None, None);
-    for &handle in &set.members {
-        let Some(body) = sim.bodies.get(handle) else {
-            continue;
-        };
-        let group = Group::of(body.user_data);
-        from.get_or_insert(group);
-        let walks = sim.walking.contains_key(&handle);
-        // A kinematic bone goes where its animation has it: it does not stand.
-        let animated = body.is_kinematic() && bones.contains_key(&handle);
-        if !body.is_dynamic() && !walks && !animated {
-            held.get_or_insert(group);
-            continue;
+fn home_of(sim: &mut Sim, set: &Set) -> Option<Group> {
+    let group = |sim: &Sim, handle| sim.bodies.get(handle).map(|b| Group::of(b.user_data));
+    match set.home {
+        Home::Aboard(group) => Some(group),
+        Home::Post(post) => group(sim, post),
+        Home::Standing(body) => {
+            let from = group(sim, body)?;
+            if !from.is_grid() {
+                return Some(from);
+            }
+            // It was under the grid's object, and is no more.
+            let at = sim.space.world(from, sim.bodies.get(body)?.translation());
+            Some(sim.space.group_at(at))
         }
-        let (point, weight) = if walks {
-            (body.next_position().translation, 1.0)
-        } else {
-            (body.center_of_mass(), f64::from(body.mass().max(1.0e-3)))
-        };
-        centre += sim.space.world(group, point) * weight;
-        mass += weight;
-    }
-    let from = from?;
-    // What is joined to something that stands is where that is, whatever else
-    // it is joined to: the post of a ship moored to the world stays outside.
-    if held.is_some() {
-        return held;
-    }
-    if let Some(&ship) = set.tied.first() {
-        // Joined to a grid's object: in that grid, or else where the object is.
-        let grid = sim.grids.list.iter().find(|grid| grid.object == ship)?;
-        let inside = grid.group;
-        let at = if mass > 0.0 {
-            centre / mass
-        } else {
-            grid.centre
-        };
-        if holder(sim, from, at, None) == Some(inside) {
-            return Some(inside);
+        Home::Here => None,
+        Home::At(at, largest) => {
+            let ship = largest.map(|grid| sim.grids.list[grid].object);
+            let hull = ship.and_then(|ship| sim.owner_body.get(&ship).copied());
+            let from = group(sim, hull.or(set.members.first().copied())?)?;
+            match holder(sim, from, at, ship) {
+                Some(group) => Some(group),
+                None if from.is_grid() => Some(sim.space.group_at(at)),
+                None => None,
+            }
         }
-        let hull = sim
-            .owner_body
-            .get(&ship)
-            .and_then(|&hull| sim.bodies.get(hull));
-        return hull.map(|hull| Group::of(hull.user_data));
-    }
-    if mass <= 0.0 {
-        return None;
-    }
-    let at = centre / mass;
-    match holder(sim, from, at, None) {
-        Some(group) => Some(group),
-        None if from.is_grid() => Some(sim.space.group_at(at)),
-        None => None,
     }
 }
 
@@ -1092,6 +1274,10 @@ pub fn seat_bodies(sim: &mut Sim) {
         .copied()
         .collect();
     objects.sort_unstable_by_key(|object| object.bits());
+    let ends = sim.impulse_joints.iter();
+    let joined: HashSet<RigidBodyHandle> = ends
+        .flat_map(|(_, joint)| [joint.body1(), joint.body2()])
+        .collect();
     let mut seated = false;
     for object in objects {
         let Some(&handle) = sim.owner_body.get(&object) else {
@@ -1112,8 +1298,15 @@ pub fn seat_bodies(sim: &mut Sim) {
             continue;
         };
         let (from, kinematic) = (Group::of(body.user_data), body.is_kinematic());
-        let new = sim.grids.settled.insert(handle);
-        if from != group {
+        // What is joined is in one frame with what holds it, whichever that is
+        // ([`cross`]).
+        let joined = joined.contains(&handle);
+        let new = if joined {
+            !sim.grids.settled.contains(&handle)
+        } else {
+            sim.grids.settled.insert(handle)
+        };
+        if from != group && !joined {
             move_body(sim, handle, (from, group), new);
             report(sim, Some(object), (from, group));
             seated = true;
@@ -1123,7 +1316,14 @@ pub fn seat_bodies(sim: &mut Sim) {
         }
         // Taken from the hierarchy as it is: wherever the grid goes, this does
         // not change by a bit.
-        let pose = Pose::from_parts(group.from_axes(metres(local.translation)), local.rotation);
+        let pose = if joined && from != group {
+            let Some((_, at)) = sim.grids.seat(object) else {
+                continue;
+            };
+            sim.space.pose(from, &at)
+        } else {
+            Pose::from_parts(group.from_axes(metres(local.translation)), local.rotation)
+        };
         let Some(body) = sim.bodies.get_mut(handle) else {
             continue;
         };
