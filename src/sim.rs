@@ -137,8 +137,8 @@ fn apply_sleeping(config: SimConfig, body: &mut RigidBody) {
 pub struct Awaited {
     /// Its object.
     pub owner: Entity,
-    /// Where it will be; `None` when nobody is to wait for it, or when that is
-    /// not known.
+    /// Where it will be; `None` when that is not known. Nobody waits for it
+    /// while its object is in a physics grid.
     pub place: Option<Region>,
 }
 

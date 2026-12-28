@@ -697,8 +697,7 @@ fn upsert(state: &mut State, sim: &mut Sim, mut row: Row<Input>, at_once: bool) 
         if !row.cfg.cfg.is_trigger && (row.cfg.waits || beside) {
             let awaited = Awaited {
                 owner: row.owner,
-                // Else the grid's object would wait for what is aboard.
-                place: row.cfg.place.filter(|_| !in_grid),
+                place: row.cfg.place,
             };
             sim.awaited.insert(row.instance, awaited);
         }
@@ -1309,7 +1308,6 @@ mod tests {
         let door = RigidBodyBuilder::kinematic_position_based().build();
         sim.insert_body(owner, &at, door);
         crate::grids::upsert(&mut sim, grid, ship, Default::default(), at, 1);
-        crate::grids::set_interior(&mut sim, vec![(owner, ship, pose([0.0; 3], [0.0; 3]))]);
         let row = Row {
             instance,
             owner,
@@ -1333,10 +1331,20 @@ mod tests {
         };
         apply(&mut sim, Box::new(rows));
         assert!(sim.awaited.contains_key(&instance));
-        for _ in 0..60 {
-            sim.run(Vec::new(), 1.0 / 60.0);
-        }
-        assert!(sim.bodies[hull].translation().x > 0.9, "it flies on");
+        let goes = |sim: &mut Sim| {
+            let before = sim.bodies[hull].translation().x;
+            for _ in 0..60 {
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            sim.bodies[hull].translation().x - before
+        };
+        assert!(goes(&mut sim) < 0.1, "the door is in its way");
+        // It comes aboard while it loads.
+        let aboard = vec![(owner, ship, pose([0.0; 3], [0.0; 3]))];
+        crate::grids::set_interior(&mut sim, aboard);
+        assert!(goes(&mut sim) > 0.9, "it flies on");
+        crate::grids::detach(&mut sim, &[owner]);
+        assert!(goes(&mut sim) < 0.1, "the door is in its way again");
     }
 
     /// A crate whose mesh is still loading has no shape to land on: it stays where

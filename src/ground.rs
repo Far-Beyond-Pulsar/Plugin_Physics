@@ -863,6 +863,8 @@ impl Ground {
             });
             match body {
                 Some(body) => _ = unshaped.insert(*body),
+                // Else a grid's object would wait for what is aboard.
+                None if sim.grids.seat(awaited.owner).is_some() => {}
                 None => places.extend(awaited.place),
             }
         }
