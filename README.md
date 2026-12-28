@@ -41,8 +41,9 @@ ground, the events offered to scripts and, with the `editor` feature, the editor
 provider). Beside it,
 `api/` (`physics_api`) is the plugin's contract other plugins read: asking and
 pushing the simulated scene (`physics_api::world`), driving bodies inside its
-steps (`physics_api::drive`), the character controllers of a level
-(`physics_api::character`, typed and with no names looked up in a frame), the shape and place of a collider component without a
+steps (`physics_api::drive`), the character controllers and rigid bodies of a
+level (`physics_api::character`, `physics_api::body`: typed, and with no names
+looked up in a frame), the shape and place of a collider component without a
 simulation (`physics_api::collider`), and the `.physasset`
 skeletal physics schema (the animation plugin's editor draws rigs and checks
 bone edits against it).
@@ -83,6 +84,7 @@ Makes an object move under the simulation.
 | `inertia` | How hard it is to turn about each of the object's axes, in kg m²; `0` on an axis takes the colliders', scaled to `mass` |
 | `gravity_scale`, `linear_damping`, `angular_damping` | Per-body tuning |
 | `can_sleep`, `continuous_collision` | Resting and anti-tunnelling |
+| `smooth_motion` | Shows a dynamic body between its steps, so it moves evenly at any frame rate. Its `Transform` is then up to one step behind the body. Off by default |
 | `lock_position_*`, `lock_rotation_*` | Per-axis constraints |
 | `linear_velocity`, `angular_velocity` | The starting velocity; the simulation keeps them current while the body moves, and writing them changes the body |
 
@@ -134,6 +136,7 @@ step height, slope limit, snap-to-ground and skin width. Scripts drive it:
 | `height`, `radius` | in | The capsule asked for; both may change while it runs |
 | `layer` | in | The collision layer it is on: what stops it, and what queries find it as |
 | `capsule_height` | out | The capsule's height now: `height`, or less while there is no room for it |
+| `smooth_motion` | in | Shows the character between its moves, so it and its camera move evenly at any frame rate. The `Transform` position is then up to one step behind. Off by default |
 
 A change of size keeps the feet and the object's origin where they are, so
 nothing the object carries (a mesh, a camera) jumps: a shorter capsule loses
@@ -162,6 +165,47 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Drag`, with `strength`, `radius` and `falloff` (`Constant`, `Linear`,
 `Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
 it names (separated by commas); empty is every body.
+
+### PhysicsGridComponent
+
+A moving interior: a ship, a train, a lift. What is in the box it names
+(`center`, `half_extents`, in the object's axes) is simulated as if the object
+stood still, and goes with it however it moves.
+
+- **Volume**: with `points` (four or more corners that enclose space, at most
+  64) it is their convex hull instead of the box. For more than one box or
+  shape, add more than one `PhysicsGridComponent` to the object: the volumes
+  are joined, and `gravity` and the ship forces are those of the first.
+
+- **Interior** is what is under the grid's object in the hierarchy: its
+  colliders, and its rigid bodies wherever the box ends, so doors and lifts
+  work. A kinematic one goes where its `Transform` (relative to its parent)
+  says. The object's own colliders and body are the hull and stay outside.
+- **Contents** are dynamic bodies that are not under it in the hierarchy, and
+  characters. They enter at the box and leave `margin` metres outside it.
+  Characters driven or mirrored over a network are contents like any other.
+- `gravity` is `Own` (`gravity_vector`, in the object's axes), `Outer` (what
+  pulls where the object is) or `Weightless`.
+- `linear_velocity`, `angular_velocity` and `desired_velocity` of what is
+  aboard are relative to the grid, in world axes.
+- A body driver asks `StepScene::frame_gravity` for the pull on a body aboard;
+  `Step::gravity` stays the level's.
+- Its events are `entered` and `left`, with the body's object as `other`.
+- **Joints and ragdolls**: joined bodies cross as one, by their common centre of
+  mass, and go into a grid when one of them is under its object. A joint from
+  inside to the grid's own body (a hinged door) holds on to the grid. Bodies
+  joined to something that stands stay where that is.
+- **Grids in grids** (a rover in a hangar in a carrier): what something is in is
+  the smallest volume that holds it, and a grid's object goes only into a grid
+  with a larger volume than its own that is not inside it.
+- **Ship forces**, off by default: `feel_motion` (0 to 1) makes the object's
+  speeding up and turning felt inside, up to `feel_limit` m/s²; `push_back`
+  puts the weight and blows of the dynamic bodies aboard on the object's
+  dynamic body. Characters' weight is not passed on, and the cargo's inertia is
+  passed on up to half the ship's own mass.
+
+Not yet: water, moving ground, interiors seen by other plugins as solid ground,
+and editing volumes in the viewport.
 
 ## Asset types
 
@@ -306,6 +350,9 @@ Scripts and Blueprints have the same under **Physics**:
 | `physics::sweep_sphere(start, end, radius, layers, ignore)` | as `raycast`, for a moving sphere |
 | `physics::overlap_sphere(center, radius, layers, ignore)`, `overlap_box(center, size, ..)` | the objects in it |
 | `physics::radial_impulse(center, radius, impulse, layers, ignore)` | a blast: pushes dynamic bodies away |
+| `physics::grid_of(object)`, `grid_at(point)` | the object of the physics grid something is in |
+| `physics::to_grid(grid, point)`, `from_grid(grid, point)` | a point in the axes of a grid's object, and back |
+| `physics::to_grid_direction(grid, point)`, `from_grid_direction` | the same for a direction |
 | `RigidBodyComponent` `add_impulse`, `add_impulse_at`, `add_torque_impulse` | change the velocity at once, by the impulse divided by the mass |
 | `RigidBodyComponent` `add_force`, `add_force_at`, `add_torque` | push for this frame; call every frame to keep pushing |
 
@@ -393,7 +440,9 @@ the blocks around dynamic bodies and characters are colliders. A block
 that changes (a dig) keeps its collider until the new surface is known, then the
 bodies near it wake. When a body is about to touch a block that is still
 loading, or a source that is still being made will be there
-(`SolidSource::coming`), the run waits (at most 30 s), so nothing falls through.
+(`SolidSource::coming`), it stays where it is (at most 30 s), so nothing falls
+through. What it touches or is joined to stays with it, everything else goes on,
+and it goes on as fast as it was (`holds.rs`).
 What hits it is told whose it is and what it is made of where it was hit (`Hit`,
 and what a ray or a sweep finds): the terrain's object, and "wood" on planks.
 
@@ -544,11 +593,13 @@ stops with the last component and with the session.
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
 - Object scale and parent transforms are ignored; bodies use the object's
-  own `Transform`. So a still body is not part of a planet that moves.
+  own `Transform` (except under a physics grid's object). So a still body is
+  not part of a planet that moves.
 - On ground that goes at hundreds of metres a second, or turns once in a few
   minutes, bodies creep by up to a few centimetres a second and never sleep.
-- A piloted character's stands are places in the world, so going back to one on
-  ground that has moved since puts it beside where it stood.
+- A piloted character's stands outside a physics grid are places in the world,
+  so going back to one on ground that has moved since puts it beside where it
+  stood.
 - `push_dynamic_bodies` on the character controller is not implemented.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
@@ -566,6 +617,7 @@ stops with the last component and with the session.
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
+| `src/grids.rs`, `grids/volume.rs` | Physics grids: their frames, their volumes, and what crosses into and out of them |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |

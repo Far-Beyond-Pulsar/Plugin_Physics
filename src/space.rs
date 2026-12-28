@@ -14,13 +14,21 @@
 //!
 //! A body or collider says which group it is in (`user_data`). Everything
 //! outside of Rapier's sets speaks of the world, in f64.
+//!
+//! A physics grid ([`crate::grids`]) has a group of its own whose place also
+//! turns, and moves with the grid's object ([`GridPlace`]). What is in it is
+//! simulated as if the grid stood still. Grid groups are not found by distance:
+//! nothing here regroups them.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
-use glam::{DVec3, IVec3};
-use pulsar_solids::Region;
+use glam::{DVec3, IVec3, Vec3};
+use pulsar_scenedb::Entity;
+use pulsar_solids::{Placement, Region};
 use rapier3d::prelude::*;
 
+use crate::grids::volume::Volume;
 use crate::ground::is_ground;
 use crate::math::{metres, single, At};
 use crate::sim::Sim;
@@ -43,6 +51,9 @@ const PERIOD: f32 = 0.25;
 /// the next look.
 pub const FASTEST: f32 = NEAR as f32 / PERIOD;
 
+/// The first of the groups of physics grids, above every place's.
+const GRIDS: u16 = u16::MAX - 255;
+
 /// Things that can meet.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Group(u16);
@@ -53,6 +64,19 @@ impl Group {
 
     const SHIFT: u32 = 16;
 
+    /// How many grids can have a group at once.
+    pub const MOST_GRIDS: usize = 256;
+
+    /// The group of grid number `index`, below [`Self::MOST_GRIDS`].
+    pub fn grid(index: usize) -> Self {
+        Self(GRIDS + index.min(Self::MOST_GRIDS - 1) as u16)
+    }
+
+    /// Whether it is a physics grid's.
+    pub fn is_grid(self) -> bool {
+        self.0 >= GRIDS
+    }
+
     /// The group in a body's or collider's `user_data`.
     pub fn of(user_data: u128) -> Self {
         Self((user_data >> Self::SHIFT) as u16)
@@ -61,6 +85,17 @@ impl Group {
     /// `user_data` with this group in it.
     pub fn tag(self, user_data: u128) -> u128 {
         user_data & !(u128::from(u16::MAX) << Self::SHIFT) | u128::from(self.0) << Self::SHIFT
+    }
+
+    /// Where the `point` of a grid's group is in the grid's own axes, from
+    /// its object: the same wherever the grid is, and on every machine.
+    pub fn in_axes(self, point: Vector) -> DVec3 {
+        metres(point) - self.middle()
+    }
+
+    /// The point of a grid's group that is at `point` of the grid's axes.
+    pub fn from_axes(self, point: DVec3) -> Vector {
+        single(point + self.middle())
     }
 
     /// The middle of its place in the simulation.
@@ -89,13 +124,88 @@ struct Place {
     holds: Region,
 }
 
+/// Where a physics grid is in the world. Its things are simulated around the
+/// middle of its group's place, in the grid's own axes, where they stay however
+/// the grid moves.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridPlace {
+    pub object: Entity,
+    /// The grid's object in the world.
+    pub at: Placement,
+    /// Its volume, in its axes.
+    pub volume: Arc<Volume>,
+}
+
+impl GridPlace {
+    /// Whether `p` (world) is in the volume; `leaving`: by its margin, for
+    /// what is in it already.
+    pub fn holds(&self, p: DVec3, leaving: bool) -> bool {
+        self.volume.holds(self.at.to_local(p), leaving)
+    }
+
+    /// The box in the world around the volume.
+    fn around(&self) -> Region {
+        let turn = self.at.rotation;
+        let (min, max) = self.volume.bounds();
+        let half = (max - min) * 0.5;
+        let reach = (turn * DVec3::X * half.x).abs()
+            + (turn * DVec3::Y * half.y).abs()
+            + (turn * DVec3::Z * half.z).abs();
+        Region::around(self.at.to_world(min + half), reach)
+    }
+}
+
 /// A group as whoever only reads the simulation needs it.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Shown {
     pub group: Group,
     pub shift: DVec3,
     /// Where its things may be, in the world.
     pub within: Region,
+    /// A grid's place, which turns too.
+    pub grid: Option<GridPlace>,
+}
+
+impl Shown {
+    /// `point` (world) as the group has it.
+    pub fn local(&self, point: DVec3) -> Vector {
+        match &self.grid {
+            Some(grid) => single(grid.at.to_local(point) + self.group.middle()),
+            None => single(point - self.shift),
+        }
+    }
+
+    /// Where in the world the group's `point` is.
+    pub fn world(&self, point: Vector) -> DVec3 {
+        match &self.grid {
+            Some(grid) => grid.at.to_world(metres(point) - self.group.middle()),
+            None => metres(point) + self.shift,
+        }
+    }
+
+    /// A rotation in the world as the group has it.
+    pub fn turned_in(&self, rotation: Rotation) -> Rotation {
+        match &self.grid {
+            Some(grid) => grid.at.rotation.as_quat().inverse() * rotation,
+            None => rotation,
+        }
+    }
+
+    /// A direction in the world as the group has it.
+    pub fn inward(&self, direction: Vec3) -> Vec3 {
+        match &self.grid {
+            Some(grid) => grid.at.rotation.as_quat().inverse() * direction,
+            None => direction,
+        }
+    }
+
+    /// A direction of the group, in the world.
+    pub fn outward(&self, direction: Vec3) -> Vec3 {
+        match &self.grid {
+            Some(grid) => grid.at.rotation.as_quat() * direction,
+            None => direction,
+        }
+    }
 }
 
 /// Where in the simulation each group is.
@@ -111,6 +221,10 @@ pub struct Space {
     /// Something was given another group since they were last looked at.
     changed: bool,
     since: f32,
+    /// By grid group.
+    grids: Vec<Option<GridPlace>>,
+    /// Counts the changes of the grids' places.
+    version: u64,
 }
 
 fn cell(p: DVec3) -> IVec3 {
@@ -140,29 +254,109 @@ impl Space {
         self.place(group).map_or(DVec3::ZERO, |place| place.shift)
     }
 
+    /// The place of the grid whose group `group` is.
+    pub fn grid(&self, group: Group) -> Option<&GridPlace> {
+        if !group.is_grid() {
+            return None;
+        }
+        self.grids.get(usize::from(group.0 - GRIDS))?.as_ref()
+    }
+
+    /// Whether any physics grid has a place.
+    pub fn has_grids(&self) -> bool {
+        !self.grids.is_empty()
+    }
+
+    /// Counts the changes of the grids' places.
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    /// The grid of `group` is at `place`.
+    pub fn set_grid(&mut self, group: Group, place: GridPlace) {
+        let index = usize::from(group.0 - GRIDS);
+        if self.grids.len() <= index {
+            self.grids.resize(index + 1, None);
+        }
+        if self.grids[index].as_ref() != Some(&place) {
+            self.grids[index] = Some(place);
+            self.version += 1;
+        }
+    }
+
+    pub fn drop_grid(&mut self, group: Group) {
+        let index = usize::from(group.0 - GRIDS);
+        if let Some(grid) = self.grids.get_mut(index) {
+            if grid.take().is_some() {
+                self.version += 1;
+            }
+        }
+        while self.grids.last().is_some_and(Option::is_none) {
+            self.grids.pop();
+        }
+    }
+
     pub fn world(&self, group: Group, point: Vector) -> DVec3 {
-        metres(point) + self.shift(group)
+        match self.grid(group) {
+            Some(grid) => grid.at.to_world(metres(point) - group.middle()),
+            None => metres(point) + self.shift(group),
+        }
     }
 
     pub fn local(&self, group: Group, point: DVec3) -> Vector {
-        single(point - self.shift(group))
+        match self.grid(group) {
+            Some(grid) => single(grid.at.to_local(point) + group.middle()),
+            None => single(point - self.shift(group)),
+        }
+    }
+
+    /// A direction of `group`'s, in the world.
+    pub fn out_axes(&self, group: Group, direction: Vector) -> Vector {
+        match self.grid(group) {
+            Some(grid) => grid.at.rotation.as_quat() * direction,
+            None => direction,
+        }
+    }
+
+    /// A direction in the world as `group` has it.
+    pub fn into_axes(&self, group: Group, direction: Vector) -> Vector {
+        match self.grid(group) {
+            Some(grid) => grid.at.rotation.as_quat().inverse() * direction,
+            None => direction,
+        }
+    }
+
+    /// The turn from `group`'s axes to the world's.
+    pub fn turn(&self, group: Group) -> Rotation {
+        match self.grid(group) {
+            Some(grid) => grid.at.rotation.as_quat(),
+            None => Rotation::IDENTITY,
+        }
     }
 
     /// `at` as `group` has it.
     pub fn pose(&self, group: Group, at: &At) -> Pose {
-        Pose::from_parts(self.local(group, at.position), at.rotation)
+        let rotation = match self.grid(group) {
+            Some(grid) => grid.at.rotation.as_quat().inverse() * at.rotation,
+            None => at.rotation,
+        };
+        Pose::from_parts(self.local(group, at.position), rotation)
     }
 
     pub fn at(&self, group: Group, pose: &Pose) -> At {
+        let rotation = match self.grid(group) {
+            Some(grid) => grid.at.rotation.as_quat() * pose.rotation,
+            None => pose.rotation,
+        };
         At {
             position: self.world(group, pose.translation),
-            rotation: pose.rotation,
+            rotation,
         }
     }
 
     /// Whether there is no group but home.
     pub fn is_simple(&self) -> bool {
-        self.places.is_empty()
+        self.places.is_empty() && self.grids.is_empty()
     }
 
     /// The group something at `at` is in for certain: who can meet it can
@@ -202,6 +396,10 @@ impl Space {
     /// The group of something of `group` that is moved to `at`, which may be
     /// too far away for its own.
     pub fn moved(&mut self, group: Group, at: DVec3) -> Group {
+        // What is in a grid leaves it in [`crate::grids`] alone.
+        if group.is_grid() {
+            return group;
+        }
         let to = self.group_at(at);
         self.stirred |= to != group;
         self.changed |= to != group;
@@ -222,13 +420,25 @@ impl Space {
             group: Group::HOME,
             shift: DVec3::ZERO,
             within: Region::EVERYWHERE,
+            grid: None,
         };
         let others = self.others().map(|(group, place)| Shown {
             group,
             shift: place.shift,
             within: grown(place.holds, NEAR),
+            grid: None,
         });
-        std::iter::once(home).chain(others).collect()
+        let grids = (0..self.grids.len()).filter_map(|index| {
+            let grid = self.grids[index].clone()?;
+            Some(Shown {
+                group: Group::grid(index),
+                shift: DVec3::ZERO,
+                // What is in it may reach past its volume.
+                within: grown(grid.around(), NEAR),
+                grid: Some(grid),
+            })
+        });
+        std::iter::once(home).chain(others).chain(grids).collect()
     }
 
     fn free(&self) -> Group {
@@ -236,7 +446,7 @@ impl Space {
         Group(
             1 + free
                 .unwrap_or(self.places.len())
-                .min(usize::from(u16::MAX) - 1) as u16,
+                .min(usize::from(GRIDS) - 2) as u16,
         )
     }
 
@@ -256,6 +466,7 @@ impl Space {
             };
             let group = Group::of(body.user_data);
             !is_ground(body.user_data)
+                && !group.is_grid()
                 && self.known(self.world(group, body.translation())) != Some(group)
         })
     }
@@ -324,7 +535,7 @@ fn find(sim: &Sim) -> Vec<Found> {
     let bodies = sim
         .bodies
         .iter()
-        .filter(|(_, body)| !is_ground(body.user_data));
+        .filter(|(_, body)| !is_ground(body.user_data) && !Group::of(body.user_data).is_grid());
     let bodies = bodies.map(|(handle, body)| {
         let group = Group::of(body.user_data);
         let colliders = body.colliders().iter();
@@ -342,7 +553,7 @@ fn find(sim: &Sim) -> Vec<Found> {
         }
     });
     let loose = sim.colliders.iter().filter_map(|(handle, collider)| {
-        if collider.parent().is_some() {
+        if collider.parent().is_some() || Group::of(collider.user_data).is_grid() {
             return None;
         }
         let group = Group::of(collider.user_data);
@@ -487,6 +698,8 @@ fn regroup(sim: &mut Sim) -> bool {
             .map(|(cell, index)| (cell, groups[index]))
             .collect();
     }
+    next.grids = std::mem::take(&mut sim.space.grids);
+    next.version = sim.space.version;
     sim.space = next;
     sim.bodies
         .propagate_modified_body_positions_to_colliders(sim.colliders.raw());
@@ -724,23 +937,32 @@ mod tests {
 
     /// The round world is at `at`, in a level without gravity of its own.
     fn show(sim: &mut Sim, at: Placement) {
+        show_all(sim, &[at]);
+    }
+
+    /// As [`show`], for several.
+    fn show_all(sim: &mut Sim, worlds: &[Placement]) {
+        let object = |id: u64| Entity::from_bits(id);
+        let well = |(id, at): (u64, &Placement)| Well {
+            object: object(id),
+            centre: at.position,
+            radius: f64::from(RADIUS),
+            pull: 9.81,
+            reach: 4000.0,
+        };
         sim.pull(Gravity {
             level: DVec3::ZERO,
-            wells: vec![Well {
-                object: Entity::DANGLING,
-                centre: at.position,
-                radius: f64::from(RADIUS),
-                pull: 9.81,
-                reach: 4000.0,
-            }],
+            wells: (1..).zip(worlds).map(well).collect(),
         });
-        let source = Arc::new(Round(at));
-        let of = Some(Owner {
-            object: Entity::DANGLING,
-            component: Entity::DANGLING,
-        });
-        sim.ground
-            .show(vec![("round", PlacedSource { id: 1, of, source })]);
+        let source = |(id, at): (u64, &Placement)| {
+            let of = Some(Owner {
+                object: object(id),
+                component: object(id),
+            });
+            let source = Arc::new(Round(*at));
+            ("round", PlacedSource { id, of, source })
+        };
+        sim.ground.show((1..).zip(worlds).map(source).collect());
     }
 
     fn planet() -> Sim {
@@ -795,9 +1017,17 @@ mod tests {
     #[test]
     fn a_moving_planet_takes_along_what_lies_on_it() {
         let mut sim = planet();
+        // Not on the axes: four blocks of the ground meet there, in a point
+        // that stands out. A cube on it has no one way to lie, and rocks from
+        // one slope to another, by more than the turn that is looked for. A
+        // little way off it lies flat on one triangle.
         let cubes: Vec<_> = sides()
             .map(|side| {
-                let at = FAR + side * (f64::from(RADIUS) + 0.5);
+                let along = side.abs();
+                let off = DVec3::new(along.y, along.z, along.x) * 2.0
+                    + DVec3::new(along.z, along.x, along.y) * 0.75;
+                let at = (side * f64::from(RADIUS) + off).normalize();
+                let at = FAR + at * (f64::from(RADIUS) + 0.5);
                 put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
             })
             .collect();
@@ -835,6 +1065,34 @@ mod tests {
             assert!(moved < 0.2, "{side}: it slid {moved} m");
             let turned = now.rotation.angle_between(before.at.rotation);
             assert!(turned < 0.02, "{side}: it turned {turned}");
+        }
+    }
+
+    /// The top cube lies where four blocks of the ground meet, so the order
+    /// their colliders are made in shows in the last bits of where it ends up.
+    #[test]
+    fn a_run_over_the_ground_comes_out_the_same_every_time() {
+        let end = || {
+            let mut sim = planet();
+            let cubes: Vec<_> = sides()
+                .map(|side| {
+                    let at = FAR + side * (f64::from(RADIUS) + 0.5);
+                    put(&mut sim, at, RigidBodyBuilder::dynamic(), cube())
+                })
+                .collect();
+            for step in 1..=180 {
+                show(&mut sim, travel(f64::from(step) / 60.0));
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            let ends = cubes.iter().map(|&body| {
+                let at = sim.at(&sim.bodies[body]);
+                (at.position, at.rotation)
+            });
+            ends.collect::<Vec<_>>()
+        };
+        let first = end();
+        for _ in 0..7 {
+            assert_eq!(end(), first);
         }
     }
 
@@ -918,6 +1176,35 @@ mod tests {
         run(&mut sim, 1.0);
         let on = there.to_local(at(&sim, body));
         assert!(on.distance(DVec3::Y * up) < 0.05, "{on}");
+    }
+
+    /// What is in the air of a world goes along too, with that world alone:
+    /// here two change places.
+    #[test]
+    fn planets_that_jump_take_along_what_falls_to_them() {
+        let place = |position: DVec3, turn: f64| Placement {
+            position,
+            rotation: glam::DQuat::from_rotation_x(turn),
+        };
+        let mut sim = Sim::default();
+        let before = [place(FAR, 0.0), place(-FAR, 0.0)];
+        show_all(&mut sim, &before);
+        let up = DVec3::Y * (f64::from(RADIUS) + 100.0);
+        let bodies = before.map(|world| {
+            let body = RigidBodyBuilder::dynamic();
+            put(&mut sim, world.position + up, body, cube())
+        });
+        run(&mut sim, 1.0);
+        let after = [place(-FAR, 1.0), place(FAR, 2.0)];
+        show_all(&mut sim, &after);
+        run(&mut sim, 1.0);
+        for (body, world) in bodies.into_iter().zip(after) {
+            let on = world.to_local(at(&sim, body));
+            // Two seconds of a fall that gets weaker with height.
+            let fallen = (up - on).y;
+            assert!((13.0..20.0).contains(&fallen), "{on}");
+            assert!(on.x.hypot(on.z) < 0.1, "{on}");
+        }
     }
 
     /// A pile ten thousand kilometres away stands as one at home does.

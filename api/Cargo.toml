@@ -2,7 +2,7 @@
 name = "physics_api"
 version = "0.1.0"
 edition = "2021"
-description = "The physics plugin's contracts other plugins read: asking and pushing the simulated scene (`world`), driving bodies inside its steps (`drive`), the shape of a collider component (`collider`), driving a character controller (`character`), and the `.physasset` skeletal physics schema with its skeleton-driven defaults. No statics, no registrations."
+description = "The physics plugin's contracts other plugins read: asking and pushing the simulated scene (`world`), driving bodies inside its steps (`drive`), the shape of a collider component (`collider`), driving a character controller (`character`), a rigid body's weight and velocity (`body`), and the `.physasset` skeletal physics schema with its skeleton-driven defaults. No statics; it registers the types others share of a component."
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
@@ -11,8 +11,10 @@ serde_json = { workspace = true }
 skeletal_assets = { workspace = true }
 # The simulated scene as others reach it (`world`): found in the `World`.
 pulsar_scenedb = { workspace = true }
-# What others use of a component (`character`).
+# What others use of a component (`character`, `body`).
 pulsar_world_registry = { workspace = true }
+# `body::BodyType` is a property.
+pulsar_reflection = { workspace = true }
 glam = { workspace = true }
 
 [lints]

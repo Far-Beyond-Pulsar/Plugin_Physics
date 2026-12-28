@@ -12,8 +12,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
 use crate::declare_events;
-use crate::math::{vector, At};
+use crate::grids;
+use crate::math::{vector, At, StableMap};
 use crate::sim::Sim;
+use crate::space::Group;
 
 /// The class name scripts and level files use.
 pub const JOINT_CLASS_NAME: &str = "JointComponent";
@@ -259,6 +261,8 @@ struct Wanted {
     /// The fixed body a joint to the world holds on to.
     post: Option<RigidBodyHandle>,
     broken: bool,
+    /// Where the joint to the world was last put.
+    anchored: Option<[f32; 3]>,
     /// How the two bodies were turned relative to each other when they were
     /// first joined: what the joint holds (and measures a hinge's angle from).
     rest: Option<Rotation>,
@@ -266,7 +270,7 @@ struct Wanted {
 
 #[derive(Default)]
 struct State {
-    joints: HashMap<Entity, Wanted>,
+    joints: StableMap<Entity, Wanted>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
@@ -329,10 +333,12 @@ fn retarget(world: &mut World, moved: &HashSet<Entity>) -> Vec<(Entity, Entity)>
         .collect();
     let mut found = Vec::new();
     for (instance, name) in waiting {
+        // Of two with the name, the same one in every run.
         let other = moved
             .iter()
             .copied()
-            .find(|&e| world.get::<Name>(e).is_some_and(|n| n.0 == name));
+            .filter(|&e| world.get::<Name>(e).is_some_and(|n| n.0 == name))
+            .min_by_key(|e| e.bits());
         if let Some(other) = other {
             let named = Named {
                 name,
@@ -366,9 +372,13 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
     let body2 = if to_world {
         let at = At::upright(cfg.connected_anchor.map(f64::from));
         match wanted.post {
-            Some(post) => sim.put(post, &at),
+            // One in a physics grid has gone with it since: it is put again
+            // only when the joint says another place.
+            Some(post) if wanted.anchored != Some(cfg.connected_anchor) => sim.put(post, &at),
+            Some(_) => {}
             None => wanted.post = Some(sim.insert_at(&at, RigidBodyBuilder::fixed().build())),
         }
+        wanted.anchored = Some(cfg.connected_anchor);
         wanted.post
     } else {
         remove_post(sim, wanted);
@@ -382,6 +392,12 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
         disconnect(sim, wanted);
         return;
     };
+    // From inside a physics grid, a joint to the grid's own body holds on to a
+    // post in the grid.
+    let (body1, body2) = (
+        grids::seen_from(sim, body1, body2),
+        grids::seen_from(sim, body2, body1),
+    );
     if wanted.broken {
         return;
     }
@@ -400,13 +416,29 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
     let (Some(a), Some(b)) = (sim.bodies.get(body1), sim.bodies.get(body2)) else {
         return;
     };
-    // Join the bodies as they stand, instead of turning one to the other.
+    // Join the bodies as they stand, instead of turning one to the other. As
+    // the world sees them: one may be in a grid and the other not yet.
+    let turned = |body: &RigidBody| sim.space.turn(Group::of(body.user_data)) * *body.rotation();
     let rest = *wanted
         .rest
-        .get_or_insert_with(|| b.rotation().inverse() * *a.rotation());
+        .get_or_insert_with(|| turned(b).inverse() * turned(a));
     joint.local_frame2.rotation = rest * joint.local_frame1.rotation;
     let handle = sim.impulse_joints.insert(body1, body2, joint, true);
     wanted.joint = Some((handle, signature));
+}
+
+/// Bodies went into or out of physics grids: join again what is to hold on to
+/// another body there.
+pub(crate) fn regroup(sim: &mut Sim) {
+    sim.with_state::<State, _>(|state, sim| {
+        // In an order every run finds alike: the order joints and their posts
+        // are made in is the order the solver works them in.
+        let mut joints: Vec<_> = state.joints.iter_mut().collect();
+        joints.sort_unstable_by_key(|(instance, _)| instance.bits());
+        for (_, wanted) in joints {
+            connect(sim, wanted);
+        }
+    });
 }
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
@@ -483,6 +515,7 @@ fn apply_rows(
                 joint: None,
                 post: None,
                 broken: false,
+                anchored: None,
                 rest: None,
             },
         };
@@ -776,6 +809,7 @@ inventory::submit! {
         settle: Some(settle),
         before_step: Some(before_step),
         after_steps: Some(after_steps),
+        every_run: None,
         write_back: None,
     }
 }
@@ -793,6 +827,64 @@ mod tests {
         j.limit_min = 30.0;
         j.limit_max = -10.0;
         assert_eq!(j.limits(), Some((-10.0, 30.0)));
+    }
+
+    /// A lamp that hangs from its ship inside a physics grid hangs from the
+    /// grid, however the ship goes.
+    #[test]
+    fn a_joint_to_the_ship_from_inside_its_grid_holds() {
+        use crate::components::PhysicsGridComponent;
+        use pulsar_solids::Placement;
+
+        let mut world = World::new();
+        let [ship, grid, lamp, joint] = [(); 4].map(|()| world.spawn());
+        let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+        let flies = RigidBodyBuilder::dynamic()
+            .linvel(Vector::new(30.0, 0.0, 0.0))
+            .angvel(Vector::new(0.0, 1.0, 0.0))
+            .gravity_scale(0.0)
+            .additional_mass(100.0)
+            .can_sleep(false);
+        let at = At::upright([0.0; 3]);
+        let hull = sim.insert_body(ship, &at, flies.build());
+        let frame = grids::frame_id("ship");
+        let cfg = PhysicsGridComponent::default();
+        grids::upsert(&mut sim, grid, ship, cfg, at, frame);
+        let body = cube(&mut sim, lamp, [2.0, 0.0, 0.0], [0.0; 3]);
+        let cfg = JointComponent {
+            kind: JointKind::BallSocket,
+            connected_object: "ship".into(),
+            anchor: [0.0, 1.0, 0.0],
+            connected_anchor: [2.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        let rows = Rows {
+            replace: false,
+            upsert: vec![Row {
+                instance: joint,
+                owner: lamp,
+                transform: Default::default(),
+                moved: false,
+                cfg,
+            }],
+            remove: Vec::new(),
+        };
+        apply(
+            &mut sim,
+            Box::new(JointPart {
+                rows: Some(rows),
+                connected: HashMap::from([(joint, ship)]),
+                retargets: Vec::new(),
+            }),
+        );
+        for frame in 0..120 {
+            sim.run(Vec::new(), 1.0 / 60.0);
+            assert!(Group::of(sim.bodies[body].user_data).is_grid());
+            let ship_at = sim.at(&sim.bodies[hull]);
+            let seen = Placement::from(ship_at).to_local(sim.at(&sim.bodies[body]).position);
+            let off = seen.distance(glam::DVec3::new(2.0, 0.0, 0.0));
+            assert!(off < 0.05, "frame {frame}: {off} m");
+        }
     }
 
     #[test]
@@ -1118,6 +1210,7 @@ mod tests {
                     changed,
                     removed: Vec::new(),
                     relinked: &[],
+                    reparented: &[],
                     moved,
                 },
             )

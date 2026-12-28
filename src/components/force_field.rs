@@ -13,6 +13,7 @@ use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, 
 use crate::declare_events;
 use crate::math::{array, length, single, vector};
 use crate::sim::Sim;
+use crate::space::Group;
 use glam::DVec3;
 
 /// The class name scripts and level files use.
@@ -177,6 +178,13 @@ fn apply(sim: &mut Sim, part: Part) {
     });
 }
 
+/// `pairs` in an order of their own, for events said the same way every run.
+fn in_order<'a>(pairs: impl Iterator<Item = &'a (Entity, Entity)>) -> Vec<(Entity, Entity)> {
+    let mut pairs: Vec<_> = pairs.copied().collect();
+    pairs.sort_unstable_by_key(|(field, body)| (field.bits(), body.bits()));
+    pairs
+}
+
 /// Push every dynamic body in range, and report who came and went.
 fn before_step(sim: &mut Sim, out: &mut Output) {
     sim.with_state::<State, _>(|state, sim| {
@@ -207,7 +215,10 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
             if !body.is_dynamic() {
                 continue;
             }
-            let (at, velocity) = (sim.at(body).position, array(body.linvel()));
+            // In the world's axes, as fields are.
+            let group = Group::of(body.user_data);
+            let velocity = array(sim.space.out_axes(group, body.linvel()));
+            let at = sim.at(body).position;
             let on = body
                 .colliders()
                 .iter()
@@ -229,12 +240,10 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
                 }
             }
         }
-        let by_owner: HashMap<Entity, Entity> = state
-            .fields
-            .values()
-            .map(|f| (f.owner, f.instance))
-            .collect();
-        for &(field, body) in inside.difference(&state.inside) {
+        // Of two fields on one object, the same one is named in every run.
+        let by_owner: HashMap<Entity, Entity> =
+            fields.iter().map(|(f, _)| (f.owner, f.instance)).collect();
+        for (field, body) in in_order(inside.difference(&state.inside)) {
             if let Some(&component) = by_owner.get(&field) {
                 out.events.push(PhysEvent {
                     spec: BODY_ENTERED,
@@ -244,7 +253,7 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
                 });
             }
         }
-        for &(field, body) in state.inside.difference(&inside) {
+        for (field, body) in in_order(state.inside.difference(&inside)) {
             if let Some(&component) = by_owner.get(&field) {
                 out.events.push(PhysEvent {
                     spec: BODY_EXITED,
@@ -256,7 +265,11 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
         }
         state.inside = inside;
         for (handle, force) in forces {
-            sim.push(handle, vector(force), true);
+            let group = sim.bodies.get(handle).map(|body| Group::of(body.user_data));
+            let force = sim
+                .space
+                .into_axes(group.unwrap_or(Group::HOME), vector(force));
+            sim.push(handle, force, true);
         }
     });
 }
@@ -271,6 +284,7 @@ inventory::submit! {
         settle: None,
         before_step: Some(before_step),
         after_steps: None,
+        every_run: None,
         write_back: None,
     }
 }

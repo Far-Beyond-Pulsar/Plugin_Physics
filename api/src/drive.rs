@@ -92,6 +92,14 @@ pub trait StepScene: Sync {
     /// never moves, or an object that is gone).
     fn body(&self, object: Entity) -> Option<BodyState>;
 
+    /// What `object`'s body falls by in this step, in the world's axes, where
+    /// that is not [`Step::gravity`]: in a physics grid, whose gravity is its
+    /// own and turns with it. `None` outside every grid.
+    fn frame_gravity(&self, object: Entity) -> Option<Vec3> {
+        let _ = object;
+        None
+    }
+
     /// The layers named in `names`, as
     /// [`Physics::layers`](crate::world::Physics::layers). Look them up once
     /// a step, not once a ray.

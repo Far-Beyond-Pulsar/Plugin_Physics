@@ -16,15 +16,17 @@ const FASTEST_TURN: f64 = 10.0;
 /// No run is shorter, seconds.
 const SHORTEST: f64 = 1.0e-6;
 
-/// What a new place means for ground.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Aim {
-    /// It is there, or goes there as it went before.
-    Goes,
+/// What a run changes for what lies on ground, beyond going with it.
+#[derive(Clone, Copy, Debug)]
+pub struct Aim {
+    /// The ground before.
+    pub was: Motion,
+    /// It is elsewhere at once.
+    pub jumped: bool,
+    /// It does not go on as it went: it is still after a jump.
+    pub halts: bool,
     /// It was still until now.
-    Starts,
-    /// It is there at once; it was here before.
-    Jumped(Placement),
+    pub starts: bool,
 }
 
 /// Where ground is, was and goes.
@@ -32,6 +34,8 @@ pub enum Aim {
 pub struct Motion {
     /// Where the scene has it.
     pub next: Placement,
+    /// Where the scene had it for the run before.
+    told: Placement,
     /// Where it is in the simulation.
     now: Placement,
     /// Where it was when the run began.
@@ -41,6 +45,8 @@ pub struct Motion {
     spin: DVec3,
     /// It has moved: it may again.
     moves: bool,
+    /// It jumped and did not go on yet.
+    halted: bool,
 }
 
 /// `by`, a turn in radians around its own direction.
@@ -52,11 +58,13 @@ impl Motion {
     pub fn new(at: Placement) -> Self {
         Self {
             next: at,
+            told: at,
             now: at,
             before: at,
             velocity: DVec3::ZERO,
             spin: DVec3::ZERO,
             moves: false,
+            halted: false,
         }
     }
 
@@ -69,31 +77,51 @@ impl Motion {
     }
 
     /// A run begins that ends `seconds` from now, when it is to be at `next`:
-    /// at once when `jump`, or when that is too far to go.
-    pub fn aim(&mut self, seconds: f64, jump: bool) -> Aim {
+    /// at once when that is too far to go.
+    ///
+    /// `late`: the run before did not take all of its time, and the scene went
+    /// on for this long since. Then the ground is at once as far before `next`
+    /// as it goes in the run: it neither hurries nor stands still.
+    pub fn aim(&mut self, seconds: f64, late: Option<f64>) -> Option<Aim> {
+        // No time went by to go on in.
+        if late.is_some_and(|long| long < SHORTEST) {
+            return None;
+        }
+        let was = *self;
+        let told = std::mem::replace(&mut self.told, self.next);
         self.before = self.now;
         (self.velocity, self.spin) = (DVec3::ZERO, DVec3::ZERO);
         if self.next == self.now || seconds < SHORTEST {
-            return Aim::Goes;
+            return None;
         }
-        let mut turn = self.next.rotation * self.now.rotation.inverse();
+        let (from, long) = late.map_or((self.now, seconds), |long| (told, long));
+        let mut turn = self.next.rotation * from.rotation.inverse();
         // The short way round.
         if turn.w < 0.0 {
             turn = -turn;
         }
-        let velocity = (self.next.position - self.now.position) / seconds;
-        let spin = turn.to_scaled_axis() / seconds;
+        let velocity = (self.next.position - from.position) / long;
+        let spin = turn.to_scaled_axis() / long;
         let too_fast = velocity.length() > f64::from(FASTEST) || spin.length() > FASTEST_TURN;
-        if jump || too_fast || !(velocity + spin).is_finite() {
+        let halts = too_fast || !(velocity + spin).is_finite();
+        if !halts {
+            (self.velocity, self.spin) = (velocity, spin);
+        }
+        let jumped = halts || late.is_some();
+        if jumped {
             self.now = self.next;
-            return Aim::Jumped(std::mem::replace(&mut self.before, self.next));
+            self.now = self.after(-seconds);
+            self.before = self.now;
         }
-        (self.velocity, self.spin) = (velocity, spin);
-        if std::mem::replace(&mut self.moves, true) {
-            Aim::Goes
-        } else {
-            Aim::Starts
-        }
+        let starts = self.goes() && (!self.moves || self.halted);
+        self.moves |= starts;
+        self.halted = halts || self.halted && !starts;
+        (jumped || starts).then_some(Aim {
+            was,
+            jumped,
+            halts,
+            starts,
+        })
     }
 
     /// Whether it is on its way in this run.
@@ -156,8 +184,8 @@ mod tests {
             time += seconds;
             left += seconds;
             motion.next = at(time * 30.0, time * 0.1);
-            let aim = motion.aim(left, false);
-            assert_eq!(aim == Aim::Starts, frame == 0);
+            let aim = motion.aim(left, None);
+            assert_eq!(aim.is_some_and(|aim| aim.starts), frame == 0);
             while left >= STEP {
                 let before = motion.step(STEP);
                 left -= STEP;
@@ -179,7 +207,7 @@ mod tests {
     fn what_is_on_it_is_carried_and_turned() {
         let mut motion = Motion::new(at(1.0e7, 0.0));
         motion.next = at(1.0e7 + 1.0, 0.5);
-        motion.aim(0.1, false);
+        motion.aim(0.1, None);
         let p = DVec3::new(1.0e7 + 100.0, 3.0, 0.0);
         let velocity = motion.velocity_at(p);
         assert!((velocity - DVec3::new(10.0, 0.0, -500.0)).length() < 1.0e-6);
@@ -193,8 +221,45 @@ mod tests {
     fn a_place_too_far_to_go_to_is_a_jump() {
         let mut motion = Motion::new(at(0.0, 0.0));
         motion.next = at(1.0e6, 0.0);
-        assert_eq!(motion.aim(0.1, false), Aim::Jumped(at(0.0, 0.0)));
+        let aim = motion.aim(0.1, None).expect("a jump");
+        assert_eq!(*aim.was.now(), at(0.0, 0.0));
+        assert!(aim.jumped && aim.halts && !aim.starts);
         assert_eq!((*motion.now(), motion.moves()), (at(1.0e6, 0.0), false));
         assert_eq!(motion.after(1.0), at(1.0e6, 0.0));
+        assert!(motion.aim(0.1, None).is_none(), "it is there");
+        // From there it goes on, and what lies on it has to start with it.
+        motion.next = at(1.0e6 + 1.0, 0.0);
+        let aim = motion.aim(0.1, None).expect("a start");
+        assert!(aim.starts && !aim.jumped);
+        motion.step(0.1);
+        motion.next = at(1.0e6 + 2.0, 0.0);
+        assert!(motion.aim(0.1, None).is_none(), "it goes on");
+    }
+
+    /// Whatever time the simulation did not take, the ground goes as fast as
+    /// in the scene, and is where the scene has it when the run ends.
+    #[test]
+    fn it_goes_no_faster_after_a_run_that_waited() {
+        let mut motion = Motion::new(at(0.0, 0.0));
+        let scene = |time: f64| at(time * 30.0, time * 0.5);
+        motion.next = scene(0.1);
+        motion.aim(0.1, None);
+        for frame in 2..5 {
+            motion.next = scene(f64::from(frame) * 0.1);
+            let aim = motion.aim(0.12, Some(0.1)).expect("the scene went on");
+            assert!(aim.jumped && !aim.halts && !aim.starts);
+            let speed = motion.velocity_at(motion.now().position);
+            assert!((speed.x - 30.0).abs() < 1.0e-6, "{speed}");
+            let (carried, _) = motion.carried(DVec3::ONE);
+            assert!(
+                carried.distance(DVec3::ONE) < 1.0e-9,
+                "not twice: {carried}"
+            );
+            let then = motion.after(0.12);
+            assert!(then.position.distance(motion.next.position) < 1.0e-9);
+            assert!(then.rotation.angle_between(motion.next.rotation) < 1.0e-6);
+        }
+        assert!(motion.aim(0.02, Some(0.0)).is_none(), "no time went by");
+        assert!(motion.goes());
     }
 }

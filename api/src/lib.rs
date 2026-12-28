@@ -10,11 +10,14 @@
 //!
 //! [`character`]: driving a character controller.
 //!
+//! [`body`]: a rigid body's weight and velocity, and whether it moves.
+//!
 //! The rest is the skeletal physics schema (`.physasset`): a rig's bodies,
 //! shapes and joints for one skeletal mesh, and their skeleton-driven
 //! defaults. The physics plugin simulates it and edits it; the animation
 //! plugin's editor draws it and checks bone edits against it.
 
+pub mod body;
 pub mod character;
 pub mod collider;
 pub mod drive;

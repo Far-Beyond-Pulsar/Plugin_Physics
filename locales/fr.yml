@@ -257,6 +257,7 @@ Physics.Combine.MaxHint: "La plus forte des deux : la surface la plus adhérente
 Physics.Rig.MeshPlaceholder: ID de la ressource de maillage squelettique
 Physics.Rig.SaveFirst: Enregistrez d'abord la ressource physique dans le projet
 Physics.Rig.LoadingSkeleton: Chargement du squelette…
+Physics.Rig.GenerateDropped: "La ressource a changé pendant la génération des corps, le résultat a donc été ignoré. Relancez la génération."
 Physics.Rig.BodyCount: "%{count} corps"
 Physics.Rig.JointCount: "%{count} articulations"
 Physics.Rig.ShrinkTip: Réduire le collisionneur

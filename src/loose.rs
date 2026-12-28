@@ -21,7 +21,9 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::ground::{grown, is_ground, Mover};
 use crate::groups::DEFAULT_LAYER;
+use crate::math::StableMap;
 use crate::sim::{ColliderInfo, Sim};
+use crate::space::Group;
 
 /// The seconds of its motion for which what a body may meet is taken in, and
 /// the metres around it beyond that.
@@ -54,8 +56,8 @@ type Key = (Entity, LooseId);
 /// The loose bodies in a session's simulation.
 #[derive(Default)]
 pub struct Loose {
-    sources: HashMap<Entity, Source>,
-    held: HashMap<Key, Held>,
+    sources: StableMap<Entity, Source>,
+    held: StableMap<Key, Held>,
     /// The colliders made from cells that are still shared, by the cells'
     /// address and the size of one.
     shapes: HashMap<(usize, u32), (Weak<SolidCells>, SharedShape)>,
@@ -124,7 +126,9 @@ impl Loose {
         profiling::profile_scope!("Physics::Loose");
         self.hear_changes(sim);
 
-        let near = self.near(sim);
+        // Bodies are made in this order, which the solver goes by; the
+        // sources say what is near in any order.
+        let near = in_order(self.near(sim));
         for held in self.held.values_mut() {
             held.alone += seconds;
         }
@@ -162,7 +166,12 @@ impl Loose {
             near.extend(found.drain(..).map(|id| (component, id)));
         }
         for (handle, body) in sim.bodies.iter() {
-            if body.is_fixed() || !body.is_enabled() || is_ground(body.user_data) {
+            if body.is_fixed()
+                || !body.is_enabled()
+                || is_ground(body.user_data)
+                // Nothing that moves by itself is in a physics grid.
+                || Group::of(body.user_data).is_grid()
+            {
                 continue;
             }
             if let Some(key) = own.get(&handle) {
@@ -201,7 +210,7 @@ impl Loose {
             }
             changed.clear();
         }
-        for key in again {
+        for key in in_order(again) {
             if let Some(held) = self.held.remove(&key) {
                 sim.wake_around(held.body);
                 take_out(sim, held.body);
@@ -280,7 +289,7 @@ impl Loose {
 
     /// Tells the sources where a run left their bodies.
     pub fn report(&self, sim: &Sim) {
-        let mut reports: HashMap<Entity, Vec<LooseMoved>> = HashMap::new();
+        let mut reports = StableMap::<Entity, Vec<LooseMoved>>::default();
         for (key, held) in &self.held {
             if let Some(body) = sim.bodies.get(held.body) {
                 let report = moved(sim, key.1, body, false);
@@ -293,6 +302,13 @@ impl Loose {
             }
         }
     }
+}
+
+/// `keys` in an order of their own.
+fn in_order(keys: HashSet<Key>) -> Vec<Key> {
+    let mut keys: Vec<Key> = keys.into_iter().collect();
+    keys.sort_unstable_by_key(|(component, id)| (component.bits(), *id));
+    keys
 }
 
 /// Removes `body` and what is known of its collider.
@@ -595,6 +611,39 @@ mod tests {
                 assert!((y + 3.0).abs() < 0.03, "{size} {velocity}: {y}");
                 assert_eq!(row.inside(), [false], "{size} {velocity}: still");
             }
+        }
+    }
+
+    /// The cubes are pushed apart as they fall, so the order their bodies are
+    /// made in shows in the last bits of where they end up.
+    #[test]
+    fn a_pile_comes_out_the_same_every_time() {
+        let end = || {
+            let at: Vec<f64> = (0..8).map(|i| f64::from(i) * 1.9 - 7.0).collect();
+            let row = Row::new(&at);
+            {
+                let state = &mut *row.0.lock().unwrap();
+                state.falling.extend((0..8).map(LooseId));
+                state.bodies.iter_mut().for_each(|body| body.gravity = 1.0);
+            }
+            let mut sim = Sim::default();
+            let floor = RigidBodyBuilder::fixed().build();
+            let floor = sim.insert_at(&At::upright([0.0, -3.0, 0.0]), floor);
+            sim.colliders.insert_with_parent(
+                ColliderBuilder::cuboid(20.0, 1.0, 20.0).build(),
+                floor,
+                &mut sim.bodies,
+            );
+            show(&mut sim, &row);
+            run(&mut sim, 1.0);
+            let state = row.0.lock().unwrap();
+            let ends = state.bodies.iter();
+            ends.map(|body| (body.at.position, body.at.rotation))
+                .collect::<Vec<_>>()
+        };
+        let first = end();
+        for _ in 0..7 {
+            assert_eq!(end(), first);
         }
     }
 

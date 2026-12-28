@@ -34,9 +34,11 @@ mod editors;
 mod examples;
 mod file_types;
 mod floating;
+mod grids;
 mod ground;
 mod groups;
 mod handle;
+mod holds;
 mod lifecycle;
 mod loose;
 mod math;
@@ -55,6 +57,7 @@ pub mod solids;
 mod space;
 #[cfg(test)]
 mod step_bench;
+mod streaming;
 mod surfaces;
 mod sweep;
 mod voxels;
@@ -234,7 +237,7 @@ mod tests {
         let defs = PhysicsPlugin::default().component_definitions();
         let factories = PhysicsPlugin::default().component_factories();
         assert_eq!(defs.len(), components::definitions().len());
-        assert_eq!(defs.len(), 7);
+        assert_eq!(defs.len(), 8);
         for def in &defs {
             assert!(
                 pulsar_world_registry::component_id_for_class(&def.id).is_some(),

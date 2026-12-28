@@ -41,7 +41,7 @@ use rapier3d::prelude::{Aabb, ColliderHandle, Pose, SharedShape};
 use crate::assets::material::SurfaceType;
 use crate::ground;
 use crate::groups::DEFAULT_LAYER;
-use crate::math::{metres, single, vector, At};
+use crate::math::{metres, vector, At};
 use crate::sim::Sim;
 use crate::space::{Group, Shown};
 use crate::sweep::Sweeps;
@@ -133,6 +133,17 @@ pub struct Snapshot {
     sources: Sources,
 }
 
+/// The grids' objects whose volume a query starts in. It does not meet their
+/// own colliders, which are their hulls seen from outside.
+fn around(places: &[Shown], from: DVec3) -> Vec<Entity> {
+    places
+        .iter()
+        .filter_map(|place| place.grid.as_ref())
+        .filter(|grid| grid.holds(from, false))
+        .map(|grid| grid.object)
+        .collect()
+}
+
 /// What rays ask besides the colliders.
 #[derive(Clone, Default)]
 struct Sources {
@@ -169,10 +180,14 @@ impl Sources {
         way: Vec3,
         reach: f32,
         filter: &'a Filter,
+        hulls: &'a [Entity],
     ) -> impl Iterator<Item = Hit> + 'a {
         let on = self.layers & filter.layers.0 != 0;
+        // A hull that is another plugin's geometry is not met from inside
+        // either.
         let passes = move |object: Option<Entity>| {
-            on && !object.is_some_and(|object| filter.ignore.contains(&object))
+            on && !object
+                .is_some_and(|object| filter.ignore.contains(&object) || hulls.contains(&object))
         };
         let line = pulsar_solids::Ray {
             from: ray.origin,
@@ -241,7 +256,11 @@ impl Snapshot {
         // Moving a leaf to its best place costs a walk down the tree; when a
         // good part of them moved, one pass over all of it is cheaper.
         let many = touched.len() * 4 > self.tree.leaf_count() as usize;
-        for &handle in touched {
+        // The tree's shape, and so the order queries find things in, follows
+        // the order its leaves are moved in.
+        let mut ordered: Vec<_> = touched.iter().copied().collect();
+        ordered.sort_unstable_by_key(|handle| handle.into_raw_parts());
+        for handle in ordered {
             let at = index(handle);
             match Slot::of(sim, handle) {
                 Some((slot, bounds)) => {
@@ -323,6 +342,7 @@ impl Snapshot {
 
     pub fn raycast(&self, ray: &Ray, filter: &Filter) -> Option<Hit> {
         let direction = direction(ray)?;
+        let hulls = around(&self.places, ray.origin);
         let met = self
             .along(ray.origin, direction, ray.length)
             .filter_map(|(place, from, start)| {
@@ -330,25 +350,20 @@ impl Snapshot {
                     of: self,
                     filter,
                     group: place.group,
+                    hulls: &hulls,
                 };
-                let local = LocalRay::new(single(from - place.shift), direction);
+                let local = LocalRay::new(place.local(from), place.inward(direction));
                 let (leaf, hit) = CompositeShapeRef(&view).cast_local_ray_and_get_normal(
                     &local,
                     ray.length - start,
                     true,
                 )?;
-                Some(ray_hit(
-                    self,
-                    self.slot(leaf)?,
-                    from,
-                    start,
-                    direction,
-                    &hit,
-                ))
+                let slot = self.slot(leaf)?;
+                Some(ray_hit(self, slot, (from, start, direction), place, &hit))
             })
             .min_by(nearer);
         let reach = met.as_ref().map_or(ray.length, |hit| hit.distance);
-        let beyond = self.sources.hits(ray, direction, reach, filter);
+        let beyond = self.sources.hits(ray, direction, reach, filter, &hulls);
         met.into_iter().chain(beyond).min_by(nearer)
     }
 
@@ -357,23 +372,28 @@ impl Snapshot {
             return Vec::new();
         };
         let mut hits = Vec::new();
+        let hulls = around(&self.places, ray.origin);
         for (place, from, start) in self.along(ray.origin, direction, ray.length) {
-            let local = LocalRay::new(single(from - place.shift), direction);
+            let local = LocalRay::new(place.local(from), place.inward(direction));
             let length = ray.length - start;
             hits.extend(
                 self.tree
                     .leaves(|node: &BvhNode| node.aabb().intersects_local_ray(&local, length))
                     .filter_map(|leaf| self.slot(leaf))
                     .filter(|slot| slot.group == place.group && slot.passes(filter))
+                    .filter(|slot| !slot.object.is_some_and(|object| hulls.contains(&object)))
                     .filter_map(|slot| {
                         let hit = slot
                             .shape
                             .cast_ray_and_get_normal(&slot.pose, &local, length, true)?;
-                        Some(ray_hit(self, slot, from, start, direction, &hit))
+                        Some(ray_hit(self, slot, (from, start, direction), place, &hit))
                     }),
             );
         }
-        for hit in self.sources.hits(ray, direction, ray.length, filter) {
+        for hit in self
+            .sources
+            .hits(ray, direction, ray.length, filter, &hulls)
+        {
             // Near something that moves it is a collider as well.
             let known = |other: &Hit| {
                 other.found.object == hit.found.object && other.distance <= hit.distance + SAME
@@ -399,23 +419,25 @@ impl Snapshot {
             return None;
         }
         let shape = shape(&swept.shape);
+        let hulls = around(&self.places, at.position);
         self.along(at.position, direction, length)
             .filter_map(|(place, from, start)| {
                 let view = View {
                     of: self,
                     filter,
                     group: place.group,
+                    hulls: &hulls,
                 };
                 let (leaf, hit) = CompositeShapeRef(&view).cast_shape(
                     &Sweeps,
-                    &Pose::from_parts(single(from - place.shift), at.rotation),
-                    direction,
+                    &Pose::from_parts(place.local(from), place.turned_in(at.rotation)),
+                    place.inward(direction),
                     &*shape,
                     ShapeCastOptions::with_max_time_of_impact(length - start),
                 )?;
                 let distance = start + hit.time_of_impact;
-                let point = metres(hit.witness1) + place.shift;
-                let normal = facing(hit.normal1, distance, direction);
+                let point = place.world(hit.witness1);
+                let normal = facing(place.outward(hit.normal1), distance, direction);
                 Some(Hit {
                     found: self.found_at(self.slot(leaf)?, point, normal),
                     point,
@@ -434,15 +456,31 @@ impl Snapshot {
         };
         let first = solid().next()?;
         let mut around = Aabb::new_invalid();
-        let mut bottom = f32::INFINITY;
+        let mut bottom = f64::INFINITY;
         for slot in solid() {
             around.merge(&slot.shape.compute_aabb(&first.pose.inv_mul(&slot.pose)));
-            bottom = bottom.min(slot.shape.compute_aabb(&slot.pose).mins.y);
+            bottom = bottom.min(self.lowest(slot));
         }
         Some(Bulk {
             size: around.extents(),
-            bottom: f64::from(bottom),
+            bottom,
         })
+    }
+
+    /// The height of the lowest point of `slot`.
+    fn lowest(&self, slot: &Slot) -> f64 {
+        let in_grid = self
+            .places
+            .iter()
+            .filter(|place| place.group == slot.group)
+            .find_map(|place| place.grid.as_ref().map(|grid| (place, grid)));
+        let Some((place, grid)) = in_grid else {
+            return f64::from(slot.shape.compute_aabb(&slot.pose).mins.y);
+        };
+        // Its pose is in the grid's axes, which may lie any way in the world.
+        let turn = grid.at.rotation.as_quat() * slot.pose.rotation;
+        let turned = slot.shape.compute_aabb(&Pose::from_parts(Vec3::ZERO, turn));
+        place.world(slot.pose.translation).y + f64::from(turned.mins.y)
     }
 
     pub fn overlaps(&self, with: &Placed, filter: &Filter) -> Vec<Found> {
@@ -451,21 +489,30 @@ impl Snapshot {
         };
         let shape = shape(&with.shape);
         let mut found = Vec::new();
+        let hulls = around(&self.places, at.position);
         for place in &self.places {
-            let pose = Pose::from_parts(single(at.position - place.shift), at.rotation);
+            let pose = Pose::from_parts(place.local(at.position), place.turned_in(at.rotation));
             let bounds = shape.compute_aabb(&pose);
-            let around = Region {
-                min: metres(bounds.mins) + place.shift,
-                max: metres(bounds.maxs) + place.shift,
+            let reached = match place.grid {
+                // Turned, the box around it is at most this.
+                Some(_) => Region::around(
+                    place.world(bounds.center()),
+                    DVec3::splat(f64::from(bounds.half_extents().length())),
+                ),
+                None => Region {
+                    min: metres(bounds.mins) + place.shift,
+                    max: metres(bounds.maxs) + place.shift,
+                },
             };
-            if !place.within.meets(&around) {
+            if !place.within.meets(&reached) {
                 continue;
             }
             let slots = self
                 .tree
                 .leaves(|node: &BvhNode| node.aabb().intersects(&bounds))
                 .filter_map(|leaf| self.slot(leaf))
-                .filter(|slot| slot.group == place.group && slot.passes(filter));
+                .filter(|slot| slot.group == place.group && slot.passes(filter))
+                .filter(|slot| !slot.object.is_some_and(|object| hulls.contains(&object)));
             found.extend(
                 slots
                     .filter(|slot| {
@@ -570,15 +617,14 @@ fn facing(normal: Vec3, distance: f32, direction: Vec3) -> Vec3 {
 fn ray_hit(
     of: &Snapshot,
     slot: &Slot,
-    from: DVec3,
-    start: f32,
-    direction: Vec3,
+    (from, start, direction): (DVec3, f32, Vec3),
+    place: &Shown,
     hit: &RayIntersection,
 ) -> Hit {
     let distance = start + hit.time_of_impact;
     // From the f64 origin, so a point near it is as exact as it is.
     let point = from + direction.as_dvec3() * f64::from(hit.time_of_impact);
-    let normal = facing(hit.normal, distance, direction);
+    let normal = facing(place.outward(hit.normal), distance, direction);
     Hit {
         found: of.found_at(slot, point, normal),
         point,
@@ -593,6 +639,7 @@ struct View<'a> {
     of: &'a Snapshot,
     filter: &'a Filter<'a>,
     group: Group,
+    hulls: &'a [Entity],
 }
 
 impl CompositeShape for View<'_> {
@@ -619,7 +666,10 @@ impl TypedCompositeShape for View<'_> {
         mut f: impl FnMut(Option<&Pose>, &dyn RapierShape, Option<&()>) -> T,
     ) -> Option<T> {
         let slot = self.of.slot(leaf)?;
-        (slot.group == self.group && slot.passes(self.filter))
+        let hull = slot
+            .object
+            .is_some_and(|object| self.hulls.contains(&object));
+        (slot.group == self.group && slot.passes(self.filter) && !hull)
             .then(|| f(Some(&slot.pose), &*slot.shape, None))
     }
 
@@ -648,6 +698,8 @@ pub struct Publisher {
     copies: Vec<Copy>,
     /// As they were in the last one.
     sources: Sources,
+    /// The grids' places in the last one ([`crate::space::Space::version`]).
+    grids: u64,
     workspace: BvhWorkspace,
 }
 
@@ -661,12 +713,14 @@ impl Publisher {
         scene: &mut Arc<Snapshot>,
     ) -> bool {
         let sources = Sources::of(sim);
-        if touched.is_empty() && sources.same(&self.sources) {
+        let grids = sim.space.version();
+        if touched.is_empty() && sources.same(&self.sources) && grids == self.grids {
             return false;
         }
         // Not held there, it is free to be changed unless someone else has it.
         *scene = Arc::default();
         self.sources = sources;
+        self.grids = grids;
         for copy in &mut self.copies {
             copy.behind.extend(touched);
         }
@@ -701,6 +755,7 @@ impl Publisher {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::math::single;
     use rapier3d::prelude::{ColliderBuilder, RigidBodyBuilder, Rotation, Vector};
 
     /// Numbers that look random and are the same every time.
