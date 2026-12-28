@@ -11,9 +11,9 @@
 name = "PhysicsComponent"
 category = "Physics"
 world_registered = true
-own_gpu_columns = true
+own_gpu_columns = false
 owner = "physics_plugin::components::legacy::physics_component"
-disposition = "physics subsystem data; SceneDB is the physics world (nothing is synced to a separate one). Its generated GPU companion uploads nothing"
+disposition = "physics subsystem data; SceneDB is the physics world (nothing is synced to a separate one)"
 target_contract = "Phase 3; 02-typed-reflection-and-writes.md"
 test = "crates/editor/ui_level_editor/src/core/scene_edit/tests/components.rs physics_world_edits_survive_object_updates_and_save_projection, disabling_and_reenabling_physics_preserves_the_canonical_value"
 status = "verified"
@@ -96,20 +96,6 @@ test = "plugins/vendor/physics_plugin/src/runtime.rs (a_dynamic_box_falls_onto_a
 status = "verified"
 
 # ── GPU-bearing schemas ─────────────────────────────────────────
-
-[[schema]]
-type = "PhysicsComponent"
-path = "physics_plugin::components::legacy::physics_component::component::PhysicsComponent"
-buffers = []
-clears_on_remove = true
-releases_var_len = false
-registered = false
-writer = "none: nothing on the GPU reads it; the generated companion uploads nothing"
-owner = "physics_plugin::components::legacy::physics_component"
-disposition = "delete with the legacy components (level_migrate): saved levels carry it"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "none: nothing registers it with the GPU"
-status = "verified"
 
 [[schema]]
 type = "ColliderSourceRow"
