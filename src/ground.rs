@@ -1465,7 +1465,7 @@ pub(crate) mod tests {
             let body = &mut sim.bodies[handle];
             body.enable_ccd(true);
             body.lock_rotations(true, true);
-            let mut lowest = f64::INFINITY;
+            let mut lowest = f32::INFINITY;
             for _ in 0..30 {
                 sim.run(Vec::new(), 0.2);
                 lowest = lowest.min(at(&sim, handle).y);
