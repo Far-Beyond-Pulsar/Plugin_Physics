@@ -10,7 +10,7 @@ use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, PoisonError};
 
 use engine_class_derive::{engine_class, world_component};
-use glam::{DMat3, DVec3};
+use glam::DMat3;
 use physics_api::collider::{Axis, Description, Kind};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
@@ -1036,6 +1036,7 @@ inventory::submit! {
 mod tests {
     use super::*;
     use crate::math::pose;
+    use glam::DVec3;
     use std::time::{Duration, Instant};
 
     /// A ball collider on a fresh body moving at `linvel` without gravity,
