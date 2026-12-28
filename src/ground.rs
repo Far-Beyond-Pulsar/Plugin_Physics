@@ -30,7 +30,7 @@ use glam::{DVec3, IVec3, Vec3};
 use pulsar_gravity::{Gravity, Well};
 use pulsar_scenedb::Entity;
 use pulsar_solids::{
-    Block, BlockId, Owner, PlacedSource, Placement, Region, SolidSource, Surface, UNNAMED,
+    Block, BlockId, Owner, PlacedSource, Placement, Ray, Region, SolidSource, Surface, UNNAMED,
 };
 use rapier3d::prelude::*;
 
@@ -45,6 +45,12 @@ use crate::space::{Group, Space, NEAR};
 /// and the metres around it beyond that.
 const AHEAD_SECONDS: f32 = 0.25;
 const AROUND: f64 = 1.0;
+
+/// The most metres of a body's way, in the ground's frame, along which all
+/// blocks are asked for: a source looks through a box around it, so what that
+/// costs grows with the cube of its length. Ahead of a body that is faster, only
+/// the ground it meets first is.
+const LONGEST: f64 = 16.0;
 
 /// How close to a body, beyond what it moves in the run, ground must be known.
 const TOUCH: f64 = 0.1;
@@ -244,6 +250,59 @@ impl Mover {
                 max: self.bounds.max + moves,
             },
         )
+    }
+
+    /// The way of its middle within `seconds`, on ground that goes by `motion`.
+    fn way(&self, motion: &Motion, seconds: f32) -> (DVec3, DVec3) {
+        let seconds = f64::from(seconds);
+        let middle = (self.bounds.min + self.bounds.max) * 0.5;
+        let then = motion.after(seconds);
+        (
+            motion.now().to_local(middle),
+            then.to_local(middle + self.velocity * seconds),
+        )
+    }
+
+    /// Adds the blocks of `source` that it may come to in a run of `seconds`,
+    /// and those a little ahead. Returns the region that all blocks were asked
+    /// for: [`NOWHERE`] when it is too fast for that.
+    fn blocks(
+        &self,
+        source: &dyn SolidSource,
+        motion: &Motion,
+        seconds: f32,
+        out: &mut Vec<(BlockId, Region)>,
+    ) -> Region {
+        let long = |seconds| {
+            let (from, to) = self.way(motion, seconds);
+            from.distance(to)
+        };
+        let mut ahead = seconds.max(AHEAD_SECONDS);
+        let goes = long(ahead);
+        if goes > LONGEST {
+            ahead = seconds.max(ahead * (LONGEST / goes) as f32);
+        }
+        if long(ahead) <= LONGEST * 1.01 {
+            let region = grown(self.reach(motion, ahead), AROUND);
+            source.blocks(&region, out);
+            return region;
+        }
+        let here = grown(motion.now().around(&self.bounds), AROUND);
+        source.blocks(&here, out);
+        let (from, to) = self.way(motion, seconds);
+        let reach = from.distance(to);
+        let ray = Ray {
+            from,
+            way: (to - from) / reach,
+            reach,
+        };
+        if let Some(met) = source.raycast(&ray) {
+            let there = Region::around(ray.at(met.distance), (here.max - here.min) * 0.5);
+            source.blocks(&there, out);
+            let mut seen = HashSet::new();
+            out.retain(|(id, _)| seen.insert(*id));
+        }
+        NOWHERE
     }
 
     /// Where it may be on ground that goes by `motion` within `seconds`.
@@ -664,10 +723,8 @@ impl Ground {
                 {
                     continue;
                 }
-                let ahead = mover.reach(&source.motion, seconds.max(AHEAD_SECONDS));
-                let region = grown(ahead, AROUND);
                 found.clear();
-                source.source.blocks(&region, &mut found);
+                let region = mover.blocks(&*source.source, &source.motion, seconds, &mut found);
                 let group = Group::of(body.user_data);
                 for &(id, bounds) in &found {
                     let key = (at, id, group);
@@ -1047,7 +1104,7 @@ pub(crate) mod tests {
     use physics_api::world::{Filter, LayerMask, Ray as WorldRay};
     use pulsar_events::contacts::ContactChange;
     use pulsar_scenedb::Entity;
-    use pulsar_solids::{ChangeLog, ColumnArea, Met, Ray, SolidColumns};
+    use pulsar_solids::{ChangeLog, ColumnArea, Met, SolidColumns};
     use std::sync::Mutex;
 
     const SIZE: f64 = 2.0;
@@ -1067,6 +1124,8 @@ pub(crate) mod tests {
         holes: HashSet<[i32; 2]>,
         changes: ChangeLog,
         answered: usize,
+        /// The longest side of a region its blocks were asked for.
+        widest: f64,
     }
 
     impl Default for FloorState {
@@ -1080,6 +1139,7 @@ pub(crate) mod tests {
                 holes: HashSet::new(),
                 changes: ChangeLog::default(),
                 answered: 0,
+                widest: 0.0,
             }
         }
     }
@@ -1128,6 +1188,9 @@ pub(crate) mod tests {
         }
 
         fn blocks(&self, region: &Region, out: &mut Vec<(BlockId, Region)>) {
+            let mut state = self.0.lock().unwrap();
+            state.widest = state.widest.max((region.max - region.min).max_element());
+            drop(state);
             let cells = |axis: usize| {
                 let cell = |v: f64| (v / SIZE).floor() as i32;
                 cell(region.min[axis])..=cell(region.max[axis])
@@ -1317,6 +1380,27 @@ pub(crate) mod tests {
             .expect("ground");
         assert!((hit.distance - 500.0).abs() < 0.01, "{hit:?}");
         assert!(hit.normal.distance(-Vec3::X) < 1.0e-3, "{hit:?}");
+    }
+
+    /// What a body asks for does not grow with its speed, and it does not fall
+    /// through ground that it comes to: not when it is fast, nor when it is so
+    /// fast that only the ground it meets first is asked for.
+    #[test]
+    fn a_very_fast_body_asks_for_little_ground_and_lands_on_it() {
+        for speed in [60.0, 400.0, 3_000.0, 60_000.0] {
+            let (floor, mut sim) = scene();
+            let shape = ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+            let from = [1.0, 2_000.0, 1.0];
+            let handle = body(&mut sim, from, [speed * 0.5, -speed, 0.0], shape);
+            sim.bodies[handle].enable_ccd(true);
+            floor.0.lock().unwrap().slow = true;
+            for _ in 0..(60.0 * 2_000.0 / speed) as usize + 30 {
+                sim.run(Vec::new(), 1.0 / 60.0);
+            }
+            let widest = floor.0.lock().unwrap().widest;
+            assert!(widest < LONGEST + 4.0, "{speed} m/s: {widest} m");
+            assert!(at(&sim, handle).y > -1.0, "{speed} m/s: it fell through");
+        }
     }
 
     /// Nothing falls where ground is still being made; elsewhere it does.
