@@ -54,6 +54,13 @@ const AROUND: f64 = 1.0;
 /// the ground it meets first is.
 const LONGEST: f64 = 16.0;
 
+/// How close together the rays go, in metres, that look for what a very fast body
+/// meets first. A guess: about as wide as a pole is that anyone lands on. Further
+/// apart for a body so large that it would take more than [`MOST_RAYS`]. It goes
+/// through what is narrower than that and stands between two of them.
+const RAY_GAP: f64 = 2.0;
+const MOST_RAYS: usize = 96;
+
 /// How close to a body, beyond what it moves in the run, ground must be known.
 const TOUCH: f64 = 0.1;
 
@@ -301,32 +308,77 @@ impl Mover {
         let (from, to) = self.way(self.middle(), motion, seconds);
         let half = (here.max - here.min) * 0.5;
         let around = |part: f64| Region::around(from.lerp(to, part), half);
-        let mut first = f64::INFINITY;
-        for point in self.corners().into_iter().chain([self.middle()]) {
-            if let Some(part) = self.meets(point, source, motion, seconds) {
-                source.blocks(&around(part), out);
-                first = first.min(part);
-            }
+        let goes = motion.now().to_world(to) - self.middle();
+        let front = self.front(goes).into_iter();
+        let touch = DVec3::splat(TOUCH);
+        let mut met: Vec<f64> = front
+            .flat_map(|point| {
+                let met = self.meets(point, source, motion, seconds);
+                // From in the ground that it lies on, a ray tells nothing of what
+                // is further on.
+                let lies = met == Some(0.0);
+                let inside = point + (self.middle() - point).clamp(-touch, touch);
+                let next = lies.then(|| self.meets(inside, source, motion, seconds));
+                [met, next.flatten()]
+            })
+            .flatten()
+            .collect();
+        met.sort_unstable_by(f64::total_cmp);
+        let long = LONGEST / from.distance(to);
+        let mut met = met.into_iter().peekable();
+        while let Some(begins) = met.next() {
+            // It goes on over the ground that it meets, and may meet more there.
+            let ends = (begins + long).min(1.0);
+            while met.next_if(|next| *next <= ends).is_some() {}
+            source.blocks(&joined(around(begins), around(ends)), out);
         }
-        if first.is_finite() {
-            // It goes on over the ground that it meets.
-            let last = (first + LONGEST / from.distance(to)).min(1.0);
-            source.blocks(&joined(around(first), around(last)), out);
-            let mut seen = HashSet::new();
-            out.retain(|(id, _)| seen.insert(*id));
-        }
+        let mut seen = HashSet::new();
+        out.retain(|(id, _)| seen.insert(*id));
         NOWHERE
     }
 
-    fn corners(&self) -> [DVec3; 8] {
+    /// Points all over the sides of it that are in front when it goes by `goes`,
+    /// not further apart than [`RAY_GAP`] unless it is large, and its middle. Where
+    /// a side comes that goes less than [`AROUND`] ahead, all blocks are asked for.
+    fn front(&self, goes: DVec3) -> Vec<DVec3> {
         let Region { min, max } = self.bounds;
-        std::array::from_fn(|n| {
-            DVec3::new(
-                if n & 1 == 0 { min.x } else { max.x },
-                if n & 2 == 0 { min.y } else { max.y },
-                if n & 4 == 0 { min.z } else { max.z },
-            )
-        })
+        let size = max - min;
+        let mut points = vec![self.middle()];
+        if !size.is_finite() {
+            return points;
+        }
+        let sides = || (0..3).filter(|axis| goes[*axis].abs() > AROUND);
+        let across = |side: usize| [(side + 1) % 3, (side + 2) % 3];
+        let steps = |axis: usize, gap: f64| (size[axis] / gap).ceil().max(1.0) as usize;
+        let mut gap = RAY_GAP;
+        let rays = |gap: f64| -> usize {
+            let on = |side| across(side).map(|axis| steps(axis, gap).saturating_add(1));
+            let on_side = |side| on(side).into_iter().fold(1, usize::saturating_mul);
+            sides().map(on_side).fold(0, usize::saturating_add)
+        };
+        while rays(gap) > MOST_RAYS {
+            gap *= 1.25;
+        }
+        let end = |side: usize| if goes[side] > 0.0 { max } else { min };
+        // Exactly at its end, so that it is seen where two sides meet.
+        let on = |axis: usize, at: usize, along: usize| match at == along {
+            true => max[axis],
+            false => min[axis] + size[axis] * at as f64 / along as f64,
+        };
+        for side in sides() {
+            let [u, v] = across(side);
+            let [along_u, along_v] = [u, v].map(|axis| steps(axis, gap));
+            for (at_u, at_v) in (0..=along_u).flat_map(|a| (0..=along_v).map(move |b| (a, b))) {
+                let mut point = end(side);
+                point[u] = on(u, at_u, along_u);
+                point[v] = on(v, at_v, along_v);
+                // Where two sides meet, the first has it.
+                if !sides().any(|other| other < side && point[other] == end(other)[other]) {
+                    points.push(point);
+                }
+            }
+        }
+        points
     }
 
     /// After which part of its way within `seconds` its `point` first meets
@@ -1490,6 +1542,120 @@ pub(crate) mod tests {
             }
             assert!(lowest > -1.0, "{speed} m/s: it went down to {lowest} m");
         }
+    }
+
+    /// A tower, 6 m wide, between the corners of a wide ship and its middle.
+    #[test]
+    fn a_fast_ship_does_not_miss_a_narrow_tower() {
+        // A thick one that is blown aside a little has more sides to look from.
+        let ships = [[20.0, 2.0, 20.0], [20.0, 20.0, 20.0]];
+        let aside = 1.0e-3;
+        for (speed, [x, y, z]) in [1_000.0, 4_000.0]
+            .into_iter()
+            .flat_map(|speed| ships.map(|ship| (speed, ship)))
+        {
+            let (floor, mut sim) = scene();
+            {
+                let mut state = floor.0.lock().unwrap();
+                state.slow = true;
+                let all = (-40..40).flat_map(|x| (-40..40).map(move |z| [x, z]));
+                state.holes = all
+                    .filter(|cell| cell.iter().any(|at| !(5..8).contains(at)))
+                    .collect();
+            }
+            let shape = ColliderBuilder::cuboid(x, y, z);
+            let from = [1.0, speed, 1.0];
+            let handle = body(&mut sim, from, [aside, -speed, aside], shape);
+            let body = &mut sim.bodies[handle];
+            body.enable_ccd(true);
+            body.lock_rotations(true, true);
+            let mut lowest = f32::INFINITY;
+            for _ in 0..30 {
+                sim.run(Vec::new(), 0.2);
+                lowest = lowest.min(at(&sim, handle).y);
+            }
+            assert!(lowest > -1.0, "{speed} m/s: it went down to {lowest} m");
+        }
+    }
+
+    /// However large a body is, it looks ahead with few rays; over a small one they
+    /// are as close as they need to be.
+    #[test]
+    fn a_large_body_looks_ahead_with_few_rays() {
+        let front = |half: DVec3, goes: DVec3| {
+            let mover = Mover {
+                bounds: Region::around(DVec3::ZERO, half),
+                velocity: goes,
+            };
+            mover.front(goes)
+        };
+        let any_way = DVec3::new(100.0, -200.0, 300.0);
+        for half in [
+            DVec3::splat(0.5),
+            DVec3::new(20.0, 2.0, 20.0),
+            DVec3::new(400.0, 1.0, 1.0),
+            DVec3::splat(1.0e9),
+        ] {
+            assert!(front(half, any_way).len() <= MOST_RAYS + 1, "{half}");
+        }
+        assert_eq!(front(DVec3::INFINITY, any_way).len(), 1);
+        // Straight down only its underside looks.
+        let under = front(DVec3::new(3.0, 1.0, 3.0), DVec3::new(0.5, -100.0, 0.5));
+        let under = &under[1..];
+        assert!(under.iter().all(|point| point.y == -1.0));
+        assert_eq!(under.len(), 16);
+        // No point twice.
+        let cube = front(DVec3::splat(0.5), any_way);
+        let same = |n: usize| cube[..n].contains(&cube[n]);
+        assert!((0..cube.len()).all(|n| !same(n)));
+    }
+
+    /// Flat ground whose top is at y = 0, and a kerb across it, 0.4 m high.
+    struct Kerb(f64);
+
+    impl SolidSource for Kerb {
+        fn columns(&self, _: &ColumnArea, _: &mut SolidColumns) -> bool {
+            false
+        }
+
+        fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+            0
+        }
+
+        fn blocks(&self, region: &Region, out: &mut Vec<(BlockId, Region)>) {
+            let kerb = Region {
+                min: DVec3::new(self.0, 0.0, -10.0),
+                max: DVec3::new(self.0 + 1.0, 0.4, 10.0),
+            };
+            if kerb.meets(region) {
+                out.push((BlockId([1, 0, 0, 0]), kerb));
+            }
+        }
+
+        fn raycast(&self, ray: &Ray) -> Option<Met> {
+            let normal = DVec3::Y;
+            if ray.from.y < 0.0 {
+                let distance = 0.0;
+                return Some(Met { distance, normal });
+            }
+            let distance = (self.0 - ray.from.x) / ray.way.x;
+            let there = (0.0..=ray.reach).contains(&distance) && ray.at(distance).y < 0.4;
+            there.then_some(Met { distance, normal })
+        }
+    }
+
+    /// What it lies in does not hide what is ahead of it.
+    #[test]
+    fn a_body_that_slides_sees_a_kerb_far_ahead() {
+        let half = DVec3::splat(0.5);
+        let mover = Mover {
+            bounds: Region::around(DVec3::new(0.0, 0.49, 0.0), half),
+            velocity: DVec3::X * 1_000.0,
+        };
+        let ground = Motion::new(Placement::IDENTITY);
+        let mut blocks = Vec::new();
+        mover.blocks(&Kerb(40.0), &ground, 0.08, &mut blocks);
+        assert_eq!(blocks.len(), 1, "it runs into the kerb");
     }
 
     /// At a shallow angle the front of a wide body meets ground long before its
