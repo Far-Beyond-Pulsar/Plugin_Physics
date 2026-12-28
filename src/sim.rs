@@ -810,7 +810,9 @@ impl Sim {
         self.loose = loose;
         Space::settle_moved(self);
         let mut ground = std::mem::take(&mut self.ground);
-        let lacking = ground.lacking(self, self.accumulator + dt, dt);
+        // After a hitch the run steps less than went by.
+        let longest = self.config.step_seconds() * self.config.max_substeps as f32;
+        let lacking = ground.lacking(self, (self.accumulator + dt).min(longest), dt);
         self.ground = ground;
         self.accumulator += dt;
         // Before and after the steps: one that comes to rest in them moved too.

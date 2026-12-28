@@ -7,7 +7,8 @@
 //! character are colliders, so a planet costs what stands on it.
 //!
 //! Each body keeps the blocks around it, asked for again once it nears the
-//! end of them; a sleeping body keeps its own. A block that changes keeps its
+//! end of them; a sleeping body keeps its own. One that is too fast for that
+//! asks in every run for those around it and where it first meets ground. A block that changes keeps its
 //! collider until the new surface is known, then the bodies near it wake. A
 //! body never falls through ground that is still loading: it is held where it is
 //! ([`Ground::lacking`], [`crate::holds`]), as it is where a source is still
@@ -252,14 +253,17 @@ impl Mover {
         )
     }
 
-    /// The way of its middle within `seconds`, on ground that goes by `motion`.
-    fn way(&self, motion: &Motion, seconds: f32) -> (DVec3, DVec3) {
+    fn middle(&self) -> DVec3 {
+        (self.bounds.min + self.bounds.max) * 0.5
+    }
+
+    /// The way of `point` of it within `seconds`, on ground that goes by `motion`.
+    fn way(&self, point: DVec3, motion: &Motion, seconds: f32) -> (DVec3, DVec3) {
         let seconds = f64::from(seconds);
-        let middle = (self.bounds.min + self.bounds.max) * 0.5;
         let then = motion.after(seconds);
         (
-            motion.now().to_local(middle),
-            then.to_local(middle + self.velocity * seconds),
+            motion.now().to_local(point),
+            then.to_local(point + self.velocity * seconds),
         )
     }
 
@@ -274,13 +278,17 @@ impl Mover {
         out: &mut Vec<(BlockId, Region)>,
     ) -> Region {
         let long = |seconds| {
-            let (from, to) = self.way(motion, seconds);
+            let (from, to) = self.way(self.middle(), motion, seconds);
             from.distance(to)
         };
         let mut ahead = seconds.max(AHEAD_SECONDS);
         let goes = long(ahead);
         if goes > LONGEST {
             ahead = seconds.max(ahead * (LONGEST / goes) as f32);
+            // On ground that turns, the way does not grow evenly with the time.
+            if long(ahead) > LONGEST {
+                ahead = seconds;
+            }
         }
         if long(ahead) <= LONGEST * 1.01 {
             let region = grown(self.reach(motion, ahead), AROUND);
@@ -289,20 +297,54 @@ impl Mover {
         }
         let here = grown(motion.now().around(&self.bounds), AROUND);
         source.blocks(&here, out);
-        let (from, to) = self.way(motion, seconds);
-        let reach = from.distance(to);
-        let ray = Ray {
-            from,
-            way: (to - from) / reach,
-            reach,
-        };
-        if let Some(met) = source.raycast(&ray) {
-            let there = Region::around(ray.at(met.distance), (here.max - here.min) * 0.5);
-            source.blocks(&there, out);
+        let (from, to) = self.way(self.middle(), motion, seconds);
+        let half = (here.max - here.min) * 0.5;
+        let around = |part: f64| Region::around(from.lerp(to, part), half);
+        let mut first = f64::INFINITY;
+        for point in self.corners().into_iter().chain([self.middle()]) {
+            if let Some(part) = self.meets(point, source, motion, seconds) {
+                source.blocks(&around(part), out);
+                first = first.min(part);
+            }
+        }
+        if first.is_finite() {
+            // It goes on over the ground that it meets.
+            let last = (first + LONGEST / from.distance(to)).min(1.0);
+            source.blocks(&joined(around(first), around(last)), out);
             let mut seen = HashSet::new();
             out.retain(|(id, _)| seen.insert(*id));
         }
         NOWHERE
+    }
+
+    fn corners(&self) -> [DVec3; 8] {
+        let Region { min, max } = self.bounds;
+        std::array::from_fn(|n| {
+            DVec3::new(
+                if n & 1 == 0 { min.x } else { max.x },
+                if n & 2 == 0 { min.y } else { max.y },
+                if n & 4 == 0 { min.z } else { max.z },
+            )
+        })
+    }
+
+    /// After which part of its way within `seconds` its `point` first meets
+    /// `source`.
+    fn meets(
+        &self,
+        point: DVec3,
+        source: &dyn SolidSource,
+        motion: &Motion,
+        seconds: f32,
+    ) -> Option<f64> {
+        let (from, to) = self.way(point, motion, seconds);
+        let reach = from.distance(to);
+        if !(reach.is_finite() && reach > 0.0) {
+            return None;
+        }
+        let way = (to - from) / reach;
+        let met = source.raycast(&Ray { from, way, reach })?;
+        Some(met.distance / reach)
     }
 
     /// Where it may be on ground that goes by `motion` within `seconds`.
@@ -1401,6 +1443,59 @@ pub(crate) mod tests {
             assert!(widest < LONGEST + 4.0, "{speed} m/s: {widest} m");
             assert!(at(&sim, handle).y > -1.0, "{speed} m/s: it fell through");
         }
+    }
+
+    /// A wide body that comes down half over an edge lands on the half that is
+    /// there, after a hitch too.
+    #[test]
+    fn a_fast_wide_body_lands_on_an_edge() {
+        for speed in [100.0, 1_000.0, 10_000.0] {
+            let (floor, mut sim) = scene();
+            {
+                let mut state = floor.0.lock().unwrap();
+                state.slow = true;
+                // No ground from an x of 0 up.
+                state.holes = (0..40)
+                    .flat_map(|x| (-40..40).map(move |z| [x, z]))
+                    .collect();
+            }
+            let shape = ColliderBuilder::cuboid(3.0, 0.5, 3.0);
+            let from = [0.5, speed, 1.0];
+            let handle = body(&mut sim, from, [0.0, -speed, 0.0], shape);
+            let body = &mut sim.bodies[handle];
+            body.enable_ccd(true);
+            body.lock_rotations(true, true);
+            let mut lowest = f64::INFINITY;
+            for _ in 0..30 {
+                sim.run(Vec::new(), 0.2);
+                lowest = lowest.min(at(&sim, handle).y);
+            }
+            assert!(lowest > -1.0, "{speed} m/s: it went down to {lowest} m");
+        }
+    }
+
+    /// At a shallow angle the front of a wide body meets ground long before its
+    /// middle does.
+    #[test]
+    fn a_fast_body_has_ground_from_where_it_first_touches() {
+        let (floor, _) = scene();
+        let half = DVec3::new(2.0, 2.0, 2.0);
+        let mover = Mover {
+            bounds: Region::around(DVec3::new(0.0, 12.0, 1.0), half),
+            velocity: DVec3::new(1_000.0, -100.0, 0.0),
+        };
+        let motion = Motion::new(Placement::IDENTITY);
+        let mut blocks = Vec::new();
+        mover.blocks(&*floor, &motion, 0.2, &mut blocks);
+        // Its underside is 10 m up, and falls one metre in ten.
+        let touches = DVec3::new(100.0, 0.0, 1.0);
+        let has = |at: DVec3| {
+            blocks
+                .iter()
+                .any(|(_, block)| block.meets(&Region::around(at, DVec3::splat(0.01))))
+        };
+        assert!(has(touches) && has(touches + DVec3::X * 12.0));
+        assert!(!has(DVec3::new(50.0, 0.0, 1.0)), "nothing on the way there");
     }
 
     /// Nothing falls where ground is still being made; elsewhere it does.
