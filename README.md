@@ -504,6 +504,11 @@ and rests with its head out. `water_depth` says how deep its feet are, `swimming
 that it swims, and going up against something that is no more than 0.8 m over the
 water it climbs out onto it. The waves do not lift anything yet.
 
+Two character controllers that both have `in_crowd` set do not stop each other. It is
+for characters that something else keeps apart, as the NPC plugin does its agents:
+capsules that block each other jam in a doorway. Everything else still stops them, and
+they still stop everything else.
+
 **Lifecycle owns existence, journals own mutation.** The five simulated
 components (body, collider, joint, character controller, force field)
 implement `WorldActor` (`lifecycle.rs`) and register their table through

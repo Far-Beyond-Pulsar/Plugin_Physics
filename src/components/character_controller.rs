@@ -64,6 +64,11 @@ pub struct CharacterControllerComponent {
     /// which decides what it walks into and what hits it.
     #[property(category = "Capsule")]
     pub layer: String,
+    /// Is not stopped by other controllers that have this set too: something
+    /// else keeps them apart, as an NPC plugin does those of a crowd. Everything
+    /// else, a player's controller too, still stops it.
+    #[property(category = "Capsule")]
+    pub in_crowd: bool,
     /// Pushes dynamic bodies it walks into.
     #[property(category = "Movement")]
     pub push_dynamic_bodies: bool,
@@ -126,6 +131,7 @@ impl Default for CharacterControllerComponent {
             snap_to_ground: 0.2,
             gravity_scale: 1.0,
             layer: DEFAULT_LAYER.into(),
+            in_crowd: false,
             push_dynamic_bodies: true,
             mass: 80.0,
             push_force: 600.0,
@@ -516,7 +522,10 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
     }
 }
 
-/// Put the capsule on its layer.
+/// Marks the collider of a controller that is `in_crowd` (`user_data`).
+const CROWD: u128 = 2;
+
+/// Put the capsule on its layer, and in or out of the crowd.
 fn dress(sim: &mut Sim, t: &Tracked) {
     let layer = &t.cfg.layer;
     if !sim.layers.knows(layer) {
@@ -525,6 +534,10 @@ fn dress(sim: &mut Sim, t: &Tracked) {
     let groups = sim.layers.groups(layer);
     if let Some(collider) = sim.colliders.get_mut(t.collider) {
         collider.set_collision_groups(groups);
+        collider.user_data &= !CROWD;
+        if t.cfg.in_crowd {
+            collider.user_data |= CROWD;
+        }
     }
 }
 
@@ -601,8 +614,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 }
                 t.vertical_seen = held;
                 // A new size is taken by the next run, where it fits.
-                let layer = std::mem::replace(&mut t.cfg, row.cfg).layer;
-                if layer != t.cfg.layer {
+                let before = std::mem::replace(&mut t.cfg, row.cfg);
+                if before.layer != t.cfg.layer || before.in_crowd != t.cfg.in_crowd {
                     dress(sim, t);
                 }
                 continue;
@@ -666,9 +679,10 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
     });
 }
 
-/// What is in `group`.
-fn in_group(group: Group) -> impl Fn(ColliderHandle, &Collider) -> bool {
-    move |_, collider| is_in(collider, group)
+/// What a controller in `group` can meet there.
+fn met_by(t: &Tracked, group: Group) -> impl Fn(ColliderHandle, &Collider) -> bool {
+    let passed = if t.cfg.in_crowd { CROWD } else { 0 };
+    move |_, collider| is_in(collider, group) && collider.user_data & passed == 0
 }
 
 /// What stops a controller: the solid colliders its layer collides with.
@@ -684,7 +698,7 @@ fn walls<'a>(
         .get(t.collider)
         .map_or_else(InteractionGroups::all, Collider::collision_groups);
     QueryFilter {
-        predicate: (!sim.space.is_simple()).then_some(here),
+        predicate: (t.cfg.in_crowd || !sim.space.is_simple()).then_some(here),
         ..QueryFilter::default()
             .exclude_rigid_body(body)
             .exclude_sensors()
@@ -713,7 +727,7 @@ fn resize(sim: &mut Sim, t: &mut Tracked, handle: RigidBodyHandle, position: &Po
         room.radius -= gap;
         room.segment.b.y += gap;
         let dispatcher = DefaultQueryDispatcher;
-        let here = in_group(group_of(sim, handle));
+        let here = met_by(t, group_of(sim, handle));
         let filter = walls(sim, t, handle, &here);
         let queries =
             sim.broad_phase
@@ -990,7 +1004,7 @@ fn platform_under(
     position: &Pose,
 ) -> Option<RigidBodyHandle> {
     let dispatcher = DefaultQueryDispatcher;
-    let here = in_group(group_of(sim, body));
+    let here = met_by(t, group_of(sim, body));
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
         &sim.bodies,
@@ -1114,7 +1128,7 @@ fn walk(
     let desired = (velocity + up * t.vertical) * seconds + walk.carried;
     let shape = t.capsule.standing(t.feet);
     let dispatcher = DefaultQueryDispatcher;
-    let here = in_group(group);
+    let here = met_by(t, group);
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
         &sim.bodies,
