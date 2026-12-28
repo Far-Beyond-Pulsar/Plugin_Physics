@@ -153,8 +153,8 @@ pub(super) fn due(world: &World, waiting: &mut StableMap<Entity, Wait>) -> Vec<E
 /// Whether `object` has a body that moves. Its collider takes no turns: the body
 /// is held until it has it.
 fn moves(world: &World, object: Entity) -> bool {
-    let mut instances = attachments::instances(world, object);
-    instances.any(|instance| {
+    let instances = attachments::instances(world, object);
+    instances.into_iter().any(|instance| {
         let body = world.get::<RigidBodyComponent>(instance);
         body.is_some_and(|body| body.enabled && body.body_type != BodyType::Static)
     })
