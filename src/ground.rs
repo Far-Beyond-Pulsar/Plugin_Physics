@@ -1460,7 +1460,8 @@ pub(crate) mod tests {
                     .collect();
             }
             let shape = ColliderBuilder::cuboid(3.0, 0.5, 3.0);
-            let from = [0.5, speed, 1.0];
+            // Further up it would be simulated around another origin.
+            let from = [0.5, speed.min(4_000.0), 1.0];
             let handle = body(&mut sim, from, [0.0, -speed, 0.0], shape);
             let body = &mut sim.bodies[handle];
             body.enable_ccd(true);
