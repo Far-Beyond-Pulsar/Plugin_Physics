@@ -17,7 +17,7 @@ use pulsar_scenedb::{Entity, World};
 
 use crate::components::{
     CharacterControllerComponent, ColliderComponent, ForceFieldComponent, JointComponent,
-    RigidBodyComponent,
+    PhysicsGridComponent, RigidBodyComponent,
 };
 
 macro_rules! physics_lifecycle {
@@ -40,4 +40,5 @@ physics_lifecycle!(
     JointComponent,
     CharacterControllerComponent,
     ForceFieldComponent,
+    PhysicsGridComponent,
 );

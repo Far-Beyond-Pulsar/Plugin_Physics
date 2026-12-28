@@ -76,6 +76,12 @@
           "type": "f32"
         },
         {
+          "name": "smooth_motion",
+          "display_name": "Smooth Motion",
+          "category": "Motion",
+          "type": "bool"
+        },
+        {
           "name": "snap_to_ground",
           "display_name": "Snap To Ground",
           "category": "Movement",
@@ -240,6 +246,17 @@
           "category": "Movement",
           "params": [],
           "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_smooth_motion",
+          "display_name": "Get Smooth_motion",
+          "category": "Motion",
+          "params": [],
+          "return_type": "bool",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -495,6 +512,22 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_smooth_motion",
+          "display_name": "Set Smooth_motion",
+          "category": "Motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
             }
           ],
           "return_type": null,
@@ -1943,6 +1976,343 @@
       "methods": []
     },
     {
+      "name": "PhysicsGridComponent",
+      "properties": [
+        {
+          "name": "center",
+          "display_name": "Center",
+          "category": "Volume",
+          "type": "[f32; 3]"
+        },
+        {
+          "name": "enabled",
+          "display_name": "Enabled",
+          "category": "Volume",
+          "type": "bool"
+        },
+        {
+          "name": "feel_limit",
+          "display_name": "Feel Limit",
+          "category": "Ship forces",
+          "type": "f32"
+        },
+        {
+          "name": "feel_motion",
+          "display_name": "Feel Motion",
+          "category": "Ship forces",
+          "type": "f32"
+        },
+        {
+          "name": "gravity",
+          "display_name": "Gravity",
+          "category": "Gravity",
+          "type": "GridGravity"
+        },
+        {
+          "name": "gravity_vector",
+          "display_name": "Gravity Vector",
+          "category": "Gravity",
+          "type": "[f32; 3]"
+        },
+        {
+          "name": "half_extents",
+          "display_name": "Half Extents",
+          "category": "Volume",
+          "type": "[f32; 3]"
+        },
+        {
+          "name": "margin",
+          "display_name": "Margin",
+          "category": "Volume",
+          "type": "f32"
+        },
+        {
+          "name": "points",
+          "display_name": "Points",
+          "category": "Volume",
+          "type": "alloc::vec::Vec<[f32; 3]>"
+        },
+        {
+          "name": "push_back",
+          "display_name": "Push Back",
+          "category": "Ship forces",
+          "type": "bool"
+        }
+      ],
+      "methods": [
+        {
+          "name": "get_center",
+          "display_name": "Get Center",
+          "category": "Volume",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_enabled",
+          "display_name": "Get Enabled",
+          "category": "Volume",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_feel_limit",
+          "display_name": "Get Feel_limit",
+          "category": "Ship forces",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_feel_motion",
+          "display_name": "Get Feel_motion",
+          "category": "Ship forces",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_gravity",
+          "display_name": "Get Gravity",
+          "category": "Gravity",
+          "params": [],
+          "return_type": "GridGravity",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_gravity_vector",
+          "display_name": "Get Gravity_vector",
+          "category": "Gravity",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_half_extents",
+          "display_name": "Get Half_extents",
+          "category": "Volume",
+          "params": [],
+          "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_margin",
+          "display_name": "Get Margin",
+          "category": "Volume",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_points",
+          "display_name": "Get Points",
+          "category": "Volume",
+          "params": [],
+          "return_type": "alloc::vec::Vec<[f32; 3]>",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_push_back",
+          "display_name": "Get Push_back",
+          "category": "Ship forces",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_center",
+          "display_name": "Set Center",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_enabled",
+          "display_name": "Set Enabled",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_feel_limit",
+          "display_name": "Set Feel_limit",
+          "category": "Ship forces",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_feel_motion",
+          "display_name": "Set Feel_motion",
+          "category": "Ship forces",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_gravity",
+          "display_name": "Set Gravity",
+          "category": "Gravity",
+          "params": [
+            {
+              "name": "value",
+              "type": "GridGravity"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_gravity_vector",
+          "display_name": "Set Gravity_vector",
+          "category": "Gravity",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_half_extents",
+          "display_name": "Set Half_extents",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_margin",
+          "display_name": "Set Margin",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_points",
+          "display_name": "Set Points",
+          "category": "Volume",
+          "params": [
+            {
+              "name": "value",
+              "type": "alloc::vec::Vec<[f32; 3]>"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_push_back",
+          "display_name": "Set Push_back",
+          "category": "Ship forces",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        }
+      ]
+    },
+    {
       "name": "RigidBodyComponent",
       "properties": [
         {
@@ -2058,6 +2428,12 @@
           "display_name": "Mass",
           "category": "Body",
           "type": "f32"
+        },
+        {
+          "name": "smooth_motion",
+          "display_name": "Smooth Motion",
+          "category": "Motion",
+          "type": "bool"
         }
       ],
       "methods": [
@@ -2265,6 +2641,17 @@
           "category": "Body",
           "params": [],
           "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_smooth_motion",
+          "display_name": "Get Smooth_motion",
+          "category": "Motion",
+          "params": [],
+          "return_type": "bool",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -2566,6 +2953,22 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_smooth_motion",
+          "display_name": "Set Smooth_motion",
+          "category": "Motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
             }
           ],
           "return_type": null,

@@ -9,8 +9,9 @@ use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
 use pulsar_scenedb::Entity;
 use rapier3d::prelude::*;
 
+use crate::grids::Grids;
 use crate::groups::Layers;
-use crate::math::{array, single, vector};
+use crate::math::{array, vector};
 use crate::queries::Snapshot;
 use crate::sim::Sim;
 use crate::space::{Group, Space};
@@ -59,6 +60,7 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
         space: &sim.space,
         owner_body: &sim.owner_body,
         walking: &sim.walking,
+        grids: &sim.grids,
         layers: &sim.layers,
         seconds,
     };
@@ -91,15 +93,17 @@ fn apply(sim: &mut Sim, push: &StepPush) {
     {
         return;
     }
-    let impulse = vector(push.impulse.to_array());
+    let group = Group::of(body.user_data);
+    let impulse = sim.space.into_axes(group, vector(push.impulse.to_array()));
+    let twist = sim.space.into_axes(group, vector(push.twist.to_array()));
     match push.point {
         Some(point) => {
-            let point = sim.space.local(Group::of(body.user_data), point);
+            let point = sim.space.local(group, point);
             body.apply_impulse_at_point(impulse, point, push.wake);
         }
         None => body.apply_impulse(impulse, push.wake),
     }
-    body.apply_torque_impulse(vector(push.twist.to_array()), push.wake);
+    body.apply_torque_impulse(twist, push.wake);
 }
 
 /// Gives the driven bodies this step's gravity at once, as they got their
@@ -107,7 +111,8 @@ fn apply(sim: &mut Sim, push: &StepPush) {
 /// up exactly then rose first and fell back, and a car parked on a hill crept
 /// up it.
 fn fall_first(sim: &mut Sim, seconds: f32) {
-    let driven: Vec<_> = sim.reaches.keys().copied().collect();
+    let mut driven: Vec<_> = sim.reaches.keys().copied().collect();
+    driven.sort_unstable_by_key(|body| body.into_raw_parts());
     for handle in driven {
         let Some(body) = sim.bodies.get(handle) else {
             continue;
@@ -115,10 +120,8 @@ fn fall_first(sim: &mut Sim, seconds: f32) {
         if !body.is_dynamic() || body.is_sleeping() {
             continue;
         }
-        let at = sim
-            .space
-            .world(Group::of(body.user_data), body.center_of_mass());
-        let weight = single(sim.gravity.at(at)) * (body.mass() * body.gravity_scale());
+        let pull = sim.pull_at(Group::of(body.user_data), body.center_of_mass());
+        let weight = pull * (body.mass() * body.gravity_scale());
         sim.push(handle, -weight, false);
         if let Some(body) = sim.bodies.get_mut(handle) {
             body.apply_impulse(weight * seconds, false);
@@ -133,6 +136,7 @@ struct Scene<'a> {
     space: &'a Space,
     owner_body: &'a HashMap<Entity, RigidBodyHandle>,
     walking: &'a HashMap<RigidBodyHandle, Vector>,
+    grids: &'a Grids,
     layers: &'a Layers,
     seconds: f32,
 }
@@ -188,9 +192,21 @@ impl StepScene for Scene<'_> {
             (0.0, Mat3::ZERO)
         };
         let group = Group::of(body.user_data);
+        // In the world's axes; in a grid, velocities stay relative to it.
+        let (linear, angular, inverse_inertia) = if group.is_grid() {
+            let turn = quat(&self.space.turn(group));
+            let axes = Mat3::from_quat(turn);
+            (
+                turn * linear,
+                turn * angular,
+                axes * inverse_inertia * axes.transpose(),
+            )
+        } else {
+            (linear, angular, inverse_inertia)
+        };
         Some(BodyState {
             position: self.space.world(group, body.translation()),
-            rotation: quat(body.rotation()),
+            rotation: quat(&(self.space.turn(group) * *body.rotation())),
             center_of_mass: self.space.world(group, body.center_of_mass()),
             linear,
             angular,
@@ -198,6 +214,15 @@ impl StepScene for Scene<'_> {
             inverse_inertia,
             motion,
             asleep: body.is_sleeping(),
+        })
+    }
+
+    fn frame_gravity(&self, object: Entity) -> Option<Vec3> {
+        let body = self.bodies.get(*self.owner_body.get(&object)?)?;
+        let group = Group::of(body.user_data);
+        group.is_grid().then(|| {
+            let pull = self.grids.pull(self.space, group, body.center_of_mass());
+            quat(&self.space.turn(group)) * vec3(pull)
         })
     }
 

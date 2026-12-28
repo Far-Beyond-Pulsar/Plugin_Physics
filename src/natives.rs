@@ -12,6 +12,9 @@ use physics_api::world::{self, Blast, Filter, Found, Hit, Physics, Placed, Ray, 
 use pulsar_scenedb::Entity;
 use pulsar_script_vm::{Host, NativeBuilder, NativeFn, Obj};
 
+use crate::components;
+use crate::math::At;
+
 /// What the plugin's root registers.
 pub fn all() -> Vec<NativeFn> {
     vec![
@@ -21,6 +24,12 @@ pub fn all() -> Vec<NativeFn> {
         overlap_sphere(),
         overlap_box(),
         radial_impulse(),
+        grid_of(),
+        grid_at(),
+        to_grid(),
+        from_grid(),
+        to_grid_direction(),
+        from_grid_direction(),
     ]
 }
 
@@ -242,5 +251,84 @@ fn radial_impulse() -> NativeFn {
                 });
             }
         },
+    )
+}
+
+fn grid_of() -> NativeFn {
+    node(
+        "physics::grid_of",
+        "Grid Of",
+        "The object of the physics grid `object` is in: the one it is under, or else \
+         the one whose box holds it. None when it is in none.",
+    )
+    .params(["object"])
+    .side_effect_free()
+    .build(|host: &mut Host, object: Entity| {
+        components::grid_of(host.world(), object).unwrap_or(Entity::DANGLING)
+    })
+}
+
+fn grid_at() -> NativeFn {
+    node(
+        "physics::grid_at",
+        "Grid At",
+        "The object of the physics grid whose box holds `point` (world). None when \
+         no box does.",
+    )
+    .params(["point"])
+    .side_effect_free()
+    .build(|host: &mut Host, point: Obj<Vec3>| {
+        components::grid_at(host.world(), point.0.as_dvec3(), None).unwrap_or(Entity::DANGLING)
+    })
+}
+
+/// A node that says `point` in other axes: those of `grid`'s object, or the
+/// world's. Without that object it says `point` as it is.
+fn converted(name: &str, title: &str, doc: &str, convert: fn(&At, Vec3) -> Vec3) -> NativeFn {
+    node(name, title, doc)
+        .params(["grid", "point"])
+        .side_effect_free()
+        .build(move |host: &mut Host, grid: Entity, point: Obj<Vec3>| {
+            let frame = components::frame_of_object(host.world(), grid);
+            Obj(frame.map_or(point.0, |frame| convert(&frame, point.0)))
+        })
+}
+
+fn to_grid() -> NativeFn {
+    converted(
+        "physics::to_grid",
+        "To Grid",
+        "Where `point` (world) is in the axes of the grid's object, metres from it.",
+        |frame, point| {
+            (frame.rotation.inverse().as_dquat() * (point.as_dvec3() - frame.position)).as_vec3()
+        },
+    )
+}
+
+fn from_grid() -> NativeFn {
+    converted(
+        "physics::from_grid",
+        "From Grid",
+        "Where in the world the `point` of the axes of the grid's object is.",
+        |frame, point| (frame.position + frame.rotation.as_dquat() * point.as_dvec3()).as_vec3(),
+    )
+}
+
+fn to_grid_direction() -> NativeFn {
+    converted(
+        "physics::to_grid_direction",
+        "To Grid Direction",
+        "The world direction `point` in the axes of the grid's object. A velocity \
+         only turns: what the grid itself moves by is not taken off.",
+        |frame, direction| frame.rotation.inverse() * direction,
+    )
+}
+
+fn from_grid_direction() -> NativeFn {
+    converted(
+        "physics::from_grid_direction",
+        "From Grid Direction",
+        "The direction `point` of the grid's axes, in the world's.",
+        |frame, direction| frame.rotation * direction,
     )
 }

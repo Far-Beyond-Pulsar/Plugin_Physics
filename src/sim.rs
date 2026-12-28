@@ -31,10 +31,14 @@ use rapier3d::prelude::*;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
 use crate::colliders::Colliders;
+use crate::components::character_placed;
+use crate::components::joints_regroup;
 use crate::drivers;
 use crate::floating::Floating;
-use crate::ground::Ground;
+use crate::grids::{self, Grids};
+use crate::ground::{Ground, Ride};
 use crate::groups::Layers;
+use crate::holds::Holds;
 use crate::loose::Loose;
 use crate::math::{array, single, vector, At};
 use crate::problems::Problems;
@@ -184,10 +188,17 @@ pub struct Sim {
     pub dirty: HashSet<Entity>,
     states: HashMap<TypeId, Box<dyn Any + Send>>,
     accumulator: f32,
+    /// The last run did not take all of its time, so the scene is ahead by more
+    /// than the accumulator.
+    behind: bool,
     /// Where in the simulation each part of the world is.
     pub space: Space,
+    /// The bodies whose ground is not there in this run ([`crate::holds`]).
+    pub held: HashSet<RigidBodyHandle>,
+    /// The physics grids, and what is in them.
+    pub grids: Grids,
     /// The scene's gravity, as of the last submission.
-    told: Gravity,
+    pub told: Gravity,
     /// It, with what pulls where the simulation has that by now.
     pub gravity: Gravity,
     /// The bodies the last step pushed ([`Sim::push`]).
@@ -245,7 +256,10 @@ impl Default for Sim {
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
+            behind: false,
+            held: HashSet::new(),
             space: Space::default(),
+            grids: Grids::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
             pushed: Vec::new(),
@@ -280,6 +294,11 @@ impl Sim {
                 apply_sleeping(config, body);
             }
         }
+    }
+
+    /// The length of one fixed step.
+    pub fn step_seconds(&self) -> f32 {
+        self.config.step_seconds()
     }
 
     /// The length of one solver substep: what the impulses left on a joint or
@@ -319,6 +338,33 @@ impl Sim {
         self.told = gravity;
     }
 
+    /// The gravity at `point` of `group`, in the group's axes: a grid's own in
+    /// a grid, with what is felt there of its motion, else what pulls there in
+    /// the world.
+    pub fn pull_at(&self, group: Group, point: Vector) -> Vector {
+        if group.is_grid() {
+            self.grids.pull(&self.space, group, point)
+        } else {
+            single(self.gravity.at(self.space.world(group, point)))
+        }
+    }
+
+    /// Where something at `at` that goes with `handle` is in the grid it is in,
+    /// or on moving ground.
+    pub fn ride(&self, handle: RigidBodyHandle, at: At) -> Option<Ride> {
+        let group = self
+            .bodies
+            .get(handle)
+            .map_or(Group::HOME, |body| Group::of(body.user_data));
+        match self.space.grid(group) {
+            Some(grid) => Some(Ride {
+                ground: grid.object,
+                at: grid.at.sees(&at.into()),
+            }),
+            None => self.ground.ride(self, handle, at),
+        }
+    }
+
     /// Note that `owner`'s body appeared or disappeared; behaviors that
     /// depend on it reconnect in `settle`.
     pub fn mark_dirty(&mut self, owner: Entity) {
@@ -352,7 +398,7 @@ impl Sim {
             let group = Group::of(body.user_data);
             let to = self.space.moved(group, at.position);
             body.set_position(self.space.pose(to, at), true);
-            self.colliders.touch_body(body);
+            self.colliders.bring(body);
             if to != group {
                 body.user_data = to.tag(body.user_data);
                 for &collider in body.colliders() {
@@ -419,7 +465,9 @@ impl Sim {
     /// once: Rapier would do it in the next step, too late for an impulse on
     /// a body that was just made.
     fn settle_masses(&mut self) {
-        for handle in self.colliders.take_reshaped() {
+        let mut reshaped: Vec<_> = self.colliders.take_reshaped().into_iter().collect();
+        reshaped.sort_unstable_by_key(|body| body.into_raw_parts());
+        for handle in reshaped {
             let Some(body) = self.bodies.get_mut(handle).filter(|b| b.is_dynamic()) else {
                 continue;
             };
@@ -477,7 +525,11 @@ impl Sim {
     /// solver gives them all, which is all of it where no planet pulls.
     fn gravitate(&mut self) -> Vector {
         if self.gravity.is_uniform() {
-            return single(self.gravity.level);
+            let level = single(self.gravity.level);
+            if self.space.has_grids() {
+                self.gravitate_grids(level);
+            }
+            return level;
         }
         let falling: Vec<_> = self
             .islands
@@ -485,17 +537,39 @@ impl Sim {
             .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
             .filter(|(_, body)| body.is_dynamic())
             .map(|(handle, body)| {
-                let at = self
-                    .space
-                    .world(Group::of(body.user_data), body.center_of_mass());
-                let pull = single(self.gravity.at(at));
-                (handle, pull * (body.mass() * body.gravity_scale()))
+                let group = Group::of(body.user_data);
+                // What is felt of a ship's motion does not scale with gravity.
+                let force = if group.is_grid() {
+                    self.grids.body_pull(&self.space, body) * body.mass()
+                } else {
+                    let pull = self.pull_at(group, body.center_of_mass());
+                    pull * (body.mass() * body.gravity_scale())
+                };
+                (handle, force)
             })
             .collect();
         for (handle, force) in falling {
             self.push(handle, force, false);
         }
         Vector::ZERO
+    }
+
+    /// The solver gives every body `level`; those in a grid are given the rest
+    /// of their grid's gravity.
+    fn gravitate_grids(&mut self, level: Vector) {
+        let falling: Vec<_> = self
+            .islands
+            .active_bodies()
+            .filter_map(|handle| Some((handle, self.bodies.get(handle)?)))
+            .filter(|(_, body)| body.is_dynamic() && Group::of(body.user_data).is_grid())
+            .map(|(handle, body)| {
+                let pull = self.grids.body_pull(&self.space, body);
+                (handle, (pull - level * body.gravity_scale()) * body.mass())
+            })
+            .collect();
+        for (handle, force) in falling {
+            self.push(handle, force, false);
+        }
     }
 
     /// The colliders of the bodies that are awake move in a step.
@@ -513,11 +587,10 @@ impl Sim {
             .remove(handle, &mut self.islands, &mut self.bodies, true);
     }
 
-    /// Wakes what touches `body`, which is about to change or go.
-    pub fn wake_around(&mut self, body: RigidBodyHandle) {
+    /// The bodies `body` touches; one may come more than once.
+    pub fn touching(&self, body: RigidBodyHandle) -> impl Iterator<Item = RigidBodyHandle> + '_ {
         let own = self.bodies.get(body).map_or(&[][..], RigidBody::colliders);
-        let touching: Vec<_> = own
-            .iter()
+        own.iter()
             .flat_map(|&own| {
                 self.narrow_phase
                     .contact_pairs_with(own)
@@ -531,7 +604,11 @@ impl Sim {
                     })
             })
             .filter_map(|collider| self.colliders.get(collider)?.parent())
-            .collect();
+    }
+
+    /// Wakes what touches `body`, which is about to change or go.
+    pub fn wake_around(&mut self, body: RigidBodyHandle) {
+        let touching: Vec<_> = self.touching(body).collect();
         self.wake(touching.into_iter());
     }
 
@@ -640,6 +717,7 @@ impl Sim {
         } else {
             normal.normalize_or_zero()
         };
+        let into_a = self.space.out_axes(Group::of(first.user_data), into_a);
         impact.normal = [into_a.x, into_a.y, into_a.z].map(f64::from);
         impact.impulse = f64::from(pair.total_impulse_magnitude());
         // Out of each one, and so into the other.
@@ -677,7 +755,7 @@ impl Sim {
         let mass = &body.mass_properties();
         let group = Group::of(body.user_data);
         let point = self.space.local(group, impact.point.into());
-        let normal = single(impact.normal.into());
+        let normal = self.space.into_axes(group, single(impact.normal.into()));
         let turn = (point - body.center_of_mass()).cross(normal);
         let along = normal.dot(mass.effective_inv_mass * normal);
         f64::from(along + turn.dot(mass.effective_world_inv_inertia * turn))
@@ -708,26 +786,42 @@ impl Sim {
         }
 
         drivers::gather(self);
-        let dt = dt.clamp(0.0, 0.25);
+        let long = dt.max(0.0);
+        let dt = long.min(0.25);
+        let late = (self.behind || long > dt).then_some(long);
+        // It is until some time goes by.
+        self.behind &= long == 0.0;
+        if self.space.has_grids() {
+            grids::follow(self, dt);
+            character_placed(self);
+            grids::seat_bodies(self);
+            grids::cross(self, true);
+        }
+        if self.grids.take_moved() {
+            joints_regroup(self);
+        }
+        out.events.append(&mut self.grids.events);
         Space::settle(self, dt);
         let mut ground = std::mem::take(&mut self.ground);
-        ground.aim(self, self.accumulator + dt);
+        ground.aim(self, self.accumulator + dt, late);
         self.ground = ground;
         let mut loose = std::mem::take(&mut self.loose);
         loose.follow(self, dt);
         self.loose = loose;
         Space::settle_moved(self);
         let mut ground = std::mem::take(&mut self.ground);
-        let ready = ground.ready(self, self.accumulator + dt);
+        let lacking = ground.lacking(self, self.accumulator + dt, dt);
         self.ground = ground;
-        if !ready {
-            return out;
-        }
         self.accumulator += dt;
         // Before and after the steps: one that comes to rest in them moved too.
         self.touch_awake();
         let mut steps = 0;
         let step_seconds = self.config.step_seconds();
+        let holds = if self.accumulator >= step_seconds {
+            Holds::take(self, lacking)
+        } else {
+            Holds::default()
+        };
         while self.accumulator >= step_seconds && steps < self.config.max_substeps {
             self.accumulator -= step_seconds;
             steps += 1;
@@ -747,9 +841,14 @@ impl Sim {
             ground.step(self, step_seconds);
             ground.draw_along(&self.told.wells, &mut self.gravity.wells);
             self.ground = ground;
+            // Before the drivers' blows, which what is aboard passes on too.
+            if self.space.has_grids() {
+                grids::weigh(self);
+            }
             let gravity = self.gravitate();
             Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
+            holds.go_along(self, step_seconds);
             self.pipeline.step(
                 gravity,
                 &self.params,
@@ -765,10 +864,27 @@ impl Sim {
                 &self.collector,
             );
             self.steps += 1;
+            if self.space.has_grids() {
+                grids::push_back(self, step_seconds);
+                grids::follow(self, 0.0);
+            }
             self.collect_contacts();
         }
+        // Before anything goes into another frame: its speed is one in this.
+        holds.release(self);
+        // The bodies and the grids' objects are at the same time again.
+        if self.space.has_grids() && steps > 0 {
+            // An object that was held goes as fast as it did again.
+            grids::follow(self, 0.0);
+            grids::cross(self, false);
+        }
+        if self.grids.take_moved() {
+            joints_regroup(self);
+        }
+        out.events.append(&mut self.grids.events);
         if steps == self.config.max_substeps {
             self.accumulator = 0.0;
+            self.behind = true;
         }
         if steps > 0 {
             self.touch_awake();
@@ -780,6 +896,13 @@ impl Sim {
                 }
             }
             self.loose.report(self);
+        }
+        self.held.clear();
+        let part = (self.accumulator / step_seconds).clamp(0.0, 1.0);
+        for behavior in behaviors {
+            if let Some(every) = behavior.every_run {
+                every(self, part, &mut out);
+            }
         }
         out
     }

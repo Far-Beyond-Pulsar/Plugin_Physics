@@ -1,9 +1,21 @@
 //! Conversions between SceneDB's `Transform` and Rapier's types.
 
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{HashMap, HashSet};
+use std::hash::BuildHasherDefault;
+
 use glam::DVec3;
 use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::TransformValue;
 use rapier3d::prelude::{Pose, Rotation, Vector};
+
+/// A map for what is walked over to change the simulation or to say
+/// something: with no seed of its own, the order of the walk comes from what
+/// was put in and taken out alone, so the same run goes the same way. The
+/// standard one differs from one map to the next.
+pub type StableMap<K, V> = HashMap<K, V, BuildHasherDefault<DefaultHasher>>;
+/// A [`StableMap`] of keys alone.
+pub type StableSet<K> = HashSet<K, BuildHasherDefault<DefaultHasher>>;
 
 /// A `Transform`'s rotation (degrees, applied Y then X then Z as the
 /// renderer does) as a unit quaternion `[x, y, z, w]`.

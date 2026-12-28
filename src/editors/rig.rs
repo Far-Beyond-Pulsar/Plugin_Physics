@@ -27,12 +27,15 @@ pub const EDITOR_ID: &str = "skeletal-physics-editor";
 type Doc = Entity<Document<SkeletalPhysicsAsset>>;
 
 pub struct RigEditor {
-    doc: Doc,
+    pub(crate) doc: Doc,
     mesh_id: Entity<InputState>,
     skeleton: Option<Skeleton>,
     load_error: Option<String>,
     /// The pending read of the mesh and skeleton; replaced by the next one.
     skeleton_load: Option<Task<()>>,
+    /// Bodies being generated; dropped when the mesh changes, and its result
+    /// when the asset was edited meanwhile. The editor says so.
+    generating: Option<Task<()>>,
     focus_handle: FocusHandle,
     pub(crate) confirm: ConfirmHost,
     _subscriptions: Vec<Subscription>,
@@ -45,8 +48,8 @@ impl RigEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let doc = cx.new(|_| {
-            let mut doc = Document::<SkeletalPhysicsAsset>::open(Some(path));
+        let doc = cx.new(|cx| {
+            let mut doc = Document::<SkeletalPhysicsAsset>::open(Some(path), cx);
             if let Some(undo) = undo {
                 doc.adopt_undo(undo);
             }
@@ -109,6 +112,7 @@ impl RigEditor {
             skeleton: None,
             load_error: None,
             skeleton_load: None,
+            generating: None,
             focus_handle: cx.focus_handle(),
             confirm: ConfirmHost::new(cx),
             _subscriptions: vec![id_subscription, follow],
@@ -122,6 +126,8 @@ impl RigEditor {
     fn reload_skeleton(&mut self, cx: &mut Context<Self>) {
         self.skeleton = None;
         self.skeleton_load = None;
+        // Bodies still being generated are for the old mesh.
+        let dropped = self.generating.take().is_some();
         let path = self.doc.read(cx).path().map(PathBuf::from);
         let Some(path) = path else {
             self.load_error = Some(rust_i18n::t!("Physics.Rig.SaveFirst").to_string());
@@ -140,17 +146,39 @@ impl RigEditor {
                     (skeleton, duplicate_asset_diagnostic(&path, &mesh_id))
                 })
             },
-            |this, loaded, cx| {
+            move |this, loaded, cx| {
                 match loaded {
                     Ok((skeleton, warning)) => {
                         this.skeleton = Some(skeleton);
-                        this.load_error = warning;
+                        this.load_error = if dropped {
+                            Some(rust_i18n::t!("Physics.Rig.GenerateDropped").to_string())
+                        } else {
+                            warning
+                        };
                     }
                     Err(error) => this.load_error = Some(error),
                 }
                 cx.notify();
             },
         ));
+    }
+
+    /// Put generated bodies in the asset as one edit, unless it is no longer
+    /// what they were asked for: an edit made meanwhile is kept. Returns
+    /// whether they were put in.
+    pub(crate) fn replace_bodies(
+        &mut self,
+        asked_for: &SkeletalPhysicsAsset,
+        generate: impl FnOnce(&mut SkeletalPhysicsAsset),
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.doc.read(cx).asset() != asked_for {
+            return false;
+        }
+        self.doc.update(cx, |doc, cx| {
+            doc.edit("Physics.Edit.GenerateBodies", None, cx, generate);
+        });
+        true
     }
 
     fn generate(&mut self, cx: &mut Context<Self>) {
@@ -160,23 +188,46 @@ impl RigEditor {
             cx.notify();
             return;
         };
-        let mesh_id = self.doc.read(cx).asset().skeletal_mesh.clone();
-        match load_skeleton_for_mesh(&path, &mesh_id) {
-            Ok((_, skeleton)) => {
-                let skeleton = skeleton.skeleton();
-                let id = mesh_id.clone();
-                self.doc.update(cx, |doc, cx| {
-                    doc.edit("Physics.Edit.GenerateBodies", None, cx, |asset| {
-                        let extra = std::mem::take(&mut asset.extra);
-                        *asset = SkeletalPhysicsAsset::from_skeleton(id, &skeleton);
-                        asset.extra = extra;
-                    });
-                });
-                self.skeleton = Some(skeleton);
-                self.load_error = duplicate_asset_diagnostic(&path, &mesh_id);
-            }
-            Err(error) => self.load_error = Some(error),
-        }
+        let asked_for = self.doc.read(cx).asset().clone();
+        let mesh_id = asked_for.skeletal_mesh.clone();
+        self.load_error = Some(rust_i18n::t!("Physics.Rig.LoadingSkeleton").to_string());
+        self.generating = Some(cx.in_task(
+            TaskDescription::new("Generate rig bodies", "assets", TaskDuration::Short),
+            move |ctx| {
+                ctx.set_phase("Reading the mesh and skeleton");
+                let skeleton = load_skeleton_for_mesh(&path, &mesh_id)
+                    .map(|(_, skeleton)| skeleton.skeleton());
+                skeleton.map(|skeleton| {
+                    ctx.set_phase("Looking for duplicate physics assets");
+                    let warning = duplicate_asset_diagnostic(&path, &mesh_id);
+                    (mesh_id, skeleton, warning)
+                })
+            },
+            move |this, loaded, cx| {
+                this.generating = None;
+                match loaded {
+                    Ok((id, skeleton, warning)) => {
+                        let replaced = this.replace_bodies(
+                            &asked_for,
+                            |asset| {
+                                let extra = std::mem::take(&mut asset.extra);
+                                *asset = SkeletalPhysicsAsset::from_skeleton(id, &skeleton);
+                                asset.extra = extra;
+                            },
+                            cx,
+                        );
+                        this.skeleton = Some(skeleton);
+                        this.load_error = if replaced {
+                            warning
+                        } else {
+                            Some(rust_i18n::t!("Physics.Rig.GenerateDropped").to_string())
+                        };
+                    }
+                    Err(error) => this.load_error = Some(error),
+                }
+                cx.notify();
+            },
+        ));
         cx.notify();
     }
 
@@ -721,6 +772,9 @@ impl ui::dock::Panel for RigEditor {
 
 impl Render for RigEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.doc.read(cx).is_loading() {
+            return ui_common::document_io::loading_view(cx);
+        }
         let link = self.doc.read(cx).link();
         link.caret(&self.mesh_id, "skeletal_mesh", window, cx);
         let theme = cx.theme().clone();
@@ -749,7 +803,7 @@ impl Render for RigEditor {
             .child(toolbar)
             .children(banners)
             .child(self.render_skeleton_overlay(cx));
-        self.confirm.wrap(content)
+        self.confirm.wrap(content).into_any_element()
     }
 }
 

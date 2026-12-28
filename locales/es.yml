@@ -257,6 +257,7 @@ Physics.Combine.MaxHint: "El mayor de los dos: gana la superficie con más agarr
 Physics.Rig.MeshPlaceholder: ID del recurso de malla esquelética
 Physics.Rig.SaveFirst: Primero guarda el recurso de física dentro del proyecto
 Physics.Rig.LoadingSkeleton: Cargando esqueleto…
+Physics.Rig.GenerateDropped: "El recurso cambió mientras se generaban los cuerpos, así que se descartó el resultado. Genéralos de nuevo."
 Physics.Rig.BodyCount: "%{count} cuerpos"
 Physics.Rig.JointCount: "%{count} articulaciones"
 Physics.Rig.ShrinkTip: Reducir colisionador

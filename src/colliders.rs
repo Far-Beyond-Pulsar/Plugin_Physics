@@ -146,6 +146,19 @@ impl Colliders {
         self.touched.extend(body.colliders());
     }
 
+    /// `body` was put elsewhere, and its colliders are there with it. Rapier
+    /// takes them along in the next step only, and before it ground is asked
+    /// for where they are.
+    pub fn bring(&mut self, body: &RigidBody) {
+        self.touch_body(body);
+        for &handle in body.colliders() {
+            if let Some(collider) = self.set.get_mut(handle) {
+                let local = collider.position_wrt_parent().copied();
+                collider.set_position(*body.position() * local.unwrap_or_default());
+            }
+        }
+    }
+
     /// `body` is to be weighed again.
     pub fn reshape(&mut self, body: RigidBodyHandle) {
         self.reshaped.insert(body);

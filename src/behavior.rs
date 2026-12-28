@@ -39,6 +39,7 @@ use pulsar_world_registry::pulsar_scene_model::{
 };
 
 use crate::ground::Ride;
+use crate::math::StableMap;
 use crate::physics_events::EventSpec;
 use crate::sim::Sim;
 
@@ -83,6 +84,10 @@ pub struct PhysicsBehavior {
     pub before_step: Option<fn(&mut Sim, &mut Output)>,
     /// Simulation thread, after the steps of a run; the seconds simulated.
     pub after_steps: Option<fn(&mut Sim, f32, &mut Output)>,
+    /// Simulation thread, at the end of every run that may step, after
+    /// [`Self::after_steps`], whether or not a step was taken. The number is
+    /// how far the time not yet stepped reaches into the next step, 0 to 1.
+    pub every_run: Option<fn(&mut Sim, f32, &mut Output)>,
     /// Game thread: apply a batch this behavior pushed to [`Output`].
     pub write_back: Option<fn(&mut World, Part, &mut WriteCtx)>,
 }
@@ -113,7 +118,7 @@ pub struct WriteCtx<'a> {
     pub(crate) stale: &'a dyn Fn(Entity) -> bool,
     pub(crate) written: &'a mut HashMap<Entity, TransformValue>,
     /// What is on ground that moves, and where on it.
-    pub(crate) rides: &'a mut HashMap<Entity, Riding>,
+    pub(crate) rides: &'a mut StableMap<Entity, Riding>,
     /// Component writes made this frame by behavior and instance (see
     /// [`WriteCtx::wrote_component`]).
     pub(crate) component_writes: &'a mut Vec<(&'static str, Entity)>,
@@ -171,6 +176,9 @@ pub struct Touched<'a> {
     pub removed: Vec<Entity>,
     /// Entities whose `ComponentOwner` changed (enabled, disabled, moved).
     pub relinked: &'a [Entity],
+    /// Objects given another parent. Watched only in a world with a physics
+    /// grid.
+    pub reparented: &'a [Entity],
     /// Objects whose `Transform` something other than physics changed.
     pub moved: &'a HashSet<Entity>,
 }
@@ -181,6 +189,7 @@ impl Touched<'_> {
             && self.changed.is_empty()
             && self.removed.is_empty()
             && self.relinked.is_empty()
+            && self.reparented.is_empty()
             && self.moved.is_empty()
     }
 }
@@ -259,7 +268,7 @@ pub fn read_rows_with<T>(
     if touched.is_empty() {
         return None;
     }
-    let mut candidates: HashSet<Entity> = touched.changed.iter().copied().collect();
+    let mut candidates = touched.changed.clone();
     candidates.extend(
         touched
             .relinked
@@ -283,6 +292,11 @@ pub fn read_rows_with<T>(
         );
     }
 
+    // Once each, and in the same order in every run: what goes is taken out of
+    // the simulation in it.
+    candidates.sort_unstable_by_key(|instance| instance.bits());
+    candidates.dedup();
+
     let mut upsert = Vec::with_capacity(candidates.len());
     let mut remove = touched.removed.clone();
     for instance in candidates {
@@ -293,7 +307,6 @@ pub fn read_rows_with<T>(
             None => {}
         }
     }
-    upsert.sort_by_key(|row| row.instance.bits());
     Some(Rows {
         replace: touched.rescan,
         upsert,

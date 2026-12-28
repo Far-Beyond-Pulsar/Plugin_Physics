@@ -9,7 +9,7 @@
 //! that somebody asked for it before ([`ColliderSolids::note_movers`]), so
 //! nobody pays for it otherwise.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
@@ -25,7 +25,7 @@ use rapier3d::parry::shape::TriMesh;
 use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
-use crate::math::single;
+use crate::math::{single, StableMap};
 use crate::sim::Sim;
 use crate::space::Group;
 
@@ -68,7 +68,7 @@ impl Solid {
 struct State {
     /// The simulation has taken in the level's colliders.
     known: bool,
-    solids: HashMap<ColliderHandle, Solid>,
+    solids: StableMap<ColliderHandle, Solid>,
     changes: ChangeLog,
 }
 
@@ -114,18 +114,23 @@ impl ColliderSolids {
                     let bounds = collider.shape().compute_local_aabb();
                     let (half, pose) = (bounds.half_extents(), collider.position());
                     let centre = pose * bounds.center();
-                    let axis = |v: Vector| {
+                    let local_axis = |v: Vector| {
                         let v = pose.rotation * v;
                         Vec3::new(v.x, v.y, v.z)
                     };
+                    let group = Group::of(collider.user_data);
+                    let axis = |v: Vec3| {
+                        let v = sim.space.out_axes(group, Vector::new(v.x, v.y, v.z));
+                        Vec3::new(v.x, v.y, v.z)
+                    };
+                    let half = [
+                        axis(local_axis(Vector::new(half.x, 0.0, 0.0))),
+                        axis(local_axis(Vector::new(0.0, half.y, 0.0))),
+                        axis(local_axis(Vector::new(0.0, 0.0, half.z))),
+                    ];
                     Mover {
-                        centre: DVec3::new(centre.x.into(), centre.y.into(), centre.z.into())
-                            + sim.space.shift(Group::of(collider.user_data)),
-                        half: [
-                            axis(Vector::new(half.x, 0.0, 0.0)),
-                            axis(Vector::new(0.0, half.y, 0.0)),
-                            axis(Vector::new(0.0, 0.0, half.z)),
-                        ],
+                        centre: sim.space.world(group, centre),
+                        half,
                         surface: surface_of(sim, handle),
                     }
                 }),
@@ -135,7 +140,11 @@ impl ColliderSolids {
     /// Takes over what is fixed in `sim` now.
     pub fn note(&self, sim: &Sim) {
         let fixed = |collider: &Collider| {
-            is_solid(collider) && body_of(sim, collider).is_none_or(RigidBody::is_fixed)
+            is_solid(collider)
+                && body_of(sim, collider).is_none_or(RigidBody::is_fixed)
+                // What stands in a physics grid turns with it, which others
+                // are not told: they do not see it.
+                && !Group::of(collider.user_data).is_grid()
         };
         let state = &mut *self.state();
         let State {
@@ -735,6 +744,26 @@ mod tests {
         near(bounds.min, [9.98, 0.0, -1.0]);
         near(bounds.max, [10.02, 2.0, 0.0]);
         assert!(ask(20.0).is_empty(), "it is somewhere else");
+    }
+
+    /// Runs are shorter than steps, and nobody asks again until the next
+    /// change.
+    #[test]
+    fn what_was_put_elsewhere_is_told_of_there_before_a_step() {
+        let mut sim = Sim::default();
+        let at = |x: f64| crate::math::At::upright([x, 0.0, 0.0]);
+        let body = sim.insert_at(&at(0.0), RigidBodyBuilder::fixed().build());
+        let wall = ColliderBuilder::cuboid(1.0, 1.0, 1.0);
+        sim.colliders
+            .insert_with_parent(wall, body, &mut sim.bodies);
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let solids = ColliderSolids::default();
+        solids.note(&sim);
+        sim.put(body, &at(50.0));
+        sim.run(Vec::new(), 1.0e-3);
+        solids.note(&sim);
+        let told = solids.state().solids.values().next().unwrap().region();
+        assert!((told.min.x - 49.0).abs() < 1.0e-3, "{told:?}");
     }
 
     fn panels(solids: &ColliderSolids, width: f32) -> Vec<Panel> {

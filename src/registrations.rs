@@ -11,7 +11,9 @@
 
 use engine_backend::scene::class_spec::ActorTable;
 use engine_backend::scene::{ClassSpec, ComponentsBuilder};
-use pulsar_world_registry::{systems::COMPONENTS, ComponentEventRegistration, System};
+use pulsar_world_registry::{
+    systems::COMPONENTS, ComponentEventRegistration, Presentation, System,
+};
 
 use crate::components::*;
 
@@ -44,6 +46,8 @@ component_events!(
     AIRBORNE,
     BODY_ENTERED,
     BODY_EXITED,
+    GRID_ENTERED,
+    GRID_LEFT,
 );
 
 /// The simulation: one world-wide system a frame, after the component
@@ -63,11 +67,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
     p.components()
         .class::<RigidBodyComponent>(ClassSpec {
             systems: &[STEP],
+            streams: Some(crate::streaming::body_reach),
             actor: Some(ActorTable::of_world::<RigidBodyComponent>()),
             ..ClassSpec::default()
         })
         .class::<ColliderComponent>(ClassSpec {
             actor: Some(ActorTable::of_world::<ColliderComponent>()),
+            solid: Some(crate::streaming::collider_reach),
             ..ClassSpec::default()
         })
         .class::<JointComponent>(ClassSpec {
@@ -82,8 +88,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             actor: Some(ActorTable::of_world::<ForceFieldComponent>()),
             ..ClassSpec::default()
         })
+        .class::<PhysicsGridComponent>(ClassSpec {
+            actor: Some(ActorTable::of_world::<PhysicsGridComponent>()),
+            ..ClassSpec::default()
+        })
         .class::<legacy::PhysicsComponent>(ClassSpec::default())
-        .class::<legacy::RigidbodyComponent>(ClassSpec::default());
+        // Levels that carry it still load; nobody adds another beside
+        // `RigidBodyComponent`.
+        .class::<legacy::RigidbodyComponent>(ClassSpec {
+            presentation: Presentation::Internal,
+            ..ClassSpec::default()
+        });
 
     // The simulation reports contacts (`BeginOverlap`, `EndOverlap`, `Hit`).
     p.add(
@@ -93,6 +108,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         },
     );
 
+    // The rigs' physics assets, read before Play so that no tick waits for them.
+    p.add(engine_backend::scene::game_hooks::GameSessionPrepare {
+        origin: p.origin(),
+        name: "physics.skeletal_assets",
+        prepare: crate::components::skeletal_rig::scan_ahead,
+    });
+
     // A level switch ends the level's simulation; the next one starts with
     // the new level's gravity.
     p.add(engine_backend::scene::game_hooks::LevelEndRegistration {
@@ -100,6 +122,15 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         name: "physics.level",
         level_ended: crate::runtime::level_ended,
     });
+
+    // A streaming level keeps what is solid around what falls and walks.
+    p.add(
+        engine_backend::scene::level_streaming::StreamingBodiesRegistration {
+            origin: p.origin(),
+            name: "physics.bodies",
+            bodies: crate::streaming::bodies,
+        },
+    );
 
     // Fixed colliders are solid ground for whoever simulates on it (fluids).
     p.add(pulsar_solids::SolidsRegistration {
@@ -236,6 +267,7 @@ mod tests {
             JOINT_CLASS_NAME,
             CHARACTER_CONTROLLER_CLASS_NAME,
             FORCE_FIELD_CLASS_NAME,
+            PHYSICS_GRID_CLASS_NAME,
             "PhysicsComponent",
             "RigidbodyComponent",
         ] {
@@ -246,12 +278,13 @@ mod tests {
         }
     }
 
-    /// What other plugins use of the character controller is there, with the
-    /// types they were told: a renamed or retyped property fails here and not
-    /// silently in the plugin that uses it.
+    /// What other plugins use of these components is there, with the types they
+    /// were told: a renamed or retyped property fails here and not silently in
+    /// the plugin that uses it.
     #[test]
-    fn the_character_controller_api_resolves() {
+    fn the_component_apis_resolve() {
         assert!(physics_api::character::CharacterController::resolve().is_some());
+        assert!(physics_api::body::RigidBody::resolve().is_some());
     }
 
     /// Every event a component declares is offered to scripts, once.

@@ -257,6 +257,7 @@ Physics.Combine.MaxHint: "Der größere Wert: die griffigere / sprungfreudigere 
 Physics.Rig.MeshPlaceholder: Asset-ID des Skelett-Meshs
 Physics.Rig.SaveFirst: Speichern Sie das Physik-Asset zuerst im Projekt
 Physics.Rig.LoadingSkeleton: Skelett wird geladen …
+Physics.Rig.GenerateDropped: "Das Asset wurde während der Erzeugung geändert, daher wurde das Ergebnis verworfen. Bitte erneut erzeugen."
 Physics.Rig.BodyCount: "%{count} Körper"
 Physics.Rig.JointCount: "%{count} Gelenke"
 Physics.Rig.ShrinkTip: Collider verkleinern
