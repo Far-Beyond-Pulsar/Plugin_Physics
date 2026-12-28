@@ -20,6 +20,9 @@ pulsar_world_registry::component_api! {
         /// The height it has: less than `height` while something overhead keeps
         /// it from growing. Only the simulation writes it.
         pub capsule_height: f32,
+        /// Is not stopped by other controllers that have this set too: whoever
+        /// sets it keeps them apart.
+        pub in_crowd: bool,
         /// Whether it stands on ground. Only the simulation writes it.
         pub grounded: bool,
         /// Whether it swims. Only the simulation writes it.
