@@ -10,10 +10,8 @@ name = "physics_plugin"
 
 [features]
 default = ["gpu"]
-# The rows physics gives the renderer: the water hitboxes and the colliders
-# effects react to. A dedicated server simulates without them.
+# The rows physics gives the renderer: the colliders effects react to. A dedicated server simulates without them.
 gpu = [
-    "dep:helio-water-api",
     "dep:helio-frame-api",
     "dep:bytemuck",
     "engine_backend/render",
@@ -93,11 +91,9 @@ skeletal_assets = { workspace = true }
 # The plugin's contracts other plugins read: asking and pushing the simulated
 # scene, and the `.physasset` schema.
 physics_api = { workspace = true }
-# The scene rows physics provides (water hitboxes), registered with the
+# The scene rows physics provides (the colliders'), registered with the
 # engine's GPU mirror through `SceneRowsRegistration`.
 engine_backend = { path = "../../../crates/core/engine_backend", default-features = false }
-# Water's api: the hitbox rows bodies on the WaterSim channel derive.
-helio-water-api = { workspace = true, optional = true }
 # The frame's collision source contract: the rows colliders derive for every
 # effect that reacts to them (`helio_frame_api::collision`).
 helio-frame-api = { workspace = true, optional = true }
