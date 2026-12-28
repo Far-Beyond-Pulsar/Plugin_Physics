@@ -11,11 +11,11 @@
 name = "PhysicsComponent"
 category = "Physics"
 world_registered = true
-own_gpu_columns = true
+own_gpu_columns = false
 owner = "physics_plugin::components::legacy::physics_component"
-disposition = "physics subsystem data; SceneDB is the physics world (nothing is synced to a separate one). A body on the WaterSim collision channel (#1080) derives a WaterHitboxSourceRow on every insert, write, removal and replay, which the environment join bounds by the owner's meshes into water_hitboxes; its generated GPU companion uploads nothing"
+disposition = "physics subsystem data; SceneDB is the physics world (nothing is synced to a separate one)"
 target_contract = "Phase 3; 02-typed-reflection-and-writes.md"
-test = "crates/editor/ui_level_editor/src/core/scene_edit/tests/components.rs physics_world_edits_survive_object_updates_and_save_projection, disabling_and_reenabling_physics_preserves_the_canonical_value; plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
+test = "crates/editor/ui_level_editor/src/core/scene_edit/tests/components.rs physics_world_edits_survive_object_updates_and_save_projection, disabling_and_reenabling_physics_preserves_the_canonical_value"
 status = "verified"
 
 [[class]]
@@ -98,34 +98,6 @@ status = "verified"
 # ── GPU-bearing schemas ─────────────────────────────────────────
 
 [[schema]]
-type = "PhysicsComponent"
-path = "physics_plugin::components::legacy::physics_component::component::PhysicsComponent"
-buffers = []
-clears_on_remove = true
-releases_var_len = false
-registered = false
-writer = "the authored value's SceneDB GPU dispatch is its derived WaterHitboxSourceRow (the physics plugin's water rows), on every insert, write, removal and replay; the generated companion uploads nothing"
-owner = "physics_plugin::components::legacy::physics_component"
-disposition = "keep: the authored type's GPU row is WaterHitboxSourceRow, the environment join's water hitbox input"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
-status = "verified"
-
-[[schema]]
-type = "WaterHitboxSourceRow"
-path = "physics_plugin::components::legacy::physics_component::water::WaterHitboxSourceRow"
-buffers = ["water_hitbox_sources"]
-clears_on_remove = true
-releases_var_len = false
-registered = true
-writer = "PhysicsComponent's derived GPU registration (edge softness, strength and the interaction flag; zero unless enabled, colliding and on the WaterSim channel), on every insert, write, removal and replay"
-owner = "physics_plugin::components::legacy::physics_component::water"
-disposition = "keep: the environment join's water hitbox input (#1080)"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
-status = "verified"
-
-[[schema]]
 type = "ColliderSourceRow"
 path = "physics_plugin::components::collision_source::ColliderSourceRow"
 buffers = ["collision_sources"]
@@ -168,16 +140,6 @@ test = "crates/core/engine_class_derive/tests/gpu_mirror_derive.rs (without_gpu_
 status = "verified"
 
 # ── GPU buffer keys ─────────────────────────────────────────────
-
-[[buffer]]
-key = "water_hitbox_sources"
-producers = ["WaterHitboxSourceRow"]
-consumers = []
-owner = "physics_plugin::components::legacy::physics_component::water"
-disposition = "keep: PhysicsComponent's water interaction, derived on every write; the environment join reads it into water_hitboxes"
-target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/installed/tests/render_acceptance.rs (bodies_on_the_water_sim_channel_push_the_water); plugins/vendor/water/tests/scene_rows.rs (bodies_on_the_water_sim_channel_become_water_hitboxes)"
-status = "verified"
 
 [[buffer]]
 key = "collision_sources"
