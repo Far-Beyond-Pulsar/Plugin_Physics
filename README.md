@@ -30,7 +30,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 | Editors | A Physics Material editor and a Collision Layers editor, one per asset type |
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
 | Events | Eleven events in Gamma's `physics` namespace, hookable from scripts |
-| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them. The ones on a body that moves (a door, a lift) it gives apart, as boxes, while someone asks. Still ones that are upright and thin (a pane, a plank fence, a wall of a mesh with its doorways) it also gives as flat panels with their thickness. Each says the surface type its material names |
+| Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them, also in columns out of a planet's middle. The ones on a body that moves (a door, a lift) it gives apart, as boxes, while someone asks. Still ones that are upright and thin (a pane, a plank fence, a wall of a mesh with its doorways) it also gives as flat panels with their thickness. Each says the surface type its material names |
 | Queries and pushes | Rays, sweeps, overlaps, impulses, forces and blasts, for Rust, scripts and Blueprints |
 | Profiler | `Physics::*` scopes in the editor's flamegraph |
 
