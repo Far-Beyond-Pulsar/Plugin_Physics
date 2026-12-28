@@ -268,6 +268,39 @@ fn a_character_walks_through_what_its_layer_ignores_and_stands_on_the_rest() {
 }
 
 #[test]
+fn those_of_a_crowd_do_not_stop_each_other() {
+    let mut level = Level::new();
+    level.floor();
+    let mut put = |x: f64, z: f64, speed: f32, in_crowd: bool| {
+        let object = level.object([x, 1.0, z]);
+        let mut walker = CharacterControllerComponent::default();
+        (walker.desired_velocity, walker.in_crowd) = ([speed, 0.0, 0.0], in_crowd);
+        (object, level.attach(object, walker))
+    };
+    // Two of a crowd meet head on, one of it and someone else, and a third pair
+    // of whom one leaves it.
+    let pairs = [(0.0, true), (5.0, false), (10.0, true)].map(|(z, in_crowd)| {
+        let (walks, _) = put(-1.5, z, 2.0, true);
+        let (stands, controller) = put(1.5, z, 0.0, in_crowd);
+        (walks, stands, controller)
+    });
+    level.run(0.2);
+    let controller = pairs[2].2;
+    let mut leaves = (level.world)
+        .get_mut::<CharacterControllerComponent>(controller)
+        .unwrap();
+    leaves.in_crowd = false;
+    drop(leaves);
+    level.run(2.0);
+    // Whoever stands and is walked into is pushed along.
+    let [through, stopped, late] =
+        pairs.map(|(walks, stands, _)| level.at(stands).x - level.at(walks).x);
+    assert!(through < -1.0, "held {through} m before it");
+    assert!(stopped > 0.6, "{stopped} m between them");
+    assert!(late > 0.6, "{late} m between them, one having left");
+}
+
+#[test]
 fn a_removed_character_leaves_nothing_behind() {
     let mut level = Level::new();
     level.floor();

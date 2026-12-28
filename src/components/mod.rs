@@ -41,6 +41,7 @@ pub use physics_grid::{
 };
 #[cfg(test)]
 pub(crate) use rigid_body::{bench_batch, BENCH_NAME as RIGID_BODY_BENCH_NAME};
+pub(crate) use rigid_body::moves;
 pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 
 #[cfg(feature = "editor")]

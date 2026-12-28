@@ -112,6 +112,16 @@ pub struct Riding {
     pub turns: bool,
 }
 
+/// Something under a physics grid's object in the hierarchy that is not
+/// simulated in that grid.
+pub struct Apart {
+    /// The component whose body moves it.
+    pub component: Entity,
+    /// Where it is in the world.
+    pub position: [f64; 3],
+    pub rotation: [f32; 3],
+}
+
 /// What a `write_back` may touch: results for an object that someone else
 /// moved since the run began are stale and must be skipped.
 pub struct WriteCtx<'a> {
@@ -119,6 +129,8 @@ pub struct WriteCtx<'a> {
     pub(crate) written: &'a mut HashMap<Entity, TransformValue>,
     /// What is on ground that moves, and where on it.
     pub(crate) rides: &'a mut StableMap<Entity, Riding>,
+    /// What does not go with the grid's object it is under.
+    pub(crate) apart: &'a mut StableMap<Entity, Apart>,
     /// Component writes made this frame by behavior and instance (see
     /// [`WriteCtx::wrote_component`]).
     pub(crate) component_writes: &'a mut Vec<(&'static str, Entity)>,
@@ -143,6 +155,19 @@ impl WriteCtx<'_> {
         let value = transform.get_mut();
         edit(value);
         self.written.insert(owner, *value);
+        self.apart.remove(&owner);
+        true
+    }
+
+    /// Say where `owner` is in the world, unless the result is stale. Its
+    /// object is under one that moves without it, so its `Transform` is
+    /// written in every frame until the next result, once what is above it
+    /// has been. Returns whether it was taken.
+    pub fn place_apart(&mut self, owner: Entity, place: Apart) -> bool {
+        if (self.stale)(owner) {
+            return false;
+        }
+        self.apart.insert(owner, place);
         true
     }
 
