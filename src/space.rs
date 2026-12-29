@@ -962,7 +962,8 @@ mod tests {
             let source = Arc::new(Round(*at));
             ("round", PlacedSource { id, of, source })
         };
-        sim.ground.show((1..).zip(worlds).map(source).collect());
+        let sources = (1..).zip(worlds).map(source).collect();
+        sim.ground.show(sources, Arc::default());
     }
 
     fn planet() -> Sim {

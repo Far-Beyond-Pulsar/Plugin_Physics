@@ -19,6 +19,7 @@ use rapier3d::parry::query::{DefaultQueryDispatcher, ShapeCastOptions};
 use rapier3d::pipeline::QueryFilter;
 use rapier3d::prelude::*;
 
+use crate::asked::Asked;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
@@ -98,7 +99,8 @@ pub struct CharacterControllerComponent {
     #[property(category = "Motion")]
     pub desired_velocity: [f32; 3],
     /// Speed away from the ground in metres per second. Gravity changes it;
-    /// set it positive to jump. Zeroed while grounded and falling.
+    /// set it positive to jump, or to any speed at any time: the simulation
+    /// takes it once and goes on from it. Zeroed while grounded and falling.
     #[property(min = -1000.0, max = 1000.0, step = 0.1, category = "Motion")]
     pub vertical_velocity: f32,
     /// Whether the controller stood on ground after its last move (written
@@ -124,10 +126,12 @@ pub struct CharacterControllerComponent {
     /// It is [`Piloted`] or [`Mirrored`], and the simulation was told.
     #[serde(skip)]
     guided: bool,
-    /// How its object says that it walks ([`Build`]), and the simulation was
-    /// told.
+    /// How its object says that it walks ([`Build`]).
     #[serde(skip)]
     walks: Option<Build>,
+    /// Which `vertical_velocity` the simulation has.
+    #[serde(skip)]
+    asked: Asked<f32>,
 }
 
 impl Default for CharacterControllerComponent {
@@ -156,6 +160,7 @@ impl Default for CharacterControllerComponent {
             smooth_motion: false,
             guided: false,
             walks: None,
+            asked: Asked::default(),
         }
     }
 }
@@ -250,15 +255,10 @@ struct Tracked {
     /// The grid it was last shown in, and how that was turned then: what is
     /// asked of it in the world's axes was said from that.
     seen: Option<(Group, Rotation)>,
-    /// Vertical speed the simulation carries between runs. A component
-    /// value that is neither the last one the simulation reported nor the
-    /// one it last held was set by a script (a jump) and wins.
+    /// Vertical speed the simulation carries between runs.
     vertical: f32,
-    /// The speed the simulation last reported.
-    vertical_token: f32,
-    /// The speed the component held when last read. When the simulation
-    /// runs late the component still holds it, which is no script's write.
-    vertical_seen: f32,
+    /// The last speed it was asked to have ([`Asked::number`]).
+    heard: u64,
     grounded: bool,
     /// The vertical speed of its last move, before what it landed on took it.
     fell: f32,
@@ -510,6 +510,8 @@ struct News {
     piloted: Vec<(Entity, Orders)>,
     /// The controllers that another machine moves, all of them.
     mirrored: HashMap<Entity, Mirrored>,
+    /// The controllers whose objects walk otherwise than before.
+    walks: Vec<(Entity, Option<Build>)>,
 }
 
 #[derive(Default)]
@@ -520,7 +522,15 @@ struct State {
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
-    let rows = read_rows::<CharacterControllerComponent>(world, touched, |_| true);
+    let mut rows = read_rows::<CharacterControllerComponent>(world, touched, |_| true);
+    for row in rows.iter_mut().flat_map(|rows| &mut rows.upsert) {
+        row.cfg.walks = world.get::<Build>(row.owner).copied();
+        if row.cfg.asked.note(row.cfg.vertical_velocity) {
+            if let Some(mut held) = world.get_mut::<CharacterControllerComponent>(row.instance) {
+                held.asked = row.cfg.asked;
+            }
+        }
+    }
     let piloted: Vec<Entity> = world.query::<&Piloted>().map(|(owner, _)| owner).collect();
     let orders = piloted.into_iter().filter_map(|owner| {
         let mut piloted = world.get_mut::<Piloted>(owner)?;
@@ -548,10 +558,14 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     if rows.is_none() && piloted.is_empty() && mirrored.is_empty() && changed.is_empty() {
         return None;
     }
+    let walks = changed
+        .into_iter()
+        .map(|(instance, _, walks)| (instance, walks));
     Some(Box::new(News {
         rows,
         piloted,
         mirrored,
+        walks: walks.collect(),
     }))
 }
 
@@ -598,14 +612,20 @@ fn apply(sim: &mut Sim, part: Part) {
     if let Some(rows) = news.rows {
         apply_rows(sim, rows);
     }
+    let (mirrored, walks) = (news.mirrored, news.walks);
     let mut piloted: HashMap<Entity, Orders> = news.piloted.into_iter().collect();
     sim.with_state::<State, _>(|state, _| {
+        for (instance, walks) in walks {
+            if let Some(t) = state.controllers.get_mut(&instance) {
+                t.cfg.walks = walks;
+            }
+        }
         for t in state.controllers.values_mut() {
             match piloted.remove(&t.owner) {
                 Some(orders) => t.pilot.get_or_insert_default().follow(orders),
                 None => t.pilot = None,
             }
-            let mirrored = news.mirrored.get(&t.owner);
+            let mirrored = mirrored.get(&t.owner);
             t.mirrored = mirrored.map(|mirrored| mirrored.velocity);
         }
     });
@@ -649,12 +669,10 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                     // Not shown on the way there.
                     t.stride = None;
                 }
-                let held = row.cfg.vertical_velocity;
-                if held != t.vertical_token && held != t.vertical_seen {
-                    t.vertical = held;
-                    t.vertical_token = held;
+                if row.cfg.asked.number() != t.heard {
+                    t.vertical = row.cfg.vertical_velocity;
+                    t.heard = row.cfg.asked.number();
                 }
-                t.vertical_seen = held;
                 // A new size is taken by the next run, where it fits.
                 let before = std::mem::replace(&mut t.cfg, row.cfg);
                 if before.layer != t.cfg.layer || before.in_crowd != t.cfg.in_crowd {
@@ -698,8 +716,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 feet,
                 stance,
                 vertical: row.cfg.vertical_velocity,
-                vertical_token: row.cfg.vertical_velocity,
-                vertical_seen: row.cfg.vertical_velocity,
+                heard: row.cfg.asked.number(),
                 grounded: row.cfg.grounded,
                 fell: 0.0,
                 water_depth: 0.0,
@@ -1077,6 +1094,8 @@ struct MoveOut {
     /// Where it is on ground that moves.
     ride: Option<Ride>,
     vertical: f32,
+    /// [`Tracked::heard`].
+    heard: u64,
     grounded: bool,
     water_depth: f32,
     swimming: bool,
@@ -1624,7 +1643,6 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     other: None,
                 });
             }
-            t.vertical_token = t.vertical;
             let group = group_of(sim, handle);
             t.seen = group.is_grid().then(|| (group, sim.space.turn(group)));
             let shown = sim.space.at(
@@ -1652,6 +1670,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     t.stance
                 },
                 vertical: t.vertical,
+                heard: t.heard,
                 grounded: t.grounded,
                 water_depth: t.water_depth,
                 swimming: t.swimming,
@@ -1686,7 +1705,6 @@ fn stays(
         rotation: position.rotation,
     };
     t.stood = sim.space.world(group, position.translation);
-    t.vertical_token = t.vertical;
     t.stride = None;
     MoveOut {
         owner: t.owner,
@@ -1698,6 +1716,7 @@ fn stays(
             .filter(|_| t.platform.is_none()),
         stance: t.stance,
         vertical: t.vertical,
+        heard: t.heard,
         grounded: t.grounded,
         water_depth: t.water_depth,
         swimming: t.swimming,
@@ -1778,8 +1797,10 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
             continue;
         }
         if let Some(mut c) = world.get_mut::<CharacterControllerComponent>(r.instance) {
-            if c.vertical_velocity != r.vertical {
-                c.vertical_velocity = r.vertical;
+            let mut speed = c.vertical_velocity;
+            let mut asked = c.asked;
+            if asked.show(&mut speed, r.vertical, r.heard) {
+                (c.vertical_velocity, c.asked) = (speed, asked);
             }
             if c.grounded != r.grounded {
                 c.grounded = r.grounded;
@@ -1852,6 +1873,7 @@ mod tests {
             rows: Some(rows),
             piloted: Vec::new(),
             mirrored: HashMap::new(),
+            walks: Vec::new(),
         }
     }
 
@@ -1915,6 +1937,7 @@ mod tests {
                 rows: None,
                 piloted: vec![(self.owner, self.piloted.take_orders())],
                 mirrored: HashMap::new(),
+                walks: Vec::new(),
             };
             apply(&mut self.sim, Box::new(news));
             let out = self.sim.run(Vec::new(), STEP_SECONDS + 1e-5);
@@ -2326,8 +2349,10 @@ mod tests {
         /// Goes at `velocity`, starting with `jump`.
         fn go(&mut self, velocity: [f32; 3], jump: Option<f32>, seconds: f32) {
             let (instance, owner) = (self.instance, self.owner);
-            self.cfg.vertical_velocity = self.tracked(|t| t.vertical_seen);
-            self.cfg.vertical_velocity = jump.unwrap_or(self.cfg.vertical_velocity);
+            if let Some(speed) = jump {
+                self.cfg.vertical_velocity = speed;
+                self.cfg.asked.note(speed);
+            }
             self.cfg.desired_velocity = velocity;
             let mut news = row(instance, owner, 0.0);
             news.rows.as_mut().unwrap().upsert[0].cfg = self.cfg.clone();
@@ -2536,7 +2561,10 @@ mod tests {
             speed(&mut sim)
         );
         // A script jumps.
-        apply(&mut sim, Box::new(row(instance, owner, 5.0)));
+        let mut jumps = row(instance, owner, 5.0);
+        let cfg = &mut jumps.rows.as_mut().unwrap().upsert[0].cfg;
+        cfg.asked.note(5.0);
+        apply(&mut sim, Box::new(jumps));
         assert_eq!(speed(&mut sim), 5.0);
     }
 
@@ -2618,12 +2646,6 @@ pub(crate) mod character_tests {
             let mut transform =
                 pulsar_world_registry::pulsar_scene_model::TransformValue::default();
             transform.position = self.at.to_array();
-            let vertical_velocity = sim.with_state::<State, _>(|state, _| {
-                state
-                    .controllers
-                    .get(&self.instance)
-                    .map_or(0.0, |t| t.vertical)
-            });
             let rows = Rows {
                 replace: false,
                 upsert: vec![Row {
@@ -2633,7 +2655,6 @@ pub(crate) mod character_tests {
                     moved,
                     cfg: CharacterControllerComponent {
                         desired_velocity: velocity.to_array(),
-                        vertical_velocity,
                         ..Default::default()
                     },
                 }],
@@ -2643,6 +2664,7 @@ pub(crate) mod character_tests {
                 rows: Some(rows),
                 piloted: Vec::new(),
                 mirrored: HashMap::new(),
+                walks: Vec::new(),
             };
             apply(sim, Box::new(news));
         }

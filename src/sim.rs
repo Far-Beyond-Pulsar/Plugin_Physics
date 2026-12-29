@@ -8,7 +8,7 @@
 //!
 //! SceneDB stays the source of truth. A [`Sim`] is rebuilt from it by one
 //! full `replace` read, so dropping it loses nothing; what behaviors keep
-//! here is Rapier handles, change-detection tokens, and the working copy of
+//! here is Rapier handles, what each was last asked, and the working copy of
 //! rows that must be stepped every tick without the `World` (force fields).
 //! Every SceneDB edit replaces the working copy.
 //!
