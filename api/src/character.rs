@@ -7,7 +7,8 @@ pulsar_world_registry::component_api! {
         /// Where to move in the world, metres per second: written every frame.
         /// Gravity and jumping act on `vertical_velocity`.
         pub desired_velocity: [f32; 3],
-        /// Speed away from the ground, metres per second. Positive to jump.
+        /// Speed away from the ground, metres per second. Positive to jump; any
+        /// speed set is taken once, and gravity goes on from it.
         pub vertical_velocity: f32,
         /// The capsule's height as it is asked to be, metres.
         pub height: f32,

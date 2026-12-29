@@ -1022,6 +1022,9 @@ fn read_parts(
         if let Some(part) = (behavior.read)(world, &touched) {
             parts.push((index, part));
         }
+        // What `read` noted in its own components is not news.
+        streams.scratch.clear();
+        let _ = world.read_changes(&mut streams.components[index], &mut streams.scratch);
     }
     streams.self_component_writes.clear();
     parts
@@ -1760,6 +1763,169 @@ mod tests {
                 .unwrap()
                 .grounded
         );
+    }
+
+    /// The frames that `asks_reach` runs: `rate` a second, each result shown
+    /// `late` frames after the one it is due in.
+    struct Late {
+        rate: usize,
+        late: usize,
+        held_up: std::collections::VecDeque<Outbox>,
+    }
+
+    impl Late {
+        fn new(rate: usize, late: usize) -> Self {
+            Self {
+                rate,
+                late,
+                held_up: Default::default(),
+            }
+        }
+
+        fn frame(&mut self, world: &mut World, state: &mut ComponentRuntimeState, hub: &EventHub) {
+            tick_live_components(world, hub, 1.0 / self.rate as f32, 1, state);
+            wait_idle(state);
+            let shared = Arc::clone(&state.scope().resource::<PhysicsSession>().unwrap().shared);
+            let mut outbox = lock(&shared.outbox);
+            self.held_up.push_back(std::mem::take(&mut *outbox));
+            if self.held_up.len() > self.late {
+                *outbox = self.held_up.pop_front().unwrap();
+            }
+        }
+    }
+
+    /// How high a walking character gets that jumps at 5 m/s after `walked`
+    /// frames, and how long it is off the ground.
+    fn jump_of(rate: usize, late: usize, walked: usize) -> (f64, f32) {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        let hero = object(&mut world, [0.0, 1.45, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        let mut frames = Late::new(rate, late);
+        let (mut ground, mut highest, mut aloft) = (0.0, f64::MIN, 0);
+        for frame in 0..rate * 3 {
+            let asks = frame == rate / 2 + walked;
+            let mut c = world
+                .get_mut::<CharacterControllerComponent>(controller)
+                .unwrap();
+            c.desired_velocity = [2.0, 0.0, 0.0];
+            if asks {
+                assert!(c.grounded, "it stands before it jumps");
+                c.vertical_velocity = 5.0;
+            }
+            drop(c);
+            if asks {
+                ground = y(&world, hero);
+            }
+            frames.frame(&mut world, &mut state, &hub);
+            let grounded = world
+                .get::<CharacterControllerComponent>(controller)
+                .unwrap()
+                .grounded;
+            highest = highest.max(y(&world, hero));
+            aloft += usize::from(frame > rate / 2 + walked && !grounded);
+        }
+        (highest - ground, aloft as f32 / rate as f32)
+    }
+
+    /// A jump is taken whatever the frames and the steps do, also when a step's
+    /// result comes in the frame that asks for it, and it is taken once: as high
+    /// and as long as 5 m/s goes.
+    #[test]
+    fn a_jump_while_walking_is_never_lost() {
+        std::thread::scope(|scope| {
+            for (rate, late) in [(60, 0), (60, 3), (30, 0), (144, 0), (144, 4)] {
+                scope.spawn(move || {
+                    for walked in 0..4 {
+                        let (height, seconds) = jump_of(rate, late, walked);
+                        let of = format!("{rate} a second, {late} late, after {walked}");
+                        // 5² / 2g = 1.27 m and 2 · 5 / g = 1.02 s, less what steps of 1/60 s take.
+                        assert!((1.1..1.3).contains(&height), "{of}: {height} m");
+                        assert!((0.9..1.15).contains(&seconds), "{of}: {seconds} s");
+                    }
+                });
+            }
+        });
+    }
+
+    /// Whatever sets the speed is heard: a launch pad under a falling character,
+    /// and something that holds it at a speed.
+    #[test]
+    fn a_falling_character_takes_the_speed_it_is_given() {
+        for late in [0, 3] {
+            let mut world = World::new();
+            let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+            let hero = object(&mut world, [0.0, 100.0, 0.0]);
+            let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+            let mut frames = Late::new(60, late);
+            let mut go = |world: &mut World, count, speed: Option<f32>| {
+                for _ in 0..count {
+                    if let Some(speed) = speed {
+                        world
+                            .get_mut::<CharacterControllerComponent>(controller)
+                            .unwrap()
+                            .vertical_velocity = speed;
+                    }
+                    frames.frame(world, &mut state, &hub);
+                }
+                y(world, hero)
+            };
+            let low = go(&mut world, 60, None);
+            assert!(low < 97.0, "it falls: {low}");
+            go(&mut world, 1, Some(12.0));
+            let thrown = go(&mut world, 60, None) - low;
+            // 12 t - g t² / 2 after a second, give or take the frames it is late.
+            assert!(
+                (6.0..8.0).contains(&thrown),
+                "{late} late: thrown {thrown} m"
+            );
+
+            let from = go(&mut world, 10, Some(3.0));
+            let climbed = go(&mut world, 120, Some(3.0)) - from;
+            // Gravity has a step or so of it before it is set again.
+            assert!((4.8..6.1).contains(&climbed), "{late} late: {climbed} m");
+        }
+    }
+
+    /// A body takes a velocity that is written while it moves, and keeps the
+    /// other one as the simulation has it.
+    #[test]
+    fn a_velocity_written_to_a_moving_body_is_never_lost() {
+        for late in [0, 3] {
+            for wait in 0..3 {
+                let mut world = World::new();
+                let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+                let ball = object(&mut world, [0.0, 100.0, 0.0]);
+                let mut body = RigidBodyComponent::default();
+                body.mass = 1.0;
+                body.gravity_scale = 0.0;
+                body.linear_damping = 0.1;
+                body.angular_damping = 0.0;
+                body.linear_velocity = [1.0, 0.0, 0.0];
+                body.angular_velocity = [0.0, 1.0, 0.0];
+                let body = attach(&mut world, ball, body);
+                attach(&mut world, ball, ColliderComponent::default());
+                let mut frames = Late::new(60, late);
+                for _ in 0..30 + wait {
+                    frames.frame(&mut world, &mut state, &hub);
+                }
+                world
+                    .get_mut::<RigidBodyComponent>(body)
+                    .unwrap()
+                    .linear_velocity = [0.0, 8.0, 0.0];
+                let from = y(&world, ball);
+                for _ in 0..60 {
+                    frames.frame(&mut world, &mut state, &hub);
+                    let now = world.get::<RigidBodyComponent>(body).unwrap();
+                    // It never shows what it was before.
+                    assert!(now.linear_velocity[1] > 7.0, "{:?}", now.linear_velocity);
+                    assert!((now.angular_velocity[1] - 1.0).abs() < 0.01);
+                }
+                let risen = y(&world, ball) - from;
+                assert!((7.0..8.0).contains(&risen), "{late} late: {risen} m");
+            }
+        }
     }
 
     /// A shorter controller keeps its feet and its origin: nothing falls, nothing
