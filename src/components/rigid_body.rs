@@ -20,12 +20,13 @@ use pulsar_world_registry::pulsar_scene_model::{
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::asked::Asked;
 use crate::behavior::{
     read_rows, Apart, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
 use crate::ground::Ride;
-use crate::math::{array, euler_degrees_from_quat, near, vector, At, StableMap};
+use crate::math::{array, euler_degrees_from_quat, vector, At, StableMap};
 use crate::sim::{Sim, Weight};
 use crate::space::Group;
 
@@ -97,6 +98,24 @@ pub struct RigidBodyComponent {
     /// Radians per second about each axis; same contract as `linear_velocity`.
     #[property(category = "Motion")]
     pub angular_velocity: [f32; 3],
+    /// Which velocities the simulation has. Public so that a body can be written
+    /// with `..Default::default()`; only the simulation uses it.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub asked: AskedVelocities,
+}
+
+/// The two velocities of a body, each asked by itself.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AskedVelocities {
+    linear: Asked<[f32; 3]>,
+    angular: Asked<[f32; 3]>,
+}
+
+impl AskedVelocities {
+    fn numbers(&self) -> (u64, u64) {
+        (self.linear.number(), self.angular.number())
+    }
 }
 
 impl Default for RigidBodyComponent {
@@ -122,6 +141,7 @@ impl Default for RigidBodyComponent {
             lock_rotation_z: false,
             linear_velocity: [0.0; 3],
             angular_velocity: [0.0; 3],
+            asked: AskedVelocities::default(),
         }
     }
 }
@@ -259,9 +279,8 @@ impl RigidBodyComponent {
 /// What the simulation thread remembers about one body component.
 struct Tracked {
     owner: Entity,
-    /// The velocities the last step produced; a component holding other
-    /// ones was written by someone else.
-    velocity_token: ([f32; 3], [f32; 3]),
+    /// The last velocities it was asked to have ([`AskedVelocities::numbers`]).
+    heard: (u64, u64),
     asleep: bool,
     /// [`RigidBodyComponent::smooth_motion`].
     smooth: bool,
@@ -279,8 +298,18 @@ struct State {
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
-    read_rows::<RigidBodyComponent>(world, touched, |c| c.enabled)
-        .map(|rows| Box::new(rows) as Part)
+    let mut rows = read_rows::<RigidBodyComponent>(world, touched, |c| c.enabled)?;
+    for row in &mut rows.upsert {
+        let cfg = &mut row.cfg;
+        let linear = cfg.asked.linear.note(cfg.linear_velocity);
+        let angular = cfg.asked.angular.note(cfg.angular_velocity);
+        if linear || angular {
+            if let Some(mut held) = world.get_mut::<RigidBodyComponent>(row.instance) {
+                held.asked = cfg.asked;
+            }
+        }
+    }
+    Some(Box::new(rows))
 }
 
 fn apply(sim: &mut Sim, part: Part) {
@@ -333,14 +362,13 @@ fn apply(sim: &mut Sim, part: Part) {
                         body.set_angvel(angular, true);
                     }
                     _ => {
-                        // A velocity that is not the one the last step
-                        // produced was written by a script or the inspector.
+                        // Written by a script or the inspector.
                         let group = Group::of(body.user_data);
-                        if !near(cfg.linear_velocity, tracked.velocity_token.0) {
+                        if cfg.asked.linear.number() != tracked.heard.0 {
                             let linear = vector(cfg.linear_velocity);
                             body.set_linvel(sim.space.into_axes(group, linear), true);
                         }
-                        if !near(cfg.angular_velocity, tracked.velocity_token.1) {
+                        if cfg.asked.angular.number() != tracked.heard.1 {
                             let angular = vector(cfg.angular_velocity);
                             body.set_angvel(sim.space.into_axes(group, angular), true);
                         }
@@ -351,7 +379,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     sim.put(handle, &target);
                     sim.grids.unsettle(handle);
                 }
-                tracked.velocity_token = (cfg.linear_velocity, cfg.angular_velocity);
+                tracked.heard = cfg.asked.numbers();
                 tracked.smooth = cfg.smooth_motion;
                 // Put somewhere else: not shown on the way there.
                 if row.moved || !cfg.smooth_motion {
@@ -376,7 +404,7 @@ fn apply(sim: &mut Sim, part: Part) {
                 row.instance,
                 Tracked {
                     owner: row.owner,
-                    velocity_token: (cfg.linear_velocity, cfg.angular_velocity),
+                    heard: cfg.asked.numbers(),
                     asleep: false,
                     smooth: cfg.smooth_motion,
                     from: None,
@@ -410,6 +438,8 @@ struct BodyOut {
     rotation: [f32; 3],
     linear: [f32; 3],
     angular: [f32; 3],
+    /// [`Tracked::heard`].
+    heard: (u64, u64),
     ride: Option<Ride>,
     /// For a body under a grid's object and in its grid: that object, and the
     /// pose in its axes.
@@ -468,7 +498,6 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
             let group = Group::of(body.user_data);
             let linear = array(sim.space.out_axes(group, body.linvel()));
             let angular = array(sim.space.out_axes(group, body.angvel()));
-            tracked.velocity_token = (linear, angular);
             let at = sim.at(body);
             let r = at.rotation;
             let seated = sim.grids.ship_of(owner, group).map(|ship| {
@@ -486,6 +515,7 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
+                heard: tracked.heard,
             });
         }
     });
@@ -613,14 +643,14 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
         }
         ctx.ride(body.owner, body.ride, true);
         if let Some(mut component) = world.get_mut::<RigidBodyComponent>(body.instance) {
-            let mut changed = false;
-            if component.linear_velocity != body.linear {
-                component.linear_velocity = body.linear;
-                changed = true;
-            }
-            if component.angular_velocity != body.angular {
-                component.angular_velocity = body.angular;
-                changed = true;
+            let (mut linear, mut angular) = (component.linear_velocity, component.angular_velocity);
+            let mut asked = component.asked;
+            let mut changed = asked.linear.show(&mut linear, body.linear, body.heard.0);
+            changed |= asked.angular.show(&mut angular, body.angular, body.heard.1);
+            if changed {
+                component.linear_velocity = linear;
+                component.angular_velocity = angular;
+                component.asked = asked;
             }
             // One guard written through is one journal entry; the driver matches the
             // count so these entries are not sent back to the simulation.
@@ -651,7 +681,7 @@ inventory::submit! {
 /// A write-back batch for the benchmark in `crate::runtime::writeback_bench`:
 /// every body moves by `step` along x and has a velocity that changes each call.
 #[cfg(test)]
-pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
+pub(crate) fn bench_batch(world: &World, bodies: &[(Entity, Entity)], step: f32) -> Part {
     let results: Vec<BodyOut> = bodies
         .iter()
         .map(|&(owner, instance)| BodyOut {
@@ -661,6 +691,9 @@ pub(crate) fn bench_batch(bodies: &[(Entity, Entity)], step: f32) -> Part {
             rotation: [0.0, step, 0.0],
             linear: [step, 0.0, 0.0],
             angular: [0.0, step, 0.0],
+            heard: world
+                .get::<RigidBodyComponent>(instance)
+                .map_or((0, 0), |body| body.asked.numbers()),
             ride: None,
             seated: None,
             apart: false,
@@ -691,7 +724,7 @@ mod smooth_tests {
             instance,
             Tracked {
                 owner,
-                velocity_token: ([0.0; 3], [0.0; 3]),
+                heard: (0, 0),
                 asleep: false,
                 smooth,
                 from: None,

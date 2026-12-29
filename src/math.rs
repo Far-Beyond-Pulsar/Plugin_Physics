@@ -129,11 +129,6 @@ pub fn array(v: Vector) -> [f32; 3] {
     [v.x, v.y, v.z]
 }
 
-/// Equal within float noise.
-pub fn near(a: [f32; 3], b: [f32; 3]) -> bool {
-    a.iter().zip(&b).all(|(a, b)| (a - b).abs() <= 1e-5)
-}
-
 pub fn length(v: [f32; 3]) -> f32 {
     vector(v).length()
 }

@@ -23,6 +23,7 @@ use plugin_editor_api::*;
 #[cfg(feature = "editor")]
 rust_i18n::i18n!("locales", fallback = "en");
 
+mod asked;
 pub mod assets;
 mod behavior;
 mod cadence;

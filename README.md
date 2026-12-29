@@ -84,7 +84,7 @@ Makes an object move under the simulation.
 | `can_sleep`, `continuous_collision` | Resting and anti-tunnelling |
 | `smooth_motion` | Shows a dynamic body between its steps, so it moves evenly at any frame rate. Its `Transform` is then up to one step behind the body. Off by default |
 | `lock_position_*`, `lock_rotation_*` | Per-axis constraints |
-| `linear_velocity`, `angular_velocity` | The starting velocity; the simulation keeps them current while the body moves, and writing them changes the body |
+| `linear_velocity`, `angular_velocity` | The starting velocity; the simulation keeps them current while the body moves, and writing one sets the body's ([A value both sides write](#how-it-works)) |
 
 One body per object: the first body component wins.
 
@@ -129,7 +129,7 @@ step height, slope limit, snap-to-ground and skin width. Scripts drive it:
 | Property | Direction | Meaning |
 |---|---|---|
 | `desired_velocity` | in | Walking velocity in m/s, written each frame |
-| `vertical_velocity` | in/out | Gravity changes it; set it positive to jump |
+| `vertical_velocity` | in/out | Gravity changes it; set it positive to jump, or to any speed at any time (a launch pad). Set every frame, it holds the character at that speed, gravity or not |
 | `grounded` | out | Whether it stood on ground after its last move |
 | `height`, `radius` | in | The capsule asked for; both may change while it runs |
 | `layer` | in | The collision layer it is on: what stops it, and what queries find it as |
@@ -435,8 +435,13 @@ world; the simulation follows them through SceneDB's change journals.
   for the simulation. A result for an object that was moved by someone else
   since the run began is dropped; the move is already on its way to the
   simulation.
-- **What the simulation thread keeps** is Rapier's own state, change
-  tokens, and the working copy of rows it must step without the `World`
+- **A value both sides write** (a character's `vertical_velocity`, a body's
+  velocities) belongs to whoever wrote it last (`asked.rs`). What the game sets
+  gets a number and is sent once; until a result comes from a run that had heard
+  that number, no result is written over it. So a jump is not lost in a frame
+  that also brings a step's result, however late results are.
+- **What the simulation thread keeps** is Rapier's own state, the numbers it
+  heard, and the working copy of rows it must step without the `World`
   (force fields, character controllers, joints). SceneDB stays authoritative
   and every edit replaces those copies. Deleting the whole simulation loses
   nothing: one full re-read rebuilds it.
@@ -554,6 +559,8 @@ inventory::submit! {
   event is offered).
 - A new component class is a `#[world_component]`; add it to
   `submit_world_component!` in `src/registrations.rs`.
+- A value that the game sets and results write too has an `Asked` beside it:
+  `note` it in `read`, `show` results through it in `write_back`.
 - Push at most one result batch per run to `Output`, and apply it in
   `write_back` with `ctx.write_transform(...)`, which skips stale results.
 
@@ -628,6 +635,7 @@ stops with the last component and with the session.
 | `src/builtin_provider.rs` | The editor provider (`editor`) |
 | `src/components/*.rs` | Each component, its behavior and its events |
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
+| `src/asked.rs` | What the game set of a value that the simulation also writes |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |

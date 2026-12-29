@@ -60,7 +60,7 @@ fn frame_costs(n: usize, frames: usize, legacy: bool) -> (f64, f64, f64, usize) 
     let write_back = write_back_of(crate::components::RIGID_BODY_BENCH_NAME);
     let (mut t_apply, mut t_moves, mut t_parts, mut rows) = (0.0, 0.0, 0.0, 0);
     for frame in 1..=frames {
-        let batch = crate::components::bench_batch(&s.bodies, frame as f32);
+        let batch = crate::components::bench_batch(&s.world, &s.bodies, frame as f32);
         let t = Instant::now();
         {
             let stale = |_: Entity| false;
@@ -126,7 +126,7 @@ fn writeback_frame_cost() {
 /// One frame as `run` does it: apply a batch, then read what changed.
 fn frame(s: &mut Scene, step: f32) -> Vec<Entity> {
     let write_back = write_back_of(crate::components::RIGID_BODY_BENCH_NAME);
-    let batch = crate::components::bench_batch(&s.bodies, step);
+    let batch = crate::components::bench_batch(&s.world, &s.bodies, step);
     let stale = |_: Entity| false;
     let mut ctx = WriteCtx {
         stale: &stale,
