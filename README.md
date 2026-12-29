@@ -623,7 +623,6 @@ stops with the last component and with the session.
 - A piloted character's stands outside a physics grid are places in the world,
   so going back to one on ground that has moved since puts it beside where it
   stood.
-- `push_dynamic_bodies` on the character controller is not implemented.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
 ## Source layout
