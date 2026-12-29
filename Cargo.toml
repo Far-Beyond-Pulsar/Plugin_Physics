@@ -71,6 +71,8 @@ pulsar_events = { workspace = true }
 # Fixed colliders are solid ground for other plugins (`crate::solids`), and
 # theirs for bodies (`crate::ground`).
 pulsar_solids = { workspace = true }
+# The colliders of a large loose body are made side by side (`crate::loose`).
+rayon = { workspace = true }
 # Which way things fall, and where planets pull them.
 pulsar_gravity = { workspace = true }
 # Where the feet of those who walk come down.
