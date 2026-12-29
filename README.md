@@ -157,6 +157,12 @@ it along and turns it, in the air too while that ground's pull holds it.
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
+It says where its feet come down (`pulsar_treads`): one tread for each step, by
+the distance walked over the ground it stands on, and both feet when it lands.
+Footstep sounds and ground that keeps footprints read them. The stride is that
+of a person 1.8 m tall; an object with a `pulsar_treads::strides::Build` walks
+as that says. While nothing in the level reads treads, none are made.
+
 ### ForceFieldComponent
 
 A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or

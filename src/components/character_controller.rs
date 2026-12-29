@@ -5,6 +5,8 @@ use std::collections::{HashMap, HashSet};
 use engine_class_derive::{engine_class, world_component};
 use glam::DVec3;
 use pulsar_scenedb::{component_id, Entity, World};
+use pulsar_treads::strides::{Build, Strides, Went};
+use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_world_registry::pulsar_scene_model::motion::{Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
@@ -118,6 +120,10 @@ pub struct CharacterControllerComponent {
     /// It is [`Piloted`] or [`Mirrored`], and the simulation was told.
     #[serde(skip)]
     guided: bool,
+    /// How its object says that it walks ([`Build`]), and the simulation was
+    /// told.
+    #[serde(skip)]
+    walks: Option<Build>,
 }
 
 impl Default for CharacterControllerComponent {
@@ -144,6 +150,7 @@ impl Default for CharacterControllerComponent {
             capsule_height: 1.8,
             smooth_motion: false,
             guided: false,
+            walks: None,
         }
     }
 }
@@ -270,6 +277,8 @@ struct Tracked {
     stride: Option<Stride>,
     /// The object was last shown short of where its capsule is.
     behind: bool,
+    /// When its feet come down.
+    strides: Strides,
 }
 
 /// Where a controller was shown before and after its last move, in the world,
@@ -494,13 +503,15 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         let owner = link.entity();
         let theirs = world.get::<Mirrored>(owner);
         mirrored.extend(theirs.map(|theirs| (owner, *theirs)));
-        if controller.guided != (theirs.is_some() || world.get::<Piloted>(owner).is_some()) {
-            changed.push(instance);
+        let guided = theirs.is_some() || world.get::<Piloted>(owner).is_some();
+        let walks = world.get::<Build>(owner).copied();
+        if (controller.guided, controller.walks) != (guided, walks) {
+            changed.push((instance, guided, walks));
         }
     }
-    for instance in &changed {
-        if let Some(mut controller) = world.get_mut::<CharacterControllerComponent>(*instance) {
-            controller.guided = !controller.guided;
+    for &(instance, guided, walks) in &changed {
+        if let Some(mut controller) = world.get_mut::<CharacterControllerComponent>(instance) {
+            (controller.guided, controller.walks) = (guided, walks);
         }
     }
     if rows.is_none() && piloted.is_empty() && mirrored.is_empty() && changed.is_empty() {
@@ -671,6 +682,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 told: Some(at),
                 stride: None,
                 behind: false,
+                strides: Strides::default(),
                 cfg: row.cfg,
             };
             dress(sim, &tracked);
@@ -1390,9 +1402,44 @@ fn take(
     walk(sim, t, handle, &position, &next)
 }
 
+/// The feet of a controller that came down in a run of `seconds`, in which it
+/// went `by` by itself to where it is now, `at`.
+fn tread(
+    sim: &Sim,
+    t: &mut Tracked,
+    handle: RigidBodyHandle,
+    (at, by): (Vector, Vector),
+    seconds: f32,
+    out: &mut Vec<Tread>,
+) {
+    if t.swimming {
+        t.strides.put();
+        return;
+    }
+    let group = group_of(sim, handle);
+    // It is kept its skin over the ground.
+    let feet = at - t.up() * (t.feet + t.cfg.skin_width.max(0.001));
+    let up = sim.space.out_axes(group, t.up());
+    let went = Went {
+        at: sim.space.world(group, feet),
+        up,
+        by: sim.space.out_axes(group, by),
+        seconds,
+        stands: t.grounded,
+    };
+    // As tall as it stands: who crouches has the same feet.
+    let build = t.cfg.walks.unwrap_or(Build::of_height(t.feet * 2.0));
+    let weight = t.cfg.mass * t.cfg.gravity_scale * sim.pull_at(group, at).length();
+    let who = t.owner;
+    t.strides.follow(&build, &went, |down| {
+        out.push(down.tread(who, up, &build, weight));
+    });
+}
+
 /// Move every controller by what it wants this run, collide, and report.
 fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     let mut results = Vec::new();
+    let mut treads = Vec::new();
     sim.with_state::<State, _>(|state, sim| {
         if state.controllers.is_empty() {
             return;
@@ -1503,6 +1550,20 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 handle,
                 velocity + t.up() * t.fell + carried / seconds + ground,
             );
+            let by = if t.pilot.is_some() || t.mirrored.is_some() {
+                // Put right or taken to another frame, it did not walk there.
+                (velocity + t.up() * t.fell) * seconds
+            } else {
+                moved.translation - position.translation - (ridden - lead)
+            };
+            tread(
+                sim,
+                t,
+                handle,
+                (moved.translation, by),
+                seconds,
+                &mut treads,
+            );
             t.platform = if t.grounded {
                 platform_under(sim, t, handle, &moved)
             } else {
@@ -1567,6 +1628,9 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
     });
     if !results.is_empty() {
         out.batches.push((NAME, Box::new(results)));
+    }
+    if !treads.is_empty() {
+        out.batches.push((NAME, Box::new(treads)));
     }
 }
 
@@ -1641,8 +1705,14 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
     let results = match batch.downcast::<Vec<MoveOut>>() {
         Ok(results) => results,
         Err(batch) => {
-            let Ok(shown) = batch.downcast::<Vec<Between>>() else {
-                return;
+            let shown = match batch.downcast::<Vec<Between>>() {
+                Ok(shown) => shown,
+                Err(batch) => {
+                    if let Ok(treads) = batch.downcast::<Vec<Tread>>() {
+                        pulsar_treads::press(world, *treads);
+                    }
+                    return;
+                }
             };
             for one in *shown {
                 ctx.write_transform(world, one.owner, |t| t.position = one.position);
@@ -1813,7 +1883,10 @@ mod tests {
             let out = self.sim.run(Vec::new(), STEP_SECONDS + 1e-5);
             for (name, batch) in out.batches {
                 if name == NAME {
-                    let results = batch.downcast::<Vec<MoveOut>>().expect("its results");
+                    let Ok(results) = batch.downcast::<Vec<MoveOut>>() else {
+                        // Where its feet came down.
+                        continue;
+                    };
                     for moved in *results {
                         self.shown = moved.position;
                         let (branch, stood) = moved.stood.expect("it is piloted");
@@ -2065,7 +2138,10 @@ mod tests {
             let out = sim.run(Vec::new(), STEP_SECONDS + 1e-5);
             for (name, batch) in out.batches {
                 if name == NAME {
-                    let results = batch.downcast::<Vec<MoveOut>>().expect("its results");
+                    let Ok(results) = batch.downcast::<Vec<MoveOut>>() else {
+                        // Where its feet came down.
+                        continue;
+                    };
                     carried = results.first().and_then(|result| result.mirrored);
                 }
             }
@@ -2433,6 +2509,8 @@ pub(crate) mod character_tests {
         pub stance: Rotation,
         pub grounded: bool,
         pub ride: Option<Ride>,
+        /// Where its feet came down.
+        pub treads: Vec<Tread>,
     }
 
     impl Walker {
@@ -2444,6 +2522,7 @@ pub(crate) mod character_tests {
                 stance: Rotation::IDENTITY,
                 grounded: false,
                 ride: None,
+                treads: Vec::new(),
             };
             walker.tell(sim, Vector::ZERO, true);
             walker
@@ -2517,7 +2596,15 @@ pub(crate) mod character_tests {
                 if name != NAME {
                     continue;
                 }
-                for out in *batch.downcast::<Vec<MoveOut>>().expect("its results") {
+                let results = match batch.downcast::<Vec<MoveOut>>() {
+                    Ok(results) => results,
+                    Err(batch) => {
+                        let treads = batch.downcast::<Vec<Tread>>().expect("its treads");
+                        self.treads.extend(*treads);
+                        continue;
+                    }
+                };
+                for out in *results {
                     if out.owner == self.owner {
                         self.at = out.position.into();
                         (self.stance, self.grounded) = (out.stance, out.grounded);

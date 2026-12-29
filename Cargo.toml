@@ -73,6 +73,8 @@ pulsar_events = { workspace = true }
 pulsar_solids = { workspace = true }
 # Which way things fall, and where planets pull them.
 pulsar_gravity = { workspace = true }
+# Where the feet of those who walk come down.
+pulsar_treads = { workspace = true }
 # What floats in the scene's waters.
 pulsar_liquids = { workspace = true }
 # The `project.physics` settings.

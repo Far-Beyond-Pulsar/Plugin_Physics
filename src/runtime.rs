@@ -1756,6 +1756,46 @@ mod tests {
         );
     }
 
+    /// Both feet when it lands, then a foot for each stride it walks, on top of
+    /// the ground, and none before it lands or once it stands.
+    #[test]
+    fn the_feet_of_a_controller_come_down() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        pulsar_treads::listen(&mut world);
+        let hero = object(&mut world, [0.0, 3.0, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        let mut cursor = 0;
+        let mut go = |world: &mut World, speed: f32, seconds: f32| {
+            let mut walker = world.get_mut::<CharacterControllerComponent>(controller);
+            walker.as_mut().unwrap().desired_velocity = [speed, 0.0, 0.0];
+            drop(walker);
+            run(world, &mut state, &hub, seconds);
+            let mut treads = Vec::new();
+            pulsar_treads::of(world)
+                .unwrap()
+                .read(&mut cursor, |tread| treads.push(*tread));
+            treads
+        };
+        let landed = go(&mut world, 0.0, 1.5);
+        assert_eq!(landed.iter().map(|t| t.part).collect::<Vec<_>>(), [0, 1]);
+        assert!(landed.iter().all(|t| t.speed > 3.0), "{landed:?}");
+        let steps = go(&mut world, 1.4, 3.0);
+        // 4.2 m of 75 cm each, and the first at once.
+        assert!((5..=7).contains(&steps.len()), "{steps:?}");
+        for (n, step) in steps.iter().enumerate() {
+            assert!(step.who == hero && usize::from(step.part) == n % 2);
+            assert!((step.at.y - 0.5).abs() < 0.02, "on the slab: {step:?}");
+            assert!((step.at.z.abs() - 0.1).abs() < 0.01, "{step:?}");
+            assert!(step.forward.x > 0.99 && step.up == glam::Vec3::Y);
+            // 80 kg.
+            assert!((780.0..1000.0).contains(&step.load), "{step:?}");
+        }
+        go(&mut world, 0.0, 0.3);
+        assert!(go(&mut world, 0.0, 1.0).is_empty());
+    }
+
     /// A shorter controller keeps its feet and its origin: nothing falls, nothing
     /// jumps. Under a beam it cannot grow back; past it, it does by itself.
     #[test]
