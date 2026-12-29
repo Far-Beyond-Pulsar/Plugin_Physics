@@ -406,8 +406,8 @@ fn waded(
             ignore: &[t.owner],
             ..Filter::default()
         };
-        let sky = || sim.shown().is_open(foot.place, foot.normal, &filter);
-        if let Some(soft) = sim.soft.at(&foot, &sky) {
+        let is_open = || sim.shown().is_open(foot.place, foot.normal, &filter);
+        if let Some(soft) = sim.soft.at(&foot, &is_open) {
             t.sinks += (soft.sinks - t.sinks) * (1.0 - (-seconds / WADES).exp());
             slides = (soft.surface == ICE && t.cfg.slides_on_ice > 0.0)
                 .then(|| soft.grip * SHOE * weight / t.cfg.mass / t.cfg.slides_on_ice);
@@ -1909,7 +1909,7 @@ mod tests {
     use super::*;
     use crate::behavior::Row;
     use crate::components::PhysicsGridComponent;
-    use pulsar_treads::soft::{Sky, Soft, SoftGround};
+    use pulsar_treads::soft::{IsOpen, Soft, SoftGround};
     use pulsar_world_registry::pulsar_scene_model::piloted::{Ask, Held};
 
     fn row(instance: Entity, owner: Entity, vertical_velocity: f32) -> News {
@@ -2328,7 +2328,7 @@ mod tests {
     struct Snow;
 
     impl SoftGround for Snow {
-        fn at(&self, foot: &Foot, _: Sky<'_>) -> Option<Soft> {
+        fn at(&self, foot: &Foot, _: IsOpen<'_>) -> Option<Soft> {
             let Foot { place, pascals, .. } = *foot;
             assert!((25_000.0..60_000.0).contains(&pascals), "{pascals}");
             Some(Soft {
@@ -2378,8 +2378,8 @@ mod tests {
     struct Frozen;
 
     impl SoftGround for Frozen {
-        fn at(&self, foot: &Foot, sky: Sky<'_>) -> Option<Soft> {
-            Some(if foot.place.x > 2.0 && sky() {
+        fn at(&self, foot: &Foot, is_open: IsOpen<'_>) -> Option<Soft> {
+            Some(if foot.place.x > 2.0 && is_open() {
                 Soft {
                     depth: 0.008,
                     surface: ICE,

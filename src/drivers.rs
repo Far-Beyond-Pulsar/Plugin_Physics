@@ -247,12 +247,12 @@ impl StepScene for Scene<'_> {
 
     fn soft(&self, foot: &Foot, filter: &Filter) -> Option<Soft> {
         // Up is away from what pulls there, whichever way the ground faces.
-        let sky = || {
+        let is_open = || {
             let up = self.gravity.up(foot.place);
             let up = up.map_or(foot.normal, |up| up.as_vec3());
             self.snapshot.is_open(foot.place, up, filter)
         };
-        self.soft.at(foot, &sky)
+        self.soft.at(foot, &is_open)
     }
 }
 
