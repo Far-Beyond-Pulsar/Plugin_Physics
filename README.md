@@ -163,6 +163,12 @@ Footstep sounds and ground that keeps footprints read them. The stride is that
 of a person 1.8 m tall; an object with a `pulsar_treads::strides::Build` walks
 as that says. While nothing in the level reads treads, none are made.
 
+It goes slower where its feet sink in snow, mud or sand (`pulsar_treads::soft`),
+as a person does who puts in the same effort: two thirds of its speed where they
+sink 20 cm, all of it on a trodden path. `slowed_by_soft_ground` is how much of
+that it feels; 0 is not at all. A piloted controller has the depth in its
+`Stand`, so the machine of the player and the server slow it down alike.
+
 ### ForceFieldComponent
 
 A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or

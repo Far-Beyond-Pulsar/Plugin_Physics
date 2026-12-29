@@ -183,6 +183,8 @@ pub struct Sim {
     pub loose: Loose,
     /// The scene's waters, and what they carry.
     pub floating: Floating,
+    /// Snow, mud and sand that feet sink in.
+    pub soft: pulsar_treads::soft::SoftGrounds,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
@@ -253,6 +255,7 @@ impl Default for Sim {
             ground: Ground::default(),
             loose: Loose::default(),
             floating: Floating::default(),
+            soft: Default::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,

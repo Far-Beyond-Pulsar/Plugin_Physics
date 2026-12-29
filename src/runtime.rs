@@ -61,6 +61,7 @@ use pulsar_events::contacts::ContactChange;
 use pulsar_events::EventHub;
 use pulsar_gravity::Gravity;
 use pulsar_liquids::Liquids;
+use pulsar_treads::soft::SoftGrounds;
 use pulsar_scenedb::{
     ChangeCursor, ChangeRead, ComponentChange, ComponentChangeKind, Entity, World,
 };
@@ -113,6 +114,8 @@ struct Around {
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
     waters: Liquids,
+    /// Snow, mud and sand that feet sink in.
+    soft: SoftGrounds,
 }
 
 #[derive(Default)]
@@ -372,6 +375,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.loose.show(around.loose);
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
+                sim.soft = around.soft;
             }
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
@@ -565,6 +569,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         loose: pulsar_solids::loose::sources(world),
         gravity,
         waters: Liquids::of(world),
+        soft: SoftGrounds::of(world),
     };
 
     let PhysicsSession {

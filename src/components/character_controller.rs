@@ -83,6 +83,10 @@ pub struct CharacterControllerComponent {
     /// gains speed by its mass, so a heavy crate is slow to get going.
     #[property(min = 0.0, max = 1000000.0, step = 10.0, category = "Movement")]
     pub push_force: f32,
+    /// How much it goes slower where it sinks in snow, mud or sand: 1 as a
+    /// person does for the same effort, 0 not at all.
+    #[property(min = 0.0, max = 10.0, step = 0.1, category = "Movement")]
+    pub slowed_by_soft_ground: f32,
     /// Swims where water reaches its chest: it goes up and down as
     /// `desired_velocity` says, and floats with its head out when that says
     /// neither. Off: it walks on the floor under water.
@@ -141,6 +145,7 @@ impl Default for CharacterControllerComponent {
             push_dynamic_bodies: true,
             mass: 80.0,
             push_force: 600.0,
+            slowed_by_soft_ground: 1.0,
             swims: true,
             desired_velocity: [0.0; 3],
             vertical_velocity: 0.0,
@@ -260,6 +265,8 @@ struct Tracked {
     /// How far its feet were under water in its last move, and whether it swam.
     water_depth: f32,
     swimming: bool,
+    /// How deep its feet sink in soft ground, metres.
+    sinks: f32,
     /// The kinematic body it stood on after its last move.
     platform: Option<RigidBodyHandle>,
     /// Where it was then, in the world: put elsewhere, it stands there no more.
@@ -349,6 +356,30 @@ fn water(sim: &Sim, t: &Tracked, group: Group, position: &Pose) -> Option<Afloat
         swims: t.cfg.swims && depth > SWIMS * t.capsule.height,
         flow: single(wet.flow),
     })
+}
+
+/// How long it takes to go as slow as the ground makes it, seconds: about half a
+/// step, for a foot sinks and the next stands on firmer ground.
+const WADES: f32 = 0.3;
+
+/// The share of its speed that is left to a controller in snow, mud or sand.
+fn waded(sim: &Sim, t: &mut Tracked, group: Group, position: &Pose, seconds: f32) -> f32 {
+    // The scene's ground is not in a grid.
+    if sim.soft.is_empty() || group.is_grid() || t.cfg.slowed_by_soft_ground <= 0.0 {
+        t.sinks = 0.0;
+        return 1.0;
+    }
+    if t.grounded {
+        let feet = position.translation - t.up() * t.feet;
+        let build = t.cfg.walks.unwrap_or(Build::of_height(t.feet * 2.0));
+        let weight = t.cfg.mass * t.cfg.gravity_scale * sim.pull_at(group, feet).length();
+        // A foot is round at both ends.
+        let pressure = weight / (build.foot[0] * build.foot[1] * std::f32::consts::FRAC_PI_4);
+        if let Some(soft) = sim.soft.at(sim.space.world(group, feet), pressure) {
+            t.sinks += (soft.sinks - t.sinks) * (1.0 - (-seconds / WADES).exp());
+        }
+    }
+    pulsar_treads::soft::walks(t.sinks * t.cfg.slowed_by_soft_ground)
 }
 
 /// The vertical speed after `seconds` of swimming, `now` before, for one that
@@ -673,6 +704,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 fell: 0.0,
                 water_depth: 0.0,
                 swimming: false,
+                sinks: 0.0,
                 platform: None,
                 stood: DVec3::ZERO,
                 seen: None,
@@ -1119,13 +1151,16 @@ fn walk(
     let group = group_of(sim, handle);
     let mut position = *position;
     stand_up(sim, t, group, &mut position, TURNS * seconds);
+    let water = water(sim, t, group, &position);
+    let swims = water.as_ref().filter(|water| water.swims);
+    let mut velocity = walk.velocity;
+    if swims.is_none() {
+        velocity *= waded(sim, t, group, &position, seconds);
+    }
     let (cfg, up) = (&t.cfg, t.up());
     if t.grounded && t.vertical < 0.0 {
         t.vertical = 0.0;
     }
-    let water = water(sim, t, group, &position);
-    let swims = water.as_ref().filter(|water| water.swims);
-    let mut velocity = walk.velocity;
     let mut controller = cfg.controller(up);
     if let Some(water) = swims {
         let wanted = velocity.dot(up);
@@ -1253,6 +1288,7 @@ fn follow(
             t.stance = stance;
             pilot.velocity = stand.velocity;
             (t.vertical, t.grounded) = (stand.vertical, stand.grounded);
+            t.sinks = stand.sinks;
             let height = stand.height.max(2.0 * t.capsule.radius);
             set_capsule(
                 sim,
@@ -1301,6 +1337,7 @@ fn follow(
             vertical: t.vertical,
             grounded: t.grounded,
             height: t.capsule.height,
+            sinks: t.sinks,
         };
         stood.push((step.number, stand));
     }
@@ -2204,6 +2241,55 @@ mod tests {
             }
         }
         assert!(here.shown[0] > 5.0 && here.shown[1] > 1.0 && here.shown[1] < 5.0);
+    }
+
+    /// Snow that anything sinks 20 cm into, past x = 2.
+    struct Snow;
+
+    impl pulsar_treads::soft::SoftGround for Snow {
+        fn at(&self, place: DVec3, pascals: f32) -> Option<pulsar_treads::soft::Soft> {
+            assert!((25_000.0..60_000.0).contains(&pascals), "{pascals}");
+            Some(pulsar_treads::soft::Soft {
+                depth: 0.3,
+                sinks: if place.x > 2.0 { 0.2 } else { 0.0 },
+                wet: 0.0,
+            })
+        }
+    }
+
+    /// It slows down where it sinks, on the machine of the player and on the
+    /// server alike.
+    #[test]
+    fn a_controller_goes_slower_in_deep_snow_the_same_on_both_machines() {
+        let start = [0.0, 0.91, 0.0];
+        let mut here = Piloting::new(start, Piloted::ahead());
+        let mut there = Piloting::new(start, Piloted::followed());
+        for machine in [&mut here, &mut there] {
+            machine.sim.soft.0.push(std::sync::Arc::new(Snow));
+        }
+        let mut late = std::collections::VecDeque::new();
+        let mut went = Vec::new();
+        for tick in 0..240u32 {
+            let before = here.shown[0];
+            here.tick(Ask::new([1.0, 0.0, 0.0], 0.0, 0.0, Held::default()));
+            went.push((here.shown[0] - before) as f32 / STEP_SECONDS);
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            there.tick(Ask::default());
+            late.push_back(there.piloted.stand());
+            if late.len() > 8 {
+                if let Some((number, stand)) = late.pop_front().flatten() {
+                    assert!(!here.piloted.answer(number, stand), "at {tick}");
+                }
+            }
+        }
+        let fast = went.iter().copied().fold(0.0, f32::max);
+        assert!((fast - 4.0).abs() < 0.1, "{fast} before the snow");
+        let last = went[went.len() - 1];
+        let slow = 4.0 * pulsar_treads::soft::walks(0.2);
+        assert!((last - slow).abs() < 0.05, "{last}, not {slow}");
     }
 
     /// A controller in water 4 m deep, by its component alone.
