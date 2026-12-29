@@ -10,8 +10,9 @@
 //! end of them; a sleeping body keeps its own. A block that changes keeps its
 //! collider until the new surface is known, then the bodies near it wake. A
 //! body never falls through ground that is still loading: it is held where it is
-//! ([`Ground::lacking`], [`crate::holds`]), as it is where a source is still
-//! being made. Everything else goes on.
+//! ([`Ground::lacking`], [`crate::holds`]), as it is in every place where a
+//! source says that something solid is still to come ([`Coming`]). Everything
+//! else goes on.
 //!
 //! # Ground that moves
 //!
@@ -49,7 +50,10 @@ const AROUND: f64 = 1.0;
 /// How close to a body, beyond what it moves in the run, ground must be known.
 const TOUCH: f64 = 0.1;
 
-/// How long a body waits, at most, for ground it needs.
+/// How long a body waits, at most, for a block that its source says is loading:
+/// one that never comes must not hold it for good. Where a source says that
+/// something is still to come ([`Coming`]), it waits for as long as that is
+/// said: without it, it would fall out of the level.
 const MAX_WAIT_SECONDS: f32 = 30.0;
 
 /// The share of what an anchor is off, by rounding, that a step corrects: all
@@ -58,6 +62,31 @@ const CORRECTED: f64 = 0.1;
 
 /// The sources of a scene, by registration name and their own id.
 pub type Sources = Vec<(&'static str, PlacedSource)>;
+
+/// Where something solid is still to come in the scene
+/// ([`SolidSource::all_coming`]). Read on the game's thread with the rest of its
+/// tick: what comes in a place may be a collider of an object, and a simulation
+/// that is a tick behind must not hear that it is there before it has that.
+#[derive(Default)]
+pub struct Coming {
+    places: Arc<[Region]>,
+    /// Kept for the next tick's.
+    found: Vec<Region>,
+}
+
+impl Coming {
+    /// The places of all `sources` now: the last ones, while they are the same.
+    pub fn of(&mut self, sources: &Sources) -> Arc<[Region]> {
+        self.found.clear();
+        for (_, placed) in sources {
+            placed.source.all_coming(&mut self.found);
+        }
+        if *self.places != *self.found {
+            self.places = self.found.as_slice().into();
+        }
+        self.places.clone()
+    }
+}
 
 /// A block, as this module names it: its source's place in
 /// [`Ground::sources`], its own id and the group whose bodies it is there
@@ -120,6 +149,8 @@ pub struct Ground {
     // differently every time.
     sources: StableMap<u32, Source>,
     next_source: u32,
+    /// Where something is still to come, as of the tick of `sources`.
+    coming: Arc<[Region]>,
     blocks: StableMap<Key, Held>,
     anchors: StableMap<Part, Anchor>,
     near: HashMap<(RigidBodyHandle, u32), Near>,
@@ -127,7 +158,7 @@ pub struct Ground {
     asked: StableSet<Key>,
     /// What it collides with: ground is on the default layer.
     groups: InteractionGroups,
-    /// How long each body has waited for ground.
+    /// How long each body has waited for a block.
     waited: HashMap<RigidBodyHandle, f32>,
 }
 
@@ -280,8 +311,10 @@ fn anchored(space: &Space, group: Group, at: &Placement, cell: IVec3) -> Pose {
 }
 
 impl Ground {
-    /// The scene's sources now.
-    pub fn show(&mut self, sources: Sources) {
+    /// The scene's sources in a tick, and what is still to come in it
+    /// ([`Coming::of`]).
+    pub fn show(&mut self, sources: Sources, coming: Arc<[Region]>) {
+        self.coming = coming;
         for (name, placed) in &sources {
             let frame = placed.source.frame();
             let at = frame.unwrap_or(Placement::IDENTITY);
@@ -557,12 +590,11 @@ impl Ground {
             }
             used
         });
-        let mut lacking = HashSet::new();
-        self.lacks(sim, seconds, &mut lacking);
-        self.awaits(sim, seconds, &mut lacking);
-        self.waited.retain(|body, _| lacking.contains(body));
+        let mut lacking = self.awaits(sim, seconds);
+        let mut loading = self.loads(sim, seconds, &lacking);
+        self.waited.retain(|body, _| loading.contains(body));
         let waited = &mut self.waited;
-        lacking.retain(|&body| {
+        loading.retain(|&body| {
             let waited = waited.entry(body).or_default();
             let before = *waited;
             *waited += long;
@@ -574,6 +606,7 @@ impl Ground {
             }
             *waited < MAX_WAIT_SECONDS
         });
+        lacking.extend(loading);
         lacking
     }
 
@@ -809,23 +842,33 @@ impl Ground {
         });
     }
 
-    /// The bodies that may be, within `seconds`, where a source still being
-    /// made will be.
-    fn awaits(&self, sim: &Sim, seconds: f32, lacking: &mut HashSet<RigidBodyHandle>) {
-        let sources = self.sources.values();
-        for place in sources.filter_map(|source| source.source.coming()) {
-            for (handle, _) in sim.bodies.iter() {
-                if needs_ground(sim, handle)
-                    && Mover::of(sim, handle).is_some_and(|m| m.sweeps(seconds).meets(&place))
-                {
-                    lacking.insert(handle);
-                }
-            }
+    /// The bodies that may be, within `seconds`, where something solid is still
+    /// to come.
+    fn awaits(&self, sim: &Sim, seconds: f32) -> HashSet<RigidBodyHandle> {
+        if self.coming.is_empty() {
+            return HashSet::new();
         }
+        let is_awaited = |handle: &RigidBodyHandle| {
+            if !needs_ground(sim, *handle) {
+                return false;
+            }
+            // Once for each body: it goes over all its colliders.
+            let sweeps = Mover::of(sim, *handle).map(|mover| mover.sweeps(seconds));
+            sweeps.is_some_and(|sweeps| self.coming.iter().any(|place| sweeps.meets(place)))
+        };
+        let handles = sim.bodies.iter().map(|(handle, _)| handle);
+        handles.filter(is_awaited).collect()
     }
 
-    /// The bodies that may touch, within `seconds`, a block not known yet.
-    fn lacks(&self, sim: &Sim, seconds: f32, lacking: &mut HashSet<RigidBodyHandle>) {
+    /// The bodies that may touch, within `seconds`, a block not known yet, but
+    /// for those that wait anyway (`awaiting`).
+    fn loads(
+        &self,
+        sim: &Sim,
+        seconds: f32,
+        awaiting: &HashSet<RigidBodyHandle>,
+    ) -> HashSet<RigidBodyHandle> {
+        let mut loading = HashSet::new();
         for key in &self.asked {
             let (Some(held), Some(source)) = (self.blocks.get(key), self.sources.get(&key.0))
             else {
@@ -835,15 +878,16 @@ impl Ground {
                 continue;
             }
             for &handle in &held.bodies {
-                if lacking.contains(&handle) {
+                if awaiting.contains(&handle) || loading.contains(&handle) {
                     continue;
                 }
                 let reach = Mover::of(sim, handle).map(|m| m.reach(&source.motion, seconds));
                 if reach.is_some_and(|reach| grown(reach, TOUCH).meets(&held.bounds)) {
-                    lacking.insert(handle);
+                    loading.insert(handle);
                 }
             }
         }
+        loading
     }
 
     /// The bodies are in the groups they are in now, and the groups where they
@@ -1058,8 +1102,8 @@ pub(crate) mod tests {
 
     struct FloorState {
         at: Placement,
-        /// Where it will be, while there is none of it.
-        coming: Option<Region>,
+        /// The places it will be in, while there is none of it.
+        coming: Vec<Region>,
         loading: bool,
         /// A block is made only once it was asked for.
         slow: bool,
@@ -1073,7 +1117,7 @@ pub(crate) mod tests {
         fn default() -> Self {
             Self {
                 at: Placement::IDENTITY,
-                coming: None,
+                coming: Vec::new(),
                 loading: false,
                 slow: false,
                 made: HashSet::new(),
@@ -1098,6 +1142,11 @@ pub(crate) mod tests {
             self.0.lock().unwrap().loading = loading;
         }
 
+        /// There is none of it, and it comes in `places`; or it is there.
+        fn comes(&self, places: &[Region]) {
+            self.0.lock().unwrap().coming = places.to_vec();
+        }
+
         fn dig(&self, at: [i32; 2]) {
             let mut state = self.0.lock().unwrap();
             state.holes.insert(at);
@@ -1116,11 +1165,16 @@ pub(crate) mod tests {
 
         fn frame(&self) -> Option<Placement> {
             let state = self.0.lock().unwrap();
-            state.coming.is_none().then_some(state.at)
+            state.coming.is_empty().then_some(state.at)
         }
 
         fn coming(&self) -> Option<Region> {
-            self.0.lock().unwrap().coming
+            let state = self.0.lock().unwrap();
+            state.coming.iter().copied().reduce(joined)
+        }
+
+        fn all_coming(&self, out: &mut Vec<Region>) {
+            out.extend(&self.0.lock().unwrap().coming);
         }
 
         fn block_changes(&self, cursor: u64, out: &mut Vec<Region>) -> u64 {
@@ -1200,16 +1254,19 @@ pub(crate) mod tests {
         (floor, sim)
     }
 
+    fn sources(floor: &Arc<Floor>) -> Sources {
+        let placed = PlacedSource {
+            id: 1,
+            of: Some(floors_owner()),
+            source: floor.clone(),
+        };
+        vec![("floor", placed)]
+    }
+
     fn show(sim: &mut Sim, floor: &Arc<Floor>) {
-        let source: Arc<dyn SolidSource> = floor.clone();
-        sim.ground.show(vec![(
-            "floor",
-            PlacedSource {
-                id: 1,
-                of: Some(floors_owner()),
-                source,
-            },
-        )]);
+        let sources = sources(floor);
+        let coming = Coming::default().of(&sources);
+        sim.ground.show(sources, coming);
     }
 
     pub(crate) fn body(
@@ -1324,7 +1381,7 @@ pub(crate) mod tests {
     fn a_body_waits_for_ground_that_is_being_made() {
         let floor = Arc::new(Floor::default());
         let place = Region::around(DVec3::ZERO, DVec3::splat(50.0));
-        floor.0.lock().unwrap().coming = Some(place);
+        floor.comes(&[place]);
         let mut sim = Sim::default();
         show(&mut sim, &floor);
         let cube = || ColliderBuilder::cuboid(0.25, 0.25, 0.25);
@@ -1332,18 +1389,99 @@ pub(crate) mod tests {
         run(&mut sim, 1.0);
         assert_eq!(at(&sim, there).y, 2.0);
 
-        floor.0.lock().unwrap().coming = None;
+        floor.comes(&[]);
         show(&mut sim, &floor);
         run(&mut sim, 2.0);
         assert!((at(&sim, there).y - 0.25).abs() < 0.02);
 
         // Far from where another one comes, bodies move.
-        floor.0.lock().unwrap().coming = Some(place);
+        floor.comes(&[place]);
         let mut sim = Sim::default();
         show(&mut sim, &floor);
         let away = body(&mut sim, [90.0, 2.0, 1.0], [0.0; 3], cube());
         run(&mut sim, 0.5);
         assert!(at(&sim, away).y < 1.5);
+    }
+
+    /// Ground that comes in two places, for the tests below.
+    fn two_places() -> [Region; 2] {
+        [-100.0, 100.0].map(|x| Region::around(DVec3::X * x, DVec3::splat(10.0)))
+    }
+
+    fn falls(sim: &mut Sim, x: f32) -> RigidBodyHandle {
+        let ball = ColliderBuilder::ball(0.25);
+        body(sim, [x, 2.0, 1.0], [0.0; 3], ball)
+    }
+
+    /// Bodies wait in each place where ground is to come, and none between them.
+    #[test]
+    fn a_body_between_two_places_does_not_wait() {
+        let floor = Arc::new(Floor::default());
+        floor.comes(&two_places());
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let [low, between, high] = [-100.0, 0.0, 100.0].map(|x| falls(&mut sim, x));
+        run(&mut sim, 1.0);
+        assert_eq!([low, high].map(|body| at(&sim, body).y), [2.0; 2]);
+        assert!(at(&sim, between).y < -1.0, "{}", at(&sim, between));
+    }
+
+    /// The simulation goes by the tick it was given, not by what is there since:
+    /// it does not have what came yet.
+    #[test]
+    fn a_body_waits_until_its_tick_has_the_ground() {
+        let floor = Arc::new(Floor::default());
+        floor.comes(&two_places());
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let there = falls(&mut sim, 100.0);
+        run(&mut sim, 0.5);
+        floor.comes(&[]);
+        run(&mut sim, 0.5);
+        assert_eq!(at(&sim, there).y, 2.0, "it runs on an older tick");
+        show(&mut sim, &floor);
+        run(&mut sim, 2.0);
+        assert!((at(&sim, there).y - 0.25).abs() < 0.02);
+    }
+
+    /// Only a block that never comes is given up.
+    #[test]
+    fn a_body_waits_for_as_long_as_ground_is_to_come() {
+        let floor = Arc::new(Floor::default());
+        floor.comes(&two_places());
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let there = falls(&mut sim, 100.0);
+        run(&mut sim, MAX_WAIT_SECONDS + 5.0);
+        assert_eq!(at(&sim, there).y, 2.0);
+        floor.comes(&[]);
+        show(&mut sim, &floor);
+        run(&mut sim, 2.0);
+        assert!((at(&sim, there).y - 0.25).abs() < 0.02);
+
+        let (floor, mut sim) = scene();
+        floor.load(true);
+        let there = falls(&mut sim, 1.0);
+        run(&mut sim, MAX_WAIT_SECONDS - 5.0);
+        assert!(at(&sim, there).y > 0.0, "{}", at(&sim, there));
+        run(&mut sim, 10.0);
+        assert!(at(&sim, there).y < -1.0, "{}", at(&sim, there));
+    }
+
+    /// A tick in which nothing changed hands the last one's places on.
+    #[test]
+    fn places_are_made_anew_only_when_they_change() {
+        let floor = Arc::new(Floor::default());
+        let sources = sources(&floor);
+        let mut coming = Coming::default();
+        floor.comes(&two_places());
+        let first = coming.of(&sources);
+        assert_eq!(*first, two_places());
+        assert!(Arc::ptr_eq(&first, &coming.of(&sources)));
+        floor.comes(&two_places()[..1]);
+        assert_eq!(*coming.of(&sources), two_places()[..1]);
+        floor.comes(&[]);
+        assert!(coming.of(&sources).is_empty());
     }
 
     /// Ground that jumps on every run and is made where it is asked for: what
@@ -1568,7 +1706,7 @@ pub(crate) mod tests {
         floor.dig([0, 0]);
         run(&mut sim, 1.0);
         assert!(at(&sim, cube).y < -1.0, "{}", at(&sim, cube));
-        sim.ground.show(Vec::new());
+        sim.ground.show(Vec::new(), Arc::default());
         run(&mut sim, 0.1);
         assert_eq!(sim.ground.colliders(), 0);
     }
@@ -1711,7 +1849,7 @@ pub(crate) mod tests {
                     let (id, of) = (id.into(), None);
                     ("floor", PlacedSource { id, of, source })
                 });
-                sim.ground.show(placed.collect());
+                sim.ground.show(placed.collect(), Arc::default());
             };
             show(&mut sim, 0.0);
             for i in 0..3000 {
