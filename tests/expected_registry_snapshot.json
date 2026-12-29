@@ -76,6 +76,12 @@
           "type": "f32"
         },
         {
+          "name": "slides_on_ice",
+          "display_name": "Slides On Ice",
+          "category": "Movement",
+          "type": "f32"
+        },
+        {
           "name": "slope_limit_degrees",
           "display_name": "Slope Limit Degrees",
           "category": "Movement",
@@ -256,6 +262,17 @@
           "name": "get_skin_width",
           "display_name": "Get Skin_width",
           "category": "Capsule",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_slides_on_ice",
+          "display_name": "Get Slides_on_ice",
+          "category": "Movement",
           "params": [],
           "return_type": "f32",
           "flags": {
@@ -542,6 +559,22 @@
           "name": "set_skin_width",
           "display_name": "Set Skin_width",
           "category": "Capsule",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_slides_on_ice",
+          "display_name": "Set Slides_on_ice",
+          "category": "Movement",
           "params": [
             {
               "name": "value",

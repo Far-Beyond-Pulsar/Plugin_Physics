@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 
 use engine_class_derive::{engine_class, world_component};
 use glam::DVec3;
+use physics_api::world::Filter;
 use pulsar_scenedb::{component_id, Entity, World};
+use pulsar_treads::soft::{Foot, ICE};
 use pulsar_treads::strides::{Build, Strides, Went};
 use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
@@ -88,6 +90,10 @@ pub struct CharacterControllerComponent {
     /// person does for the same effort, 0 not at all.
     #[property(min = 0.0, max = 10.0, step = 0.1, category = "Movement")]
     pub slowed_by_soft_ground: f32,
+    /// How much it slides on ice: 1 as a person does who can only push off as
+    /// hard as shoes hold there, 0 not at all.
+    #[property(min = 0.0, max = 10.0, step = 0.1, category = "Movement")]
+    pub slides_on_ice: f32,
     /// Swims where water reaches its chest: it goes up and down as
     /// `desired_velocity` says, and floats with its head out when that says
     /// neither. Off: it walks on the floor under water.
@@ -150,6 +156,7 @@ impl Default for CharacterControllerComponent {
             mass: 80.0,
             push_force: 600.0,
             slowed_by_soft_ground: 1.0,
+            slides_on_ice: 1.0,
             swims: true,
             desired_velocity: [0.0; 3],
             vertical_velocity: 0.0,
@@ -267,6 +274,10 @@ struct Tracked {
     swimming: bool,
     /// How deep its feet sink in soft ground, metres.
     sinks: f32,
+    /// How fast it went over the ground in its last move, and whether that was
+    /// a slide on ice.
+    glide: Vector,
+    slides: bool,
     /// The kinematic body it stood on after its last move.
     platform: Option<RigidBodyHandle>,
     /// Where it was then, in the world: put elsewhere, it stands there no more.
@@ -362,24 +373,53 @@ fn water(sim: &Sim, t: &Tracked, group: Group, position: &Pose) -> Option<Afloat
 /// step, for a foot sinks and the next stands on firmer ground.
 const WADES: f32 = 0.3;
 
-/// The share of its speed that is left to a controller in snow, mud or sand.
-fn waded(sim: &Sim, t: &mut Tracked, group: Group, position: &Pose, seconds: f32) -> f32 {
+/// What a shoe holds on dry ground, as a share of the weight on it.
+const SHOE: f32 = 0.8;
+
+/// What `velocity` over the ground becomes in snow, mud or sand, and on ice.
+fn waded(
+    sim: &Sim,
+    t: &mut Tracked,
+    group: Group,
+    position: &Pose,
+    (velocity, seconds): (Vector, f32),
+) -> Vector {
+    t.slides = false;
     // The scene's ground is not in a grid.
-    if sim.soft.is_empty() || group.is_grid() || t.cfg.slowed_by_soft_ground <= 0.0 {
+    if sim.soft.is_empty() || group.is_grid() {
         t.sinks = 0.0;
-        return 1.0;
+        return velocity;
     }
+    let mut slides = None;
     if t.grounded {
         let feet = position.translation - t.up() * t.feet;
         let build = t.cfg.walks.unwrap_or(Build::of_height(t.feet * 2.0));
         let weight = t.cfg.mass * t.cfg.gravity_scale * sim.pull_at(group, feet).length();
         // A foot is round at both ends.
         let pressure = weight / (build.foot[0] * build.foot[1] * std::f32::consts::FRAC_PI_4);
-        if let Some(soft) = sim.soft.at(sim.space.world(group, feet), pressure) {
+        let foot = Foot {
+            place: sim.space.world(group, feet),
+            normal: sim.space.out_axes(group, t.up()),
+            pascals: pressure,
+        };
+        let filter = Filter {
+            ignore: &[t.owner],
+            ..Filter::default()
+        };
+        let sky = || sim.shown().is_open(foot.place, foot.normal, &filter);
+        if let Some(soft) = sim.soft.at(&foot, &sky) {
             t.sinks += (soft.sinks - t.sinks) * (1.0 - (-seconds / WADES).exp());
+            slides = (soft.surface == ICE && t.cfg.slides_on_ice > 0.0)
+                .then(|| soft.grip * SHOE * weight / t.cfg.mass / t.cfg.slides_on_ice);
         }
     }
-    pulsar_treads::soft::walks(t.sinks * t.cfg.slowed_by_soft_ground)
+    let wanted = velocity * pulsar_treads::soft::walks(t.sinks * t.cfg.slowed_by_soft_ground);
+    let Some(most) = slides else {
+        return wanted;
+    };
+    // It can only push off, turn and stop as hard as its shoes hold.
+    t.slides = true;
+    t.glide + (wanted - t.glide).clamp_length_max(most * seconds)
 }
 
 /// The vertical speed after `seconds` of swimming, `now` before, for one that
@@ -722,6 +762,8 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 water_depth: 0.0,
                 swimming: false,
                 sinks: 0.0,
+                glide: Vector::ZERO,
+                slides: false,
                 platform: None,
                 stood: DVec3::ZERO,
                 seen: None,
@@ -1174,8 +1216,9 @@ fn walk(
     let swims = water.as_ref().filter(|water| water.swims);
     let mut velocity = walk.velocity;
     if swims.is_none() {
-        velocity *= waded(sim, t, group, &position, seconds);
+        velocity = waded(sim, t, group, &position, (velocity, seconds));
     }
+    t.glide = velocity - t.up() * velocity.dot(t.up());
     let (cfg, up) = (&t.cfg, t.up());
     if t.grounded && t.vertical < 0.0 {
         t.vertical = 0.0;
@@ -1254,6 +1297,11 @@ fn walk(
     }
     if let Some(leap) = leap {
         t.vertical = t.vertical.max(leap);
+    }
+    if t.slides {
+        // What it slid into stopped it.
+        let went = level(movement.translation - walk.carried).length() / seconds.max(1.0e-6);
+        t.glide = t.glide.clamp_length_max(went);
     }
     t.grounded = grounded;
     t.swimming = swims.is_some();
@@ -1390,6 +1438,7 @@ fn stay(
 ) -> Rotation {
     resize(sim, t, handle, position, t.cfg.capsule());
     t.vertical = 0.0;
+    t.glide = Vector::ZERO;
     let still = Walk {
         velocity: Vector::ZERO,
         carried: Vector::ZERO,
@@ -1441,6 +1490,8 @@ fn take(
     if step.jump > 0.0 && jumps {
         t.vertical = step.jump;
     }
+    let over = |[x, z]: [f32; 2]| Vector::new(x, 0.0, z);
+    t.glide = t.stance * over(pilot.velocity);
     pilot.velocity = step.velocity(pilot.velocity, gait);
     let [x, z] = pilot.velocity;
     let rise = if swims { step.swim[1] } else { 0.0 };
@@ -1455,7 +1506,12 @@ fn take(
         seconds: STEP_SECONDS,
         pushes: !again,
     };
-    walk(sim, t, handle, &position, &next)
+    let stands = walk(sim, t, handle, &position, &next);
+    if t.slides {
+        let glides = t.stance.inverse() * t.glide;
+        pilot.velocity = [glides.x, glides.z];
+    }
+    stands
 }
 
 /// The feet of a controller that came down in a run of `seconds`, in which it
@@ -1600,7 +1656,8 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     pushes: true,
                 };
                 let moved = walk(sim, t, handle, &position, &next);
-                (moved, next.velocity, None)
+                let went = if t.slides { t.glide } else { next.velocity };
+                (moved, went, None)
             };
             sim.walking.insert(
                 handle,
@@ -1852,6 +1909,7 @@ mod tests {
     use super::*;
     use crate::behavior::Row;
     use crate::components::PhysicsGridComponent;
+    use pulsar_treads::soft::{Sky, Soft, SoftGround};
     use pulsar_world_registry::pulsar_scene_model::piloted::{Ask, Held};
 
     fn row(instance: Entity, owner: Entity, vertical_velocity: f32) -> News {
@@ -2269,10 +2327,11 @@ mod tests {
     /// Snow that anything sinks 20 cm into, past x = 2.
     struct Snow;
 
-    impl pulsar_treads::soft::SoftGround for Snow {
-        fn at(&self, place: DVec3, pascals: f32) -> Option<pulsar_treads::soft::Soft> {
+    impl SoftGround for Snow {
+        fn at(&self, foot: &Foot, _: Sky<'_>) -> Option<Soft> {
+            let Foot { place, pascals, .. } = *foot;
             assert!((25_000.0..60_000.0).contains(&pascals), "{pascals}");
-            Some(pulsar_treads::soft::Soft {
+            Some(Soft {
                 depth: 0.3,
                 sinks: if place.x > 2.0 { 0.2 } else { 0.0 },
                 ..Default::default()
@@ -2313,6 +2372,62 @@ mod tests {
         let last = went[went.len() - 1];
         let slow = 4.0 * pulsar_treads::soft::walks(0.2);
         assert!((last - slow).abs() < 0.05, "{last}, not {slow}");
+    }
+
+    /// Ice where nothing is over it, past x = 2.
+    struct Frozen;
+
+    impl SoftGround for Frozen {
+        fn at(&self, foot: &Foot, sky: Sky<'_>) -> Option<Soft> {
+            Some(if foot.place.x > 2.0 && sky() {
+                Soft {
+                    depth: 0.008,
+                    surface: ICE,
+                    grip: 0.125,
+                    ..Soft::default()
+                }
+            } else {
+                Soft::default()
+            })
+        }
+    }
+
+    /// It runs onto the ice, cannot stop there, and the server has it slide as
+    /// far. Shoes hold a tenth of the weight there: from 4 m/s that is about
+    /// 8 m.
+    #[test]
+    fn a_controller_slides_on_ice_the_same_on_both_machines() {
+        let start = [0.0, 0.91, 0.0];
+        let mut here = Piloting::new(start, Piloted::ahead());
+        let mut there = Piloting::new(start, Piloted::followed());
+        for machine in [&mut here, &mut there] {
+            machine.sim.soft.0.push(std::sync::Arc::new(Frozen));
+        }
+        let mut late = std::collections::VecDeque::new();
+        let mut let_go = None;
+        for tick in 0..420u32 {
+            let runs = here.shown[0] < 2.2 && let_go.is_none();
+            if !runs && let_go.is_none() {
+                let_go = Some(here.shown[0]);
+            }
+            let way = if runs { 1.0 } else { 0.0 };
+            here.tick(Ask::new([way, 0.0, 0.0], 0.0, 0.0, Held::default()));
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            there.tick(Ask::default());
+            late.push_back(there.piloted.stand());
+            if late.len() > 8 {
+                if let Some((number, stand)) = late.pop_front().flatten() {
+                    assert!(!here.piloted.answer(number, stand), "at {tick}");
+                }
+            }
+        }
+        let slid = here.shown[0] - let_go.expect("it got to the ice");
+        assert!((6.5..9.0).contains(&slid), "{slid} m");
+        let (_, stand) = here.piloted.stand().expect("it walked");
+        assert_eq!(stand.velocity, [0.0; 2], "it stopped in the end");
     }
 
     /// A controller in water 4 m deep, by its component alone.

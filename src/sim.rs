@@ -642,6 +642,12 @@ impl Sim {
         Arc::clone(&self.scene)
     }
 
+    /// The colliders as the last [`Self::scene`] had them: for what hardly
+    /// moves, as a roof.
+    pub fn shown(&self) -> &Snapshot {
+        &self.scene
+    }
+
     /// The colliders for scene queries, when something changed since the last
     /// call.
     pub fn snapshot(&mut self) -> Option<Arc<Snapshot>> {

@@ -39,7 +39,7 @@ use std::sync::Arc;
 
 use glam::{DVec3, Mat3, Quat, Vec3};
 use pulsar_scenedb::{Entity, World};
-use pulsar_treads::soft::Soft;
+use pulsar_treads::soft::{Foot, Soft};
 
 use crate::world::{Filter, Hit, LayerMask, Placed, Ray};
 
@@ -113,11 +113,11 @@ pub trait StepScene: Sync {
     /// `direction` without turning.
     fn sweep(&self, shape: &Placed, direction: Vec3, length: f32, filter: &Filter) -> Option<Hit>;
 
-    /// The snow, mud or sand at `place` on the ground, for what presses it
-    /// with `pascals`. No collider: what stands in it stands on the ground
-    /// under it. `None` where that is not known.
-    fn soft(&self, place: DVec3, pascals: f32) -> Option<Soft> {
-        let _ = (place, pascals);
+    /// The snow, mud, sand or water on the ground under `foot`. No collider:
+    /// what stands in it stands on the ground under it. `None` where that is
+    /// not known. What `filter` finds over it is a roof.
+    fn soft(&self, foot: &Foot, filter: &Filter) -> Option<Soft> {
+        let _ = (foot, filter);
         None
     }
 }

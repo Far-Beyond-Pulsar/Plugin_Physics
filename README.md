@@ -169,6 +169,12 @@ sink 20 cm, all of it on a trodden path. `slowed_by_soft_ground` is how much of
 that it feels; 0 is not at all. A piloted controller has the depth in its
 `Stand`, so the machine of the player and the server slow it down alike.
 
+On ice, such as a frozen puddle, it can only speed up, turn and stop as hard as
+shoes hold there, about 1 m/s each second: from a walk of 4 m/s it slides 8 m.
+`slides_on_ice` is how much of that it does; 0 has it walk as anywhere else.
+A roof keeps rain and ice from the ground, which is looked for with one ray
+from its feet, and only where something is wet.
+
 ### ForceFieldComponent
 
 A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
