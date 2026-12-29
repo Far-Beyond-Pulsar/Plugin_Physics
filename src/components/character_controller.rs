@@ -2252,7 +2252,7 @@ mod tests {
             Some(pulsar_treads::soft::Soft {
                 depth: 0.3,
                 sinks: if place.x > 2.0 { 0.2 } else { 0.0 },
-                wet: 0.0,
+                ..Default::default()
             })
         }
     }

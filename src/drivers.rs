@@ -3,10 +3,11 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat3, Quat, Vec3};
+use glam::{DVec3, Mat3, Quat, Vec3};
 use physics_api::drive::{BodyState, Member, Motion, Step, StepPush, StepScene};
 use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
 use pulsar_scenedb::Entity;
+use pulsar_treads::soft::{Soft, SoftGrounds};
 use rapier3d::prelude::*;
 
 use crate::grids::Grids;
@@ -62,6 +63,7 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
         walking: &sim.walking,
         grids: &sim.grids,
         layers: &sim.layers,
+        soft: &sim.soft,
         seconds,
     };
     for driver in &sim.drivers {
@@ -138,6 +140,7 @@ struct Scene<'a> {
     walking: &'a HashMap<RigidBodyHandle, Vector>,
     grids: &'a Grids,
     layers: &'a Layers,
+    soft: &'a SoftGrounds,
     seconds: f32,
 }
 
@@ -238,13 +241,16 @@ impl StepScene for Scene<'_> {
     fn sweep(&self, shape: &Placed, direction: Vec3, length: f32, filter: &Filter) -> Option<Hit> {
         self.snapshot.sweep(shape, direction, length, filter)
     }
+
+    fn soft(&self, place: DVec3, pascals: f32) -> Option<Soft> {
+        self.soft.at(place, pascals)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use glam::DVec3;
     use physics_api::drive::BodyDriver;
     use physics_api::world::Shape;
     use pulsar_scenedb::World;
