@@ -21,6 +21,9 @@ use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+mod parents;
+mod scale;
+
 const FRAME: f32 = 1.0 / 60.0;
 
 /// A level in play.

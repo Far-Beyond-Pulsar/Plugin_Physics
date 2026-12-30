@@ -10,12 +10,13 @@ use std::any::Any;
 use engine_backend::scene::hierarchy_transform::world_transform_of;
 use engine_backend::scene::level_streaming::StreamingBody;
 use glam::{DVec3, Vec3};
+use physics_api::collider::{ColliderShape as Placed, Description};
+use physics_api::world::Shape;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner};
 
 use crate::components::{
-    BodyType, CharacterControllerComponent, ColliderComponent, ColliderShapeData,
-    RigidBodyComponent,
+    BodyType, CharacterControllerComponent, ColliderComponent, RigidBodyComponent,
 };
 use crate::math::quat_from_euler_degrees;
 
@@ -34,19 +35,32 @@ pub fn collider_reach(collider: &dyn Any) -> Option<f32> {
     (!collider.is_trigger).then(|| extent(collider)).flatten()
 }
 
-/// None for the shapes that are made from meshes.
+/// None for the shapes that are made from meshes, and for one that scales with
+/// its object, whose scale is not known here.
 fn extent(collider: &ColliderComponent) -> Option<f32> {
-    let around_centre = match collider.shape() {
-        ColliderShapeData::Box { half_extents } => Vec3::from(half_extents).length(),
-        ColliderShapeData::Sphere { radius } => radius,
-        ColliderShapeData::Capsule { radius, height, .. } => radius + height * 0.5,
-        ColliderShapeData::Cylinder { radius, height, .. }
-        | ColliderShapeData::Cone { radius, height, .. } => radius.hypot(height * 0.5),
-        ColliderShapeData::ConvexHull { .. } | ColliderShapeData::TriangleMesh { .. } => {
-            return None
-        }
+    (!collider.scale_with_object)
+        .then(|| extent_at(collider, [1.0; 3]))
+        .flatten()
+}
+
+/// On an object of this scale. None for the shapes that are made from meshes.
+fn extent_at(collider: &ColliderComponent, scale: [f32; 3]) -> Option<f32> {
+    let description = Description {
+        // One that is off may be turned on.
+        enabled: true,
+        ..collider.description()
     };
-    Some(Vec3::from(collider.center).length() + around_centre)
+    let placed = description.placed(scale)?;
+    let around_centre = match placed.shape {
+        Placed::Is(Shape::Box { half_extents }) => half_extents.length(),
+        Placed::Is(Shape::Sphere { radius }) => radius,
+        Placed::Is(Shape::Capsule { radius, height }) => radius + height * 0.5,
+        Placed::Is(Shape::Cylinder { radius, height } | Shape::Cone { radius, height }) => {
+            radius.hypot(height * 0.5)
+        }
+        Placed::File { .. } | Placed::Shown { .. } => return None,
+    };
+    Some(placed.position.length() + around_centre)
 }
 
 /// A body that never moves is part of the scenery and reaches no further than
@@ -119,11 +133,13 @@ pub fn bodies(world: &World, out: &mut Vec<StreamingBody>) {
 /// How far the colliders of `object` go from it, in metres.
 fn size(world: &World, object: Entity) -> f64 {
     let mut size: f64 = 0.0;
+    // As the simulation reads it.
+    let scale = world_transform_of(world, object).map_or([1.0; 3], |at| at.scale);
     for instance in attachments::instances(world, object) {
         let Some(collider) = world.get::<ColliderComponent>(instance) else {
             continue;
         };
-        size = size.max(match extent(collider) {
+        size = size.max(match extent_at(collider, scale) {
             Some(extent) => f64::from(extent),
             // As the simulation has it.
             None => physics_api::world::of(world)
@@ -169,6 +185,11 @@ mod tests {
         near(reach(round(ColliderShape::Capsule)), 7.0);
         near(reach(round(ColliderShape::Cylinder)), 5.0);
         near(reach(round(ColliderShape::Cone)), 5.0);
+    }
+
+    #[test]
+    fn a_collider_that_scales_stays_in_the_world() {
+        assert_eq!(reach(|c| c.scale_with_object = true), None);
     }
 
     #[test]
