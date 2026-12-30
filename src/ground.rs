@@ -1065,19 +1065,24 @@ fn collider(
         .into_iter()
         .map(|v| Vector::new(v.x, v.y, v.z))
         .collect();
+    Some(
+        ColliderBuilder::new(self::surface(vertices, triangles)?)
+            .translation(at)
+            .density(0.0)
+            .collision_groups(groups)
+            .user_data(GROUND | u128::from(source) << SOURCE)
+            .build(),
+    )
+}
+
+/// What stands on and slides over these triangles. None when they are none.
+pub fn surface(vertices: Vec<Vector>, triangles: Vec<[u32; 3]>) -> Option<SharedShape> {
     // No triangle's edge catches what slides over it into the next one.
     let flags = TriMeshFlags::FIX_INTERNAL_EDGES;
-    match ColliderBuilder::trimesh_with_flags(vertices, triangles, flags) {
-        Ok(builder) => Some(
-            builder
-                .translation(at)
-                .density(0.0)
-                .collision_groups(groups)
-                .user_data(GROUND | u128::from(source) << SOURCE)
-                .build(),
-        ),
+    match SharedShape::trimesh_with_flags(vertices, triangles, flags) {
+        Ok(shape) => Some(shape),
         Err(error) => {
-            tracing::warn!("a block of ground is no collider: {error}");
+            tracing::warn!("a surface is no collider: {error}");
             None
         }
     }

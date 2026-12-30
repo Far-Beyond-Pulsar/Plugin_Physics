@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use glam::{Mat3, Quat, Vec3};
 use physics_api::drive::{BodyState, Member, Motion, Step, StepPush, StepScene};
 use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
+use pulsar_gravity::Gravity;
 use pulsar_scenedb::Entity;
+use pulsar_treads::soft::{Foot, Soft, SoftGrounds};
 use rapier3d::prelude::*;
 
 use crate::grids::Grids;
@@ -62,6 +64,8 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
         walking: &sim.walking,
         grids: &sim.grids,
         layers: &sim.layers,
+        soft: &sim.soft,
+        gravity: &sim.gravity,
         seconds,
     };
     for driver in &sim.drivers {
@@ -138,6 +142,8 @@ struct Scene<'a> {
     walking: &'a HashMap<RigidBodyHandle, Vector>,
     grids: &'a Grids,
     layers: &'a Layers,
+    soft: &'a SoftGrounds,
+    gravity: &'a Gravity,
     seconds: f32,
 }
 
@@ -237,6 +243,16 @@ impl StepScene for Scene<'_> {
 
     fn sweep(&self, shape: &Placed, direction: Vec3, length: f32, filter: &Filter) -> Option<Hit> {
         self.snapshot.sweep(shape, direction, length, filter)
+    }
+
+    fn soft(&self, foot: &Foot, filter: &Filter) -> Option<Soft> {
+        // Up is away from what pulls there, whichever way the ground faces.
+        let is_open = || {
+            let up = self.gravity.up(foot.place);
+            let up = up.map_or(foot.normal, |up| up.as_vec3());
+            self.snapshot.is_open(foot.place, up, filter)
+        };
+        self.soft.at(foot, &is_open)
     }
 }
 

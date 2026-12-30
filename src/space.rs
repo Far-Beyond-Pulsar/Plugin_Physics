@@ -1151,6 +1151,11 @@ mod tests {
                 way.push(on.unwrap_or_else(|| at.to_local(walker.at)));
             }
             assert!(walker.grounded);
+            // Eight seconds at 3 m/s, a foot for each 1.1 m, less the jump; two
+            // for each landing. The planet's own way makes no steps.
+            let landings = walker.treads.iter().filter(|tread| tread.speed > 4.0);
+            let steps = walker.treads.len() - landings.count();
+            assert!((17..=23).contains(&steps), "{steps}");
             way
         });
         let highest = ways[1].iter().map(|p| p.length()).fold(0.0, f64::max);
