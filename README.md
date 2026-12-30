@@ -112,6 +112,12 @@ row carries the body's velocity at the shape's centre and its angular velocity
 while the body is awake; static colliders and sleeping bodies write nothing per
 frame.
 
+A `ConvexHull` or `TriangleMesh` collider is made from the geometry its object
+shows, with everything under it, or from the `.mesh` file it names, placed by
+`center` and `rotation` and as large as the object's scale makes it. Colliders
+that name the same file at the same scale share one shape in memory
+(`src/components/collider_asset.rs`).
+
 ### JointComponent
 
 Constrains this object's body to another object's (`connected_object`, by
@@ -639,7 +645,8 @@ stops with the last component and with the session.
 
 ## Current limits
 
-- Mesh colliders (convex hull, triangle mesh) are skipped with a warning.
+- A convex hull or triangle mesh collider that names a mesh file reads it on the
+  physics thread the first time, which holds up that step.
 - The bodies of a skeletal rig are on the `Default` layer, have no material,
   and are not pushed by `add_impulse` on their object (a blast does push them).
 - The colliders' layers are not in their collision source rows

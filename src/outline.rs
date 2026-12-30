@@ -20,6 +20,7 @@ use pulsar_world_registry::pulsar_scene_model::shown::is_shown;
 use pulsar_world_registry::pulsar_scene_model::{Name, Parent, Selected, Transform, Visibility};
 use rapier3d::parry::transformation::try_convex_hull;
 
+use crate::components::collider_asset;
 use crate::components::*;
 use crate::math::{quat_from_euler_degrees, vector};
 
@@ -166,8 +167,14 @@ fn geometry_edges(geometry: &collider_geometry::Geometry, hull: bool) -> Vec<[Ve
         }
         return Vec::new();
     }
-    if geometry.triangles.len() <= MOST_TRIANGLES {
-        return triangle_edges(&points, &geometry.triangles);
+    surface_edges(&points, &geometry.triangles)
+}
+
+/// The edges of `triangles`, or of the bounds of `points` when there are too
+/// many to draw.
+fn surface_edges(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<[Vec3; 2]> {
+    if triangles.len() <= MOST_TRIANGLES {
+        return triangle_edges(points, triangles);
     }
     let (low, high) = points.iter().fold(
         (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
@@ -180,6 +187,16 @@ fn geometry_edges(geometry: &collider_geometry::Geometry, hull: bool) -> Vec<[Ve
         *edge = edge.map(|p| p + middle);
     }
     bounds
+}
+
+/// The edges of the shape read from the file at `path`; the edges of its
+/// bounds when there are too many.
+fn file_edges(path: &str, hull: bool, scale: [f32; 3]) -> Vec<[Vec3; 2]> {
+    let Some(shape) = collider_asset::shape(path, hull, scale) else {
+        return Vec::new();
+    };
+    let (vertices, triangles) = collider_asset::surface(&shape);
+    surface_edges(&vertices, &triangles)
 }
 
 /// The instances of `C` to draw: enabled, shown and, unless `all`, on a
@@ -231,7 +248,6 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
             continue;
         };
         let description: Description = collider.description();
-        // A mesh named by path is not simulated, so nothing is drawn for it.
         let Some(placed) = description.placed() else {
             continue;
         };
@@ -246,6 +262,15 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
             Placed::Shown { hull } => geometry
                 .get(&owner)
                 .map_or_else(Vec::new, |geometry| geometry_edges(geometry, hull)),
+            Placed::File { hull } => {
+                let scale = world
+                    .get::<Transform>(owner)
+                    .map_or([1.0; 3], |transform| transform.load().scale);
+                file_edges(&description.mesh, hull, scale)
+                    .into_iter()
+                    .map(|edge| edge.map(|p| placed.position + placed.rotation * p))
+                    .collect()
+            }
         };
         for [from, to] in shape {
             lines.segment(frame.point(from), frame.point(to), color);

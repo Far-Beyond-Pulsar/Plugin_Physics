@@ -50,6 +50,20 @@ impl Builder {
     }
 }
 
+/// `triangles` of `vertices` with each vertex once, as a shape wants them.
+/// `flipped` turns every triangle over. An index past the vertices is left out.
+pub(crate) fn weld(vertices: &[[f32; 3]], triangles: &[[u32; 3]], flipped: bool) -> Geometry {
+    let mut builder = Builder::default();
+    for &[a, b, c] in triangles {
+        let [b, c] = if flipped { [c, b] } else { [b, c] };
+        let corner = |index: u32| vertices.get(index as usize).copied();
+        if let (Some(a), Some(b), Some(c)) = (corner(a), corner(b), corner(c)) {
+            builder.push([a, b, c]);
+        }
+    }
+    builder.geometry
+}
+
 /// The nearest of `entity` and its ancestors that is in `wanted`.
 fn claimed_by(
     world: &World,
