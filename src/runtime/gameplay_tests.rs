@@ -656,6 +656,81 @@ fn a_sweep_stops_where_the_shape_touches() {
         .is_none());
 }
 
+/// A slab that stood across the x axis 5 m along it lies elsewhere by now, and
+/// so does what stood behind it. Whoever saw it there finds it there.
+#[test]
+fn a_query_finds_what_moved_where_its_player_saw_it() {
+    use pulsar_world_registry::pulsar_scene_model::past::{Moved, Pose, Shift};
+    let mut level = Level::layered();
+    let half = [2.0, 0.5, 0.25];
+    let slab = level.fixed([40.0, 3.0, 40.0], half, "Enemy");
+    let wall = level.fixed([9.0, 0.0, 0.0], [0.5, 2.0, 2.0], "World");
+    level.run(0.1);
+    let quarter = glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let now = Pose {
+        position: DVec3::new(40.0, 3.0, 40.0),
+        rotation: glam::DQuat::IDENTITY,
+    };
+    let then = Pose {
+        position: DVec3::new(5.0, 0.0, 0.0),
+        rotation: quarter,
+    };
+    let moved = Moved::from([(slab, Shift { now, then })]);
+    let seen = Filter {
+        moved: Some(&moved),
+        ..Filter::default()
+    };
+    let physics = level.physics();
+
+    // Turned, it is 0.25 m thick along x and reaches 2 m to each side.
+    let (from, to) = ([0.0, 0.2, 1.5], [20.0, 0.2, 1.5]);
+    let hit = level.ray(from, to, &seen).unwrap();
+    assert_eq!(hit.object, Some(slab));
+    assert!(close(hit.distance, 4.75, 1e-3), "{hit:?}");
+    assert!((hit.point - DVec3::new(4.75, 0.2, 1.5)).length() < 1e-3);
+    assert!((hit.normal - Vec3::NEG_X).length() < 1e-3, "{hit:?}");
+    let now_hit = level.ray(from, to, &Filter::default()).unwrap();
+    assert_eq!(now_hit.object, Some(wall), "it is not there any more");
+    let all = physics.raycast_all(&between(from, to), &seen);
+    let objects: Vec<_> = all.iter().filter_map(|hit| hit.object).collect();
+    assert_eq!(objects, [slab, wall]);
+
+    // Nor is it where it is now.
+    let (above, below) = ([40.0, 9.0, 40.0], [40.0, 0.0, 40.0]);
+    assert!(level.ray(above, below, &seen).is_none());
+    assert!(level.ray(above, below, &Filter::default()).is_some());
+
+    // The rest of the filter holds.
+    let ignoring = Filter {
+        ignore: &[slab],
+        ..seen
+    };
+    let others = Filter {
+        layers: physics.layers("World"),
+        ..seen
+    };
+    for filter in [ignoring, others] {
+        let found = level.ray(from, to, &filter).and_then(|hit| hit.object);
+        assert_eq!(found, Some(wall));
+    }
+
+    let start = DVec3::from(from);
+    let ball = Placed::at(Shape::Sphere { radius: 0.5 }, start);
+    let hit = physics.sweep(&ball, Vec3::X, 20.0, &seen).unwrap();
+    assert_eq!(hit.object, Some(slab));
+    assert!(close(hit.distance, 4.25, 0.01), "{hit:?}");
+    assert!((hit.point.x - 4.75).abs() < 0.01, "{hit:?}");
+    assert!((hit.normal - Vec3::NEG_X).length() < 0.01, "{hit:?}");
+
+    let finds = |x: f64, z: f64, filter: &Filter| {
+        let ball = Placed::at(Shape::Sphere { radius: 0.5 }, DVec3::new(x, 0.0, z));
+        let found = physics.overlaps(&ball, filter);
+        found.iter().any(|found| found.object == Some(slab))
+    };
+    assert!(finds(5.0, 2.2, &seen) && !finds(5.0, 2.2, &Filter::default()));
+    assert!(!finds(7.0, 0.0, &seen), "it was turned");
+}
+
 #[test]
 fn an_overlap_finds_what_the_shape_touches() {
     let mut level = Level::layered();
