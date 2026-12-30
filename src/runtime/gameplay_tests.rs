@@ -936,6 +936,147 @@ fn a_blast_pushes_what_is_near_away_and_less_with_distance() {
     assert_eq!((x(out), x(shooter)), (Vec3::ZERO, Vec3::ZERO));
 }
 
+/// Run a joint's script method on `object`.
+fn joint_call(level: &mut Level, object: Entity, name: &str, args: &[f32]) -> Value {
+    let to = value(level, "JointComponent::of", &mut [object.into_value()]);
+    let mut all = vec![to];
+    all.extend(args.iter().map(|&v| f64::from(v).into_value()));
+    value(level, &format!("JointComponent::{name}"), &mut all)
+}
+
+fn broken(level: &mut Level, object: Entity) -> bool {
+    bool::from_value(&joint_call(level, object, "is_broken", &[])).unwrap()
+}
+
+/// A crate that nothing pulls down, on a joint of `kind` to the world.
+fn motored(level: &mut Level, kind: crate::components::JointKind) -> (Entity, Entity) {
+    let (object, _) = level.floating([0.0, 5.0, 0.0], 1.0);
+    let joint = crate::components::JointComponent {
+        kind,
+        connected_anchor: [0.0, 5.0, 0.0],
+        axis: [0.0, 1.0, 0.0],
+        ..Default::default()
+    };
+    let instance = level.attach(object, joint);
+    level.run(0.1);
+    (object, instance)
+}
+
+#[test]
+fn a_motor_drives_a_slider_to_its_target_and_at_its_speed() {
+    let mut level = Level::new();
+    let (object, _) = motored(&mut level, crate::components::JointKind::Slider);
+    // Measured as the limits are: the world's end is 2 m along the axis from
+    // the object, so the object is 2 m below it.
+    joint_call(&mut level, object, "move_motor", &[2.0, 1000.0]);
+    level.run(2.0);
+    assert!(
+        (level.at(object).y - 3.0).abs() < 0.05,
+        "{}",
+        level.at(object)
+    );
+
+    joint_call(&mut level, object, "drive_motor", &[-1.0, 1000.0]);
+    level.run(1.0);
+    assert!(
+        (level.at(object).y - 4.0).abs() < 0.1,
+        "{}",
+        level.at(object)
+    );
+
+    joint_call(&mut level, object, "stop_motor", &[]);
+    let now = level.at(object).y;
+    level.run(0.5);
+    // It coasts.
+    assert!(level.at(object).y > now + 0.3, "{}", level.at(object));
+}
+
+#[test]
+fn a_motor_pushes_no_harder_than_its_strength() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        kind: crate::components::JointKind::Slider,
+        connected_anchor: [0.0, 5.0, 0.0],
+        axis: [0.0, 1.0, 0.0],
+        motor: crate::components::MotorMode::Position,
+        // A kilogram and more weighs over 9 N.
+        motor_strength: 1.0,
+        ..Default::default()
+    };
+    level.attach(object, joint);
+    level.run(1.0);
+    assert!(level.at(object).y < 4.0, "{}", level.at(object));
+}
+
+#[test]
+fn a_motor_turns_a_hinge() {
+    let mut level = Level::new();
+    let (object, _) = motored(&mut level, crate::components::JointKind::Hinge);
+    joint_call(&mut level, object, "move_motor", &[90.0, 1000.0]);
+    level.run(2.0);
+    let turned = |level: &Level| {
+        let value = level.world.get::<Transform>(object).unwrap().load();
+        value.rotation[1]
+    };
+    assert!(
+        (turned(&level).abs() - 90.0).abs() < 2.0,
+        "{}",
+        turned(&level)
+    );
+}
+
+#[test]
+fn a_script_breaks_and_reconnects_a_joint() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        connected_anchor: [0.0, 5.0, 0.0],
+        ..Default::default()
+    };
+    level.attach(object, joint);
+    level.run(0.5);
+    assert!((level.at(object).y - 5.0).abs() < 0.05);
+    assert!(!broken(&mut level, object));
+
+    joint_call(&mut level, object, "break_joint", &[]);
+    assert!(broken(&mut level, object));
+    level.run(0.5);
+    assert!(level.at(object).y < 4.0, "{}", level.at(object));
+
+    joint_call(&mut level, object, "reconnect_joint", &[]);
+    level.run(2.0);
+    assert!(!broken(&mut level, object));
+    assert!(
+        (level.at(object).y - 5.0).abs() < 0.1,
+        "{}",
+        level.at(object)
+    );
+}
+
+#[test]
+fn a_joint_broken_by_its_load_says_so_and_can_be_reconnected() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        connected_anchor: [0.0, 5.0, 0.0],
+        // Less than the crate weighs.
+        break_force: 1.0,
+        ..Default::default()
+    };
+    let instance = level.attach(object, joint);
+    level.run(0.5);
+    assert!(broken(&mut level, object));
+
+    level
+        .world
+        .get_mut::<crate::components::JointComponent>(instance)
+        .unwrap()
+        .break_force = 0.0;
+    level.run(0.1);
+    assert!(!broken(&mut level, object), "an edit mends it");
+}
+
 // ── Scripts ─────────────────────────────────────────────────────────────────
 
 /// Call the native `name` as a script does.
