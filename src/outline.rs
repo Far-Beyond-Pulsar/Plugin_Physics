@@ -14,11 +14,12 @@ use glam::{DVec3, Quat, Vec3};
 use physics_api::collider::{ColliderShape as Placed, Description};
 use physics_api::world::Shape;
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Component, ComponentChange, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components, ComponentOwner};
+use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, enabled_components};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::shown::is_shown;
 use pulsar_world_registry::pulsar_scene_model::{Name, Parent, Selected, Transform, Visibility};
 use rapier3d::parry::transformation::try_convex_hull;
+use rapier3d::prelude::SharedShape;
 
 use crate::components::collider_asset;
 use crate::components::*;
@@ -65,7 +66,11 @@ impl Frame {
 }
 
 #[derive(Default)]
-struct Lines(Vec<helio::WorldVertex>);
+struct Lines(
+    Vec<helio::WorldVertex>,
+    // The file shapes drawn.
+    Vec<SharedShape>,
+);
 
 impl Lines {
     fn segment(&mut self, from: DVec3, to: DVec3, color: [f32; 4]) {
@@ -191,11 +196,17 @@ fn surface_edges(points: &[Vec3], triangles: &[[u32; 3]]) -> Vec<[Vec3; 2]> {
 
 /// The edges of the shape read from the file at `path`; the edges of its
 /// bounds when there are too many.
-fn file_edges(path: &str, hull: bool, scale: [f32; 3]) -> Vec<[Vec3; 2]> {
+fn file_edges(
+    path: &str,
+    hull: bool,
+    scale: [f32; 3],
+    held: &mut Vec<SharedShape>,
+) -> Vec<[Vec3; 2]> {
     let Some(shape) = collider_asset::shape(path, hull, scale) else {
         return Vec::new();
     };
     let (vertices, triangles) = collider_asset::surface(&shape);
+    held.push(shape);
     surface_edges(&vertices, &triangles)
 }
 
@@ -266,7 +277,7 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
                 let scale = world
                     .get::<Transform>(owner)
                     .map_or([1.0; 3], |transform| transform.load().scale);
-                file_edges(&description.mesh, hull, scale)
+                file_edges(&description.mesh, hull, scale, &mut lines.1)
                     .into_iter()
                     .map(|edge| edge.map(|p| placed.position + placed.rotation * p))
                     .collect()
@@ -375,9 +386,12 @@ fn joints(world: &World, all: bool, grids: bool, lines: &mut Lines) -> HashSet<E
     connected
 }
 
-/// The line segments to draw (two vertices each), and the objects whose moving
-/// changes them.
-fn outlines(world: &World, all: bool) -> (Vec<helio::WorldVertex>, HashSet<Entity>) {
+/// The line segments to draw (two vertices each), the objects whose moving
+/// changes them and the file shapes drawn.
+fn outlines(
+    world: &World,
+    all: bool,
+) -> (Vec<helio::WorldVertex>, HashSet<Entity>, Vec<SharedShape>) {
     let grids = world.query::<&PhysicsGridComponent>().next().is_some();
     let mut lines = Lines::default();
     colliders(world, all, grids, &mut lines);
@@ -386,7 +400,7 @@ fn outlines(world: &World, all: bool) -> (Vec<helio::WorldVertex>, HashSet<Entit
     watched.extend(drawn::<ColliderComponent>(world, all).map(|(owner, _)| owner));
     watched.extend(drawn::<CharacterControllerComponent>(world, all).map(|(owner, _)| owner));
     watched.extend(drawn::<JointComponent>(world, all).map(|(owner, _)| owner));
-    (lines.0, watched)
+    (lines.0, watched, lines.1)
 }
 
 /// The editor line set.
@@ -400,6 +414,9 @@ struct PhysicsLines {
     watched: HashSet<Entity>,
     all: bool,
     drawn: Option<Vec<helio::WorldVertex>>,
+    /// Kept so that the shape cache does not drop what is drawn: with more
+    /// files than it keeps unused, each rebuild would read them all again.
+    held: Vec<SharedShape>,
 }
 
 impl PhysicsLines {
@@ -421,6 +438,7 @@ impl PhysicsLines {
             watched: HashSet::new(),
             all: false,
             drawn: None,
+            held: Vec::new(),
         }
     }
 
@@ -447,8 +465,10 @@ impl PhysicsLines {
         if !changed {
             return None;
         }
-        let (lines, watched) = outlines(world, all);
+        // The old shapes are let go only after the new ones are taken.
+        let (lines, watched, held) = outlines(world, all);
         self.watched = watched;
+        self.held = held;
         if self.drawn.as_ref() == Some(&lines) {
             return None;
         }
@@ -472,8 +492,8 @@ pub(crate) fn new_lines(world: &World) -> Box<dyn EditorLines> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
     use pulsar_world_registry::pulsar_scene_model::TransformValue;
+    use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
 
     fn object(world: &mut World, position: [f64; 3], selected: bool) -> Entity {
         let object = world.spawn();
@@ -580,7 +600,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let (lines, _) = outlines(&world, false);
+        let (lines, ..) = outlines(&world, false);
         let (low, high) = bounds(&lines, LIMIT);
         // The crosses at its ends reach past them.
         assert!((low.y - (3.0 - MARK)).abs() < 1e-4, "{low}");
