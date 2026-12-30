@@ -10,10 +10,12 @@ use pulsar_treads::soft::{Foot, ICE};
 use pulsar_treads::strides::{Build, Strides, Went};
 use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::motion::{Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
     Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
+use pulsar_world_registry::pulsar_scene_model::SceneWorldExt;
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
 };
@@ -30,6 +32,7 @@ use crate::declare_events;
 use crate::grids::{self, Crossed};
 use crate::ground::Ride;
 use crate::groups::DEFAULT_LAYER;
+use crate::hierarchy::place_of;
 use crate::math::{metres, single, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{is_bone_of, is_in, Group};
@@ -549,8 +552,9 @@ struct News {
     rows: Option<Rows<CharacterControllerComponent>>,
     /// The objects that are piloted, all of them, and what each does.
     piloted: Vec<(Entity, Orders)>,
-    /// The controllers that another machine moves, all of them.
-    mirrored: HashMap<Entity, Mirrored>,
+    /// The controllers that another machine moves, all of them, and where those
+    /// are whose objects are under others: these may take them along.
+    mirrored: HashMap<Entity, (Mirrored, Option<At>)>,
     /// The controllers whose objects walk otherwise than before.
     walks: Vec<(Entity, Option<Build>)>,
 }
@@ -565,6 +569,9 @@ struct State {
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let mut rows = read_rows::<CharacterControllerComponent>(world, touched, |_| true);
     for row in rows.iter_mut().flat_map(|rows| &mut rows.upsert) {
+        if let Some((place, _)) = place_of(world, row.owner) {
+            row.transform = place;
+        }
         row.cfg.walks = world.get::<Build>(row.owner).copied();
         if row.cfg.asked.note(row.cfg.vertical_velocity) {
             if let Some(mut held) = world.get_mut::<CharacterControllerComponent>(row.instance) {
@@ -584,7 +591,11 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     for (instance, (controller, link)) in controllers {
         let owner = link.entity();
         let theirs = world.get::<Mirrored>(owner);
-        mirrored.extend(theirs.map(|theirs| (owner, *theirs)));
+        mirrored.extend(theirs.map(|theirs| {
+            let taken = world.parent_of(owner).is_some();
+            let place = taken.then(|| world_transform_of(world, owner)).flatten();
+            (owner, (*theirs, place.map(|place| At::of(&place))))
+        }));
         let guided = theirs.is_some() || world.get::<Piloted>(owner).is_some();
         let walks = world.get::<Build>(owner).copied();
         if (controller.guided, controller.walks) != (guided, walks) {
@@ -655,7 +666,7 @@ fn apply(sim: &mut Sim, part: Part) {
     }
     let (mirrored, walks) = (news.mirrored, news.walks);
     let mut piloted: HashMap<Entity, Orders> = news.piloted.into_iter().collect();
-    sim.with_state::<State, _>(|state, _| {
+    sim.with_state::<State, _>(|state, sim| {
         for (instance, walks) in walks {
             if let Some(t) = state.controllers.get_mut(&instance) {
                 t.cfg.walks = walks;
@@ -667,9 +678,35 @@ fn apply(sim: &mut Sim, part: Part) {
                 None => t.pilot = None,
             }
             let mirrored = mirrored.get(&t.owner);
-            t.mirrored = mirrored.map(|mirrored| mirrored.velocity);
+            t.mirrored = mirrored.map(|(mirrored, _)| mirrored.velocity);
+            let place = mirrored.and_then(|(_, place)| *place);
+            if let Some(at) =
+                place.filter(|at| t.told.map(|told| told.position) != Some(at.position))
+            {
+                put(sim, t, at);
+            }
         }
     });
+}
+
+/// The scene has a controller at `at` now.
+fn put(sim: &mut Sim, t: &mut Tracked, at: At) {
+    t.told = Some(at);
+    let body = sim.owner_body.get(&t.owner).copied();
+    let group = body.map_or(Group::HOME, |body| group_of(sim, body));
+    let turn = turn_up(sim, group, t.up(), at.position, f32::MAX);
+    if let Some(turn) = turn {
+        t.stance = (turn * t.stance).normalize();
+    }
+    if let Some(body) = body {
+        sim.put(body, &upright(at, sim.space.out_axes(group, t.up())));
+        sim.grids.unsettle(body);
+    }
+    if let Some(pilot) = &mut t.pilot {
+        pilot.offset = Vector::ZERO;
+    }
+    // Not shown on the way there.
+    t.stride = None;
 }
 
 fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
@@ -692,23 +729,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
         for row in rows.upsert {
             if let Some(t) = state.controllers.get_mut(&row.instance) {
                 if row.moved {
-                    let at = At::of(&row.transform);
-                    t.told = Some(at);
-                    let body = sim.owner_body.get(&row.owner).copied();
-                    let group = body.map_or(Group::HOME, |body| group_of(sim, body));
-                    let turn = turn_up(sim, group, t.up(), at.position, f32::MAX);
-                    if let Some(turn) = turn {
-                        t.stance = (turn * t.stance).normalize();
-                    }
-                    if let Some(body) = body {
-                        sim.put(body, &upright(at, sim.space.out_axes(group, t.up())));
-                        sim.grids.unsettle(body);
-                    }
-                    if let Some(pilot) = &mut t.pilot {
-                        pilot.offset = Vector::ZERO;
-                    }
-                    // Not shown on the way there.
-                    t.stride = None;
+                    put(sim, t, At::of(&row.transform));
                 }
                 if row.cfg.asked.number() != t.heard {
                     t.vertical = row.cfg.vertical_velocity;
@@ -1808,6 +1829,7 @@ fn stays(
 /// A smoothed controller's position between two moves.
 struct Between {
     owner: Entity,
+    instance: Entity,
     position: [f64; 3],
 }
 
@@ -1816,7 +1838,7 @@ fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
     let step = sim.step_seconds();
     let mut shown = Vec::new();
     sim.with_state::<State, _>(|state, _| {
-        for t in state.controllers.values_mut() {
+        for (&instance, t) in &mut state.controllers {
             let Some(stride) = t.stride else { continue };
             let moved = stride.from != stride.to;
             if !moved && !t.behind {
@@ -1825,6 +1847,7 @@ fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
             t.behind = moved;
             shown.push(Between {
                 owner: t.owner,
+                instance,
                 position: stride.at(part, step).to_array(),
             });
         }
@@ -1849,7 +1872,7 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
                 }
             };
             for one in *shown {
-                ctx.write_transform(world, one.owner, |t| t.position = one.position);
+                ctx.place_unturned(world, one.owner, one.instance, one.position);
             }
             return;
         }
@@ -1869,7 +1892,7 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
                     theirs.carried = borne;
                 }
             }
-        } else if ctx.write_transform(world, r.owner, |t| t.position = place) {
+        } else if ctx.place_unturned(world, r.owner, r.instance, place) {
             ctx.ride(r.owner, r.ride, false);
         } else {
             continue;
@@ -1894,6 +1917,16 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
             }
         }
     }
+}
+
+/// Whether the controller `instance` still moves `object`.
+pub(crate) fn moves(world: &World, instance: Entity, object: Entity) -> bool {
+    let link = world.get::<ComponentOwner>(instance);
+    link.is_some_and(|link| link.is_enabled() && link.entity() == object)
+        && world
+            .get::<CharacterControllerComponent>(instance)
+            .is_some()
+        && world.get::<Mirrored>(object).is_none()
 }
 
 /// Says how `object` stands where that is not level.
@@ -2272,7 +2305,7 @@ mod tests {
                 velocity: [20.0, 0.0, 0.0],
                 carried: [0.0; 3],
             };
-            news.mirrored.insert(owner, mirrored);
+            news.mirrored.insert(owner, (mirrored, None));
             apply(&mut sim, Box::new(news));
             let out = sim.run(Vec::new(), STEP_SECONDS + 1e-5);
             for (name, batch) in out.batches {
@@ -2659,7 +2692,7 @@ mod tests {
                 velocity: [3.0, -2.0, 0.0],
                 carried: [0.0; 3],
             };
-            news.mirrored.insert(owner, mirrored);
+            news.mirrored.insert(owner, (mirrored, None));
             apply(&mut sim, Box::new(news));
             for _ in 0..30 {
                 sim.run(Vec::new(), STEP_SECONDS + 1e-5);
