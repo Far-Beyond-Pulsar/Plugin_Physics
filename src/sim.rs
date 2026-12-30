@@ -183,6 +183,8 @@ pub struct Sim {
     pub loose: Loose,
     /// The scene's waters, and what they carry.
     pub floating: Floating,
+    /// Snow, mud and sand that feet sink in.
+    pub soft: pulsar_treads::soft::SoftGrounds,
     /// Objects whose body appeared or disappeared during this run; cleared
     /// after every behavior's `settle` has seen it.
     pub dirty: HashSet<Entity>,
@@ -253,6 +255,7 @@ impl Default for Sim {
             ground: Ground::default(),
             loose: Loose::default(),
             floating: Floating::default(),
+            soft: Default::default(),
             dirty: HashSet::new(),
             states: HashMap::new(),
             accumulator: 0.0,
@@ -637,6 +640,12 @@ impl Sim {
         self.publisher = publisher;
         self.scene = scene;
         Arc::clone(&self.scene)
+    }
+
+    /// The colliders as the last [`Self::scene`] had them: for what hardly
+    /// moves, as a roof.
+    pub fn shown(&self) -> &Snapshot {
+        &self.scene
     }
 
     /// The colliders for scene queries, when something changed since the last

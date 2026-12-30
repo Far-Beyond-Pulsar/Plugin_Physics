@@ -11,6 +11,7 @@ serde_json = { workspace = true }
 skeletal_assets = { workspace = true }
 # The simulated scene as others reach it (`world`): found in the `World`.
 pulsar_scenedb = { workspace = true }
+pulsar_treads = { workspace = true }
 # What others use of a component (`character`, `body`).
 pulsar_world_registry = { workspace = true }
 # `body::BodyType` is a property.

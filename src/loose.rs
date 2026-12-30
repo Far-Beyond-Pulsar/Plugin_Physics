@@ -14,12 +14,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Weak};
 
 use pulsar_scenedb::Entity;
-use pulsar_solids::loose::{LooseBody, LooseId, LooseMoved, PlacedLoose, SolidCells, Weight};
+use pulsar_solids::loose::{LooseBody, LooseId, LooseMoved, PlacedLoose, Skin, SolidCells, Weight};
 use pulsar_solids::Everything;
 use rapier3d::prelude::*;
+use rayon::prelude::*;
 
 use crate::assets::material::SurfaceType;
-use crate::ground::{grown, is_ground, Mover};
+use crate::ground::{grown, is_ground, surface, Mover};
 use crate::groups::DEFAULT_LAYER;
 use crate::math::StableMap;
 use crate::sim::{ColliderInfo, Sim};
@@ -58,9 +59,10 @@ type Key = (Entity, LooseId);
 pub struct Loose {
     sources: StableMap<Entity, Source>,
     held: StableMap<Key, Held>,
-    /// The colliders made from cells that are still shared, by the cells'
-    /// address and the size of one.
-    shapes: HashMap<(usize, u32), (Weak<SolidCells>, SharedShape)>,
+    /// The colliders made from cells and from parts of skins that are still
+    /// shared, by their address and the size of a cell.
+    cells: HashMap<(usize, u32), (Weak<SolidCells>, SharedShape)>,
+    skins: HashMap<(usize, u32), (Weak<Skin>, Option<SharedShape>)>,
 }
 
 fn goes_elsewhere(sim: &Sim, held: &Held) -> bool {
@@ -149,7 +151,8 @@ impl Loose {
         for key in alone {
             self.let_go(sim, key);
         }
-        self.shapes.retain(|_, (cells, _)| cells.strong_count() > 0);
+        self.cells.retain(|_, (of, _)| of.strong_count() > 0);
+        self.skins.retain(|_, (of, _)| of.strong_count() > 0);
     }
 
     /// The bodies near what moves, and those that fall.
@@ -232,9 +235,10 @@ impl Loose {
             sensor: false,
             surface: SurfaceType::Default,
         };
-        let Some(shape) = self.shape(&loose) else {
+        let shapes = self.shapes(&loose);
+        if shapes.is_empty() {
             return;
-        };
+        }
         let body = RigidBodyBuilder::dynamic()
             .linvel(loose.velocity)
             .angvel(loose.spin)
@@ -245,14 +249,26 @@ impl Loose {
             .soft_ccd_prediction(FAST)
             .build();
         let body = sim.insert_free(&loose.at.into(), body);
-        let collider = ColliderBuilder::new(shape)
-            .mass_properties(weight(&loose.weight))
-            .collision_groups(sim.layers.groups(DEFAULT_LAYER))
-            .active_events(ActiveEvents::COLLISION_EVENTS);
-        let collider = sim
-            .colliders
-            .insert_with_parent(collider.build(), body, &mut sim.bodies);
-        sim.collider_info.insert(collider, info);
+        for (n, shape) in shapes.into_iter().enumerate() {
+            let collider =
+                ColliderBuilder::new(shape).collision_groups(sim.layers.groups(DEFAULT_LAYER));
+            // What others meet of it is its skin, if it has one. The first
+            // has all the weight.
+            let collider = if n == 0 {
+                collider.mass_properties(weight(&loose.weight))
+            } else {
+                collider.density(0.0)
+            };
+            let collider = if n == 0 || n < loose.cells.skin.len() {
+                collider.active_events(ActiveEvents::COLLISION_EVENTS)
+            } else {
+                collider
+            };
+            let collider =
+                sim.colliders
+                    .insert_with_parent(collider.build(), body, &mut sim.bodies);
+            sim.collider_info.insert(collider, info);
+        }
         self.held.insert(
             key,
             Held {
@@ -263,17 +279,46 @@ impl Loose {
         );
     }
 
-    /// None when it has no cells.
-    fn shape(&mut self, body: &LooseBody) -> Option<SharedShape> {
-        if body.cells.cells.is_empty() {
-            return None;
+    /// What a body is met by: the parts of its skin, then its cells, which
+    /// under a skin keep what got through it from going on. None of a body that
+    /// has neither.
+    fn shapes(&mut self, body: &LooseBody) -> Vec<SharedShape> {
+        let of = |address: usize| (address, body.cell.to_bits());
+        // Large ones take long: those not made yet are made side by side.
+        let new: Vec<_> = body
+            .cells
+            .skin
+            .iter()
+            .filter(|part| !self.skins.contains_key(&of(Arc::as_ptr(part).addr())))
+            .cloned()
+            .collect();
+        let made: Vec<_> = new
+            .into_par_iter()
+            .map(|part| {
+                let vertices = part.vertices.iter().map(|v| *v * body.cell).collect();
+                let shape = (!part.triangles.is_empty())
+                    .then(|| surface(vertices, part.triangles.clone()))
+                    .flatten();
+                (
+                    of(Arc::as_ptr(&part).addr()),
+                    (Arc::downgrade(&part), shape),
+                )
+            })
+            .collect();
+        self.skins.extend(made);
+        let parts = body.cells.skin.iter();
+        let mut shapes: Vec<SharedShape> = parts
+            .filter_map(|part| self.skins[&of(Arc::as_ptr(part).addr())].1.clone())
+            .collect();
+        if !body.cells.cells.is_empty() {
+            let cells = self.cells.entry(of(Arc::as_ptr(&body.cells).addr()));
+            let (_, shape) = cells.or_insert_with(|| {
+                let shape = SharedShape::voxels(Vector::splat(body.cell), &body.cells.cells);
+                (Arc::downgrade(&body.cells), shape)
+            });
+            shapes.push(shape.clone());
         }
-        let key = (Arc::as_ptr(&body.cells).addr(), body.cell.to_bits());
-        let (_, shape) = self.shapes.entry(key).or_insert_with(|| {
-            let shape = SharedShape::voxels(Vector::splat(body.cell), &body.cells.cells);
-            (Arc::downgrade(&body.cells), shape)
-        });
-        Some(shape.clone())
+        shapes
     }
 
     fn let_go(&mut self, sim: &mut Sim, key: Key) {
@@ -351,12 +396,68 @@ mod tests {
         let cells = along()
             .flat_map(|x| along().flat_map(move |y| along().map(move |z| IVec3::new(x, y, z))))
             .collect();
-        Arc::new(SolidCells { cells })
+        Arc::new(SolidCells {
+            cells,
+            skin: Vec::new(),
+        })
+    }
+
+    /// A ball of 1 m radius in the same cells: its surface, and those of its
+    /// cells that are whole.
+    fn ball_of_skin() -> Arc<SolidCells> {
+        const R: f32 = 2.0;
+        let (rings, around) = (12, 24);
+        let at = |ring: u32, n: u32| {
+            let (out, up) = (ring as f32 / rings as f32 * std::f32::consts::PI).sin_cos();
+            let (z, x) = (n as f32 / around as f32 * std::f32::consts::TAU).sin_cos();
+            Vec3::new(x * out, up, z * out) * R
+        };
+        let mut skin = Skin {
+            vertices: vec![Vec3::Y * R, Vec3::NEG_Y * R],
+            triangles: Vec::new(),
+        };
+        for ring in 1..rings {
+            skin.vertices.extend((0..around).map(|n| at(ring, n)));
+        }
+        let index = |ring: u32, n: u32| match ring {
+            0 => 0,
+            r if r == rings => 1,
+            r => 2 + (r - 1) * around + n % around,
+        };
+        for ring in 0..rings {
+            for n in 0..around {
+                let [a, b, c, d] = [
+                    index(ring, n),
+                    index(ring, n + 1),
+                    index(ring + 1, n + 1),
+                    index(ring + 1, n),
+                ];
+                if ring > 0 {
+                    skin.triangles.push([a, b, c]);
+                }
+                if ring + 1 < rings {
+                    skin.triangles.push([a, c, d]);
+                }
+            }
+        }
+        for [a, b, c] in &skin.triangles {
+            let [a, b, c] = [a, b, c].map(|i| skin.vertices[*i as usize]);
+            assert!((b - a).cross(c - a).dot(a) > 0.0, "seen from outside");
+        }
+        let mut cells = cube(2).cells.clone();
+        cells.retain(|c| (c.as_vec3() + 0.5).abs().length() + 0.87 <= R);
+        Arc::new(SolidCells {
+            cells,
+            skin: vec![Arc::new(skin)],
+        })
     }
 
     impl Row {
         fn new(at: &[f64]) -> Arc<Self> {
-            let cells = cube(2);
+            Self::of(at, cube(2))
+        }
+
+        fn of(at: &[f64], cells: Arc<SolidCells>) -> Arc<Self> {
             let body = |&x: &f64| LooseBody {
                 at: Placement {
                     position: DVec3::new(x, 0.0, 0.0),
@@ -571,6 +672,24 @@ mod tests {
         assert!((y + 3.0).abs() < 0.02, "{y}");
     }
 
+    /// 80 m of flat ground 4 m down, of triangles `size` metres long.
+    fn mesh_floor(size: f32, flags: TriMeshFlags) -> Collider {
+        let side = (80.0 / size) as u32;
+        let at = |i: u32| (i as f32).mul_add(size, -40.0);
+        let (mut points, mut triangles) = (Vec::new(), Vec::new());
+        for i in 0..(side + 1) * (side + 1) {
+            let (x, z) = (i % (side + 1), i / (side + 1));
+            points.push(Vector::new(at(x), -4.0, at(z)));
+            if x < side && z < side {
+                let below = i + side + 1;
+                triangles.push([i, below, i + 1]);
+                triangles.push([i + 1, below, below + 1]);
+            }
+        }
+        let ground = ColliderBuilder::trimesh_with_flags(points, triangles, flags);
+        ground.unwrap().density(0.0).build()
+    }
+
     /// The ground is a mesh, and what falls has the edges of its cells and of
     /// the triangles under it.
     #[test]
@@ -588,21 +707,8 @@ mod tests {
                     state.bodies[0].velocity = velocity;
                 }
                 let mut sim = Sim::default();
-                let side = (80.0 / size) as u32;
-                let at = |i: u32| (i as f32).mul_add(size, -40.0);
-                let (mut points, mut triangles) = (Vec::new(), Vec::new());
-                for i in 0..(side + 1) * (side + 1) {
-                    let (x, z) = (i % (side + 1), i / (side + 1));
-                    points.push(Vector::new(at(x), -4.0, at(z)));
-                    if x < side && z < side {
-                        let below = i + side + 1;
-                        triangles.push([i, below, i + 1]);
-                        triangles.push([i + 1, below, below + 1]);
-                    }
-                }
-                let ground = ColliderBuilder::trimesh_with_flags(points, triangles, flags);
-                let ground = ground.unwrap().density(0.0).build();
-                sim.colliders.insert(ground, crate::space::Group::HOME);
+                sim.colliders
+                    .insert(mesh_floor(size, flags), crate::space::Group::HOME);
                 show(&mut sim, &row);
                 run(&mut sim, 8.0);
                 let at = row.0.lock().unwrap().bodies[0].at;
@@ -612,6 +718,51 @@ mod tests {
                 assert_eq!(row.inside(), [false], "{size} {velocity}: still");
             }
         }
+    }
+
+    /// A body with a skin is met where that is, not at its cells: it lies on
+    /// a mesh a radius up, however fast it came, and two bounce off each other
+    /// a diameter apart.
+    #[test]
+    fn a_skin_is_what_is_met() {
+        for velocity in [Vec3::ZERO, Vec3::NEG_Y * 50.0, Vec3::new(3.0, 0.0, 1.0)] {
+            let row = Row::of(&[0.0], ball_of_skin());
+            {
+                let state = &mut *row.0.lock().unwrap();
+                state.falling.push(LooseId(0));
+                state.bodies[0].gravity = 1.0;
+                state.bodies[0].damping = [0.5; 2];
+                state.bodies[0].velocity = velocity;
+            }
+            let mut sim = Sim::default();
+            sim.colliders.insert(
+                mesh_floor(0.5, TriMeshFlags::FIX_INTERNAL_EDGES),
+                crate::space::Group::HOME,
+            );
+            show(&mut sim, &row);
+            run(&mut sim, 4.0);
+            let y = row.0.lock().unwrap().bodies[0].at.position.y;
+            // As far as the flat triangles of the ball are inside it.
+            assert!((y + 3.0).abs() < 0.03, "{velocity}: {y}");
+        }
+
+        let row = Row::of(&[0.0, 6.0], ball_of_skin());
+        {
+            let state = &mut *row.0.lock().unwrap();
+            state.falling.extend([LooseId(0), LooseId(1)]);
+            state.bodies[0].velocity = Vec3::X * 5.0;
+        }
+        let mut sim = Sim::default();
+        show(&mut sim, &row);
+        let mut nearest = f64::MAX;
+        for _ in 0..200 {
+            run(&mut sim, 0.01);
+            nearest = nearest.min(row.x(1) - row.x(0));
+        }
+        assert!((nearest - 2.0).abs() < 0.06, "{nearest}");
+        let speeds = [0, 1].map(|n| row.0.lock().unwrap().bodies[n].velocity.x);
+        assert!((speeds[0] + speeds[1] - 5.0).abs() < 0.05, "{speeds:?}");
+        assert!(speeds[1] >= speeds[0], "{speeds:?}");
     }
 
     /// The cubes are pushed apart as they fall, so the order their bodies are
@@ -671,5 +822,32 @@ mod tests {
         sim.loose.show(Vec::new());
         run(&mut sim, 0.1);
         assert_eq!((sim.loose.len(), sim.collider_info.len()), (0, 0));
+    }
+
+    /// What it takes to let in the largest rock there is, 256 cells across.
+    #[test]
+    #[ignore = "benchmark"]
+    fn what_a_large_skin_costs() {
+        let side = 400u32;
+        let at = |x: u32, z: u32| {
+            let (up, turn) = (
+                z as f32 / side as f32 * 3.1,
+                x as f32 / side as f32 * std::f32::consts::TAU,
+            );
+            Vec3::new(up.sin() * turn.cos(), up.cos(), up.sin() * turn.sin()) * 128.0
+        };
+        let vertices: Vec<Vec3> = (0..side * side).map(|i| at(i % side, i / side)).collect();
+        let triangles: Vec<[u32; 3]> = (0..side * (side - 1))
+            .filter(|i| i % side + 1 < side)
+            .flat_map(|i| [[i, i + 1, i + side], [i + 1, i + side + 1, i + side]])
+            .collect();
+        let count = triangles.len();
+        let start = std::time::Instant::now();
+        assert!(surface(vertices.clone(), triangles).is_some());
+        println!("{count} triangles: {:?}", start.elapsed());
+        let cells: Vec<IVec3> = vertices.iter().map(|v| v.as_ivec3()).collect();
+        let start = std::time::Instant::now();
+        SharedShape::voxels(Vector::splat(0.5), &cells);
+        println!("{} cells: {:?}", cells.len(), start.elapsed());
     }
 }
