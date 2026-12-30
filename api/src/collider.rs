@@ -40,11 +40,14 @@ pub enum ColliderShape {
     /// The geometry its object shows, with everything under it; `hull` when it
     /// is the convex hull of that.
     Shown { hull: bool },
+    /// The file [`Description::mesh`] names, as large as the object's scale
+    /// makes it (`engine_backend::scene::asset_geometry` reads it); `hull`
+    /// when it is the convex hull of that.
+    File { hull: bool },
 }
 
 /// The collider that `class`, a `ColliderComponent` as JSON, describes. `None`
-/// for one that is not simulated: turned off, or made from a mesh named by
-/// path.
+/// for one that is not simulated: turned off.
 pub fn placed(class: &Value) -> Option<Placed> {
     Description::deserialize(class).ok()?.placed()
 }
@@ -119,7 +122,8 @@ impl Description {
             Kind::Capsule => ColliderShape::Is(Shape::Capsule { radius, height }),
             Kind::Cylinder => ColliderShape::Is(Shape::Cylinder { radius, height }),
             Kind::Cone => ColliderShape::Is(Shape::Cone { radius, height }),
-            Kind::ConvexHull | Kind::TriangleMesh if !self.mesh.is_empty() => return None,
+            Kind::ConvexHull if !self.mesh.is_empty() => ColliderShape::File { hull: true },
+            Kind::TriangleMesh if !self.mesh.is_empty() => ColliderShape::File { hull: false },
             Kind::ConvexHull => ColliderShape::Shown { hull: true },
             Kind::TriangleMesh => ColliderShape::Shown { hull: false },
         };
@@ -176,7 +180,8 @@ mod tests {
     fn what_is_not_simulated_has_no_shape() {
         let of = |class| placed(&class);
         assert!(of(json!({ "enabled": false })).is_none());
-        assert!(of(json!({ "shape": "ConvexHull", "mesh": "rock.mesh" })).is_none());
+        let named = of(json!({ "shape": "ConvexHull", "mesh": "rock.mesh" })).unwrap();
+        assert_eq!(named.shape, ColliderShape::File { hull: true });
         let shown = of(json!({ "shape": "TriangleMesh", "mesh": "" })).unwrap();
         assert_eq!(shown.shape, ColliderShape::Shown { hull: false });
         assert!(of(json!({ "is_trigger": true })).unwrap().trigger);

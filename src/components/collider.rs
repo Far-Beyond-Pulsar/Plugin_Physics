@@ -20,6 +20,7 @@ use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
+use crate::components::collider_asset;
 use crate::components::collider_geometry::{self, Geometry};
 use crate::components::PhysicsGridComponent;
 use crate::declare_events;
@@ -135,8 +136,8 @@ pub struct ColliderComponent {
     #[property(category = "Shape")]
     pub axis: ColliderAxis,
     /// Convex hull and triangle mesh: leave empty to use the geometry the
-    /// object shows, with everything under it in the hierarchy. (A mesh named
-    /// by path is not simulated yet.)
+    /// object shows, with everything under it in the hierarchy. A mesh named
+    /// here is simulated instead, as large as the object's scale makes it.
     #[property(category = "Shape")]
     pub mesh: CollisionMeshPath,
     /// Reports overlaps instead of blocking.
@@ -241,8 +242,9 @@ declare_events! {
 
 impl ColliderComponent {
     /// Hash of everything that decides the Rapier shape; a change rebuilds it.
-    /// Its layer and material are set on the collider it has.
-    fn signature(&self) -> u64 {
+    /// Its layer and material are set on the collider it has. `scale` is the
+    /// object's, which only a shape read from a file takes.
+    fn signature(&self, scale: [f32; 3]) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match self.shape() {
             ColliderShapeData::Box { half_extents } => {
@@ -279,7 +281,11 @@ impl ColliderComponent {
             }
             ColliderShapeData::ConvexHull { mesh } | ColliderShapeData::TriangleMesh { mesh } => {
                 5u8.hash(&mut h);
+                (self.shape == ColliderShape::ConvexHull).hash(&mut h);
                 mesh.hash(&mut h);
+                if !mesh.is_empty() {
+                    scale.map(f32::to_bits).hash(&mut h);
+                }
             }
         }
         self.center.map(f32::to_bits).hash(&mut h);
@@ -332,9 +338,9 @@ impl ColliderComponent {
     }
 
     /// `geometry` is the object's own, for a shape that
-    /// [uses it](Self::uses_own_geometry). `None` when there is nothing to
-    /// simulate.
-    fn builder(&self, geometry: Option<&Geometry>) -> Option<ColliderBuilder> {
+    /// [uses it](Self::uses_own_geometry), and `scale` the object's, for one
+    /// read from a file. `None` when there is nothing to simulate.
+    fn builder(&self, geometry: Option<&Geometry>, scale: [f32; 3]) -> Option<ColliderBuilder> {
         let builder = match self.shape() {
             ColliderShapeData::Box {
                 half_extents: [x, y, z],
@@ -352,11 +358,8 @@ impl ColliderComponent {
             ColliderShapeData::ConvexHull { mesh } | ColliderShapeData::TriangleMesh { mesh }
                 if !mesh.is_empty() =>
             {
-                tracing::warn!(
-                    "collider mesh `{mesh}`: a mesh named by path is not simulated yet; \
-                     clear it to use the object's own geometry"
-                );
-                return None;
+                let hull = self.shape == ColliderShape::ConvexHull;
+                ColliderBuilder::new(collider_asset::shape(&mesh, hull, scale)?)
             }
             ColliderShapeData::ConvexHull { .. } => {
                 let points: Vec<_> = geometry?.vertices.iter().map(|&v| vector(v)).collect();
@@ -624,7 +627,7 @@ fn apply(sim: &mut Sim, part: Part) {
 fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     let Input { cfg, geometry } = &row.cfg;
     let parent = sim.owner_body.get(&row.owner).copied();
-    let signature = cfg.signature();
+    let signature = cfg.signature(row.transform.scale);
     let at = At::of(&row.transform);
     if let Some(t) = state.colliders.get_mut(&row.instance) {
         t.publishes = publishes(cfg);
@@ -642,7 +645,7 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
         }
         forget(state, sim, row.instance);
     }
-    let Some(builder) = cfg.builder(geometry.as_deref()) else {
+    let Some(builder) = cfg.builder(geometry.as_deref(), row.transform.scale) else {
         return;
     };
     let local = cfg.local_pose();
@@ -1109,9 +1112,13 @@ mod tests {
                 (c.center, c.half_extents) = ([1.0, -2.0, 3.0], [0.1, 0.2, 0.3]);
                 (c.radius, c.height, c.is_trigger) = (0.4, 5.0, true);
                 let straight = c.local_pose();
-                let before = c.signature();
+                let before = c.signature([1.0; 3]);
                 c.rotation = [20.0, -70.0, 35.0];
-                assert_ne!(c.signature(), before, "{shape:?}: a turn makes it again");
+                assert_ne!(
+                    c.signature([1.0; 3]),
+                    before,
+                    "{shape:?}: a turn makes it again"
+                );
                 let turned = c.local_pose();
                 assert_eq!(array(turned.translation), c.center, "{shape:?}");
                 let upright = Pose::from_parts(Vector::ZERO, straight.rotation);

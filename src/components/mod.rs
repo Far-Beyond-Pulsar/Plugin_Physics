@@ -7,6 +7,7 @@
 
 mod character_controller;
 mod collider;
+pub(crate) mod collider_asset;
 pub(crate) mod collider_geometry;
 #[cfg(feature = "gpu")]
 pub mod collision_source;
