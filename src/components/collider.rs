@@ -9,12 +9,14 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use engine_backend::scene::content::is_arriving;
 use engine_class_derive::{engine_class, world_component};
 use physics_api::collider::{Axis, ColliderShape as Placed, Description, Kind};
 use physics_api::world::Shape;
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_solids::Placement;
+use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components_of, owner_of};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -24,10 +26,10 @@ use crate::behavior::{
 };
 use crate::carriers::{self, holder};
 use crate::components::collider_asset;
-use crate::components::collider_geometry::{self, Geometry};
+use crate::components::collider_geometry::{self, Shown};
 use crate::declare_events;
 use crate::hierarchy::{place_of, Above, Hierarchy};
-use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap};
+use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap, StableSet};
 use crate::sim::{ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
@@ -354,7 +356,7 @@ impl ColliderComponent {
     }
 
     /// Whether the shape is made from the geometry of the object itself.
-    fn uses_own_geometry(&self) -> bool {
+    pub(crate) fn uses_own_geometry(&self) -> bool {
         !self.is_simple() && self.mesh.is_empty()
     }
 
@@ -364,7 +366,7 @@ impl ColliderComponent {
     /// `None` when there is nothing to simulate.
     fn builder(
         &self,
-        geometry: Option<&Geometry>,
+        geometry: Option<&Shown>,
         scale: [f32; 3],
     ) -> Option<(ColliderBuilder, Pose)> {
         let placed = self.description().placed(scale)?;
@@ -391,7 +393,12 @@ impl ColliderComponent {
                 ColliderBuilder::new(collider_asset::shape(&self.mesh.0, hull, scale)?)
             }
             Placed::Shown { hull: true } => {
-                let points: Vec<_> = geometry?.vertices.iter().map(|&v| vector(v)).collect();
+                let points: Vec<_> = geometry?
+                    .geometry()
+                    .vertices
+                    .iter()
+                    .map(|&v| vector(v))
+                    .collect();
                 let Some(hull) = ColliderBuilder::convex_hull(&points) else {
                     tracing::warn!("convex hull collider: the geometry encloses no volume");
                     return None;
@@ -399,9 +406,13 @@ impl ColliderComponent {
                 hull
             }
             Placed::Shown { hull: false } => {
-                let geometry = geometry?;
-                let vertices = geometry.vertices.iter().map(|&v| vector(v)).collect();
                 let started = std::time::Instant::now();
+                let geometry = geometry?.geometry();
+                if geometry.triangles.is_empty() {
+                    tracing::warn!("triangle mesh collider: what the object shows has no surface");
+                    return None;
+                }
+                let vertices = geometry.vertices.iter().map(|&v| vector(v)).collect();
                 // Neighbouring triangles are told apart from real edges, so a
                 // character does not catch on the seam between two of them.
                 match ColliderBuilder::trimesh_with_flags(
@@ -482,13 +493,20 @@ pub fn any_uses_own_geometry(world: &World) -> bool {
         .any(|(_, collider)| collider.enabled && collider.uses_own_geometry())
 }
 
+/// Whether `object` has an enabled collider made from its own geometry.
+pub fn is_made_of_shown(world: &World, object: Entity) -> bool {
+    enabled_components_of::<ColliderComponent>(world, object)
+        .iter()
+        .any(|(_, collider)| collider.enabled && collider.uses_own_geometry())
+}
+
 /// What the simulation is told about one collider.
 #[derive(Clone)]
 struct Input {
     cfg: ColliderComponent,
-    /// The object's own geometry, when the shape uses it and the row was
-    /// read because the collider itself changed.
-    geometry: Option<Arc<Geometry>>,
+    /// The object's own geometry, when the shape uses it, the row was read
+    /// because the collider itself changed and all of it is loaded.
+    geometry: Option<Arc<Shown>>,
     /// What its object is under, the nearest first.
     above: Vec<Above>,
 }
@@ -502,13 +520,36 @@ struct News {
     dropped: Vec<Entity>,
 }
 
+/// The colliders that are to be made of what their objects show, while that is
+/// still loading.
+#[derive(Default)]
+struct Arriving(Mutex<StableSet<Entity>>);
+
+/// Those of a world that can be made by now.
+fn arrived(world: &World) -> Vec<Entity> {
+    let arriving = world.extension::<Arriving>();
+    let mut arriving = arriving.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut arrived = Vec::new();
+    arriving.retain(|&instance| {
+        let Some(owner) = owner_of(world, instance) else {
+            return false;
+        };
+        let waits = is_arriving(world, owner);
+        if !waits {
+            arrived.push(instance);
+        }
+        waits
+    });
+    arrived
+}
+
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let hierarchy = world.extension::<Mutex<Hierarchy>>();
     let mut hierarchy = hierarchy.lock().unwrap_or_else(PoisonError::into_inner);
     let mut moves = hierarchy.follow(world, touched);
     moves.reread.extend(touched.moved);
     let touched = Touched {
-        changed: touched.changed.clone(),
+        changed: [touched.changed.as_slice(), &arrived(world)].concat(),
         removed: touched.removed.clone(),
         moved: &moves.reread,
         ..*touched
@@ -553,14 +594,23 @@ fn read_rows(
         }
         hierarchy.note(row.instance, row.owner, &row.cfg.above);
     }
-    // Gathering reads every triangle under the object, so only for a collider
-    // that is new or edited: a moved one keeps the shape it has.
+    // Only for a collider that is new or edited: a moved one keeps the shape it
+    // has.
     let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
+    let arriving = world.extension::<Arriving>();
+    let mut arriving = arriving.0.lock().unwrap_or_else(PoisonError::into_inner);
     let owners: HashMap<Entity, glam::DMat4> = rows
         .upsert
         .iter()
         .filter(|row| row.cfg.cfg.uses_own_geometry())
         .filter(|row| rows.replace || changed.contains(&row.instance))
+        .filter(|row| {
+            let waits = is_arriving(world, row.owner);
+            if waits {
+                arriving.insert(row.instance);
+            }
+            !waits
+        })
         .map(|row| {
             // The inverse of the pose the simulation places the collider with.
             let [x, y, z, w] = quat_from_euler_degrees(row.transform.rotation).map(f64::from);
@@ -573,14 +623,14 @@ fn read_rows(
         .collect();
     if !owners.is_empty() {
         profiling::profile_scope!("Physics::ColliderGeometry");
-        let mut gathered: HashMap<Entity, Arc<Geometry>> =
-            collider_geometry::gather(world, &owners)
+        let gathered: HashMap<Entity, Arc<Shown>> =
+            collider_geometry::gather(world, &owners, |object| is_made_of_shown(world, object))
                 .into_iter()
-                .map(|(owner, geometry)| (owner, Arc::new(geometry)))
+                .map(|(owner, shown)| (owner, Arc::new(shown)))
                 .collect();
         for row in &mut rows.upsert {
             if owners.contains_key(&row.owner) && row.cfg.cfg.uses_own_geometry() {
-                row.cfg.geometry = gathered.remove(&row.owner);
+                row.cfg.geometry = gathered.get(&row.owner).cloned();
                 if row.cfg.geometry.is_none() {
                     tracing::warn!(
                         "mesh collider: the object and the objects under it show no geometry"

@@ -2451,13 +2451,14 @@ mod tests {
 
     #[test]
     fn a_mesh_collider_collides_with_the_geometry_under_its_object() {
-        use pulsar_world_registry::pulsar_scene_model::components::Parent;
+        use pulsar_world_registry::pulsar_scene_model::components::{Parent, StableId};
         let mut world = World::new();
         let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
         // The collider is on a folder; the floor is a child 0.5 m above it,
         // so the ground the character finds must be at the child's height.
         let folder = object(&mut world, [0.0, 1.0, 0.0]);
         let floor = object(&mut world, [0.0, 0.5, 0.0]);
+        world.insert(floor, StableId("floor".into()));
         world.insert(floor, Parent(folder));
         world.insert(floor, TestFloor);
         let mut collider = ColliderComponent::default();
@@ -2477,6 +2478,93 @@ mod tests {
                 .unwrap()
                 .grounded
         );
+    }
+
+    /// Another kind's content: the same floor, once it is loaded.
+    #[derive(Clone, Copy)]
+    struct LateFloor {
+        is_loaded: bool,
+    }
+
+    inventory::submit! {
+        engine_backend::scene::pick::PickRegistration {
+            origin: pulsar_plugins::engine_origin!(),
+            name: "physics.late_floor",
+            shape: |_, _| None,
+            hit: None,
+            triangles: Some(|_, _, _| panic!("it is not gone through in a frame")),
+            sub_objects: None,
+        }
+    }
+
+    inventory::submit! {
+        engine_backend::scene::content::ContentRegistration {
+            origin: pulsar_plugins::engine_origin!(),
+            name: "physics.late_floor",
+            of: |world, object| {
+                use engine_backend::scene::content::{Content, Triangles};
+                let Some(floor) = world.get::<LateFloor>(object) else {
+                    return Content::There(Vec::new());
+                };
+                if !floor.is_loaded {
+                    return Content::Arriving;
+                }
+                let at = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
+                let all: Triangles = Arc::new(move |visit| {
+                    visit([at(-10.0, -10.0), at(-10.0, 10.0), at(10.0, 10.0)]);
+                    visit([at(-10.0, -10.0), at(10.0, 10.0), at(10.0, -10.0)]);
+                });
+                Content::There(vec![all])
+            },
+        }
+    }
+
+    /// What its object shows is loaded some time after the collider is there.
+    #[test]
+    fn a_mesh_collider_is_made_once_all_its_object_shows_is_loaded() {
+        use crate::components::ColliderShape;
+        use pulsar_world_registry::pulsar_scene_model::components::{Parent, StableId};
+        for shape in [ColliderShape::TriangleMesh, ColliderShape::ConvexHull] {
+            let mut world = World::new();
+            let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+            let folder = object(&mut world, [0.0, 1.0, 0.0]);
+            let mut collider = ColliderComponent::default();
+            collider.shape = shape;
+            attach(&mut world, folder, collider);
+            // Two of them, one loaded: half of it is not made. A hull needs a
+            // volume.
+            let parts = [(0.0, true), (0.5, false)].map(|(height, is_loaded)| {
+                let part = object(&mut world, [0.0, height, 0.0]);
+                world.insert(part, StableId(format!("part at {height}")));
+                world.insert(part, Parent(folder));
+                world.insert(part, LateFloor { is_loaded });
+                part
+            });
+            run(&mut world, &mut state, &hub, 0.2);
+            assert_eq!(simulated_counts(&state).1, 0, "{shape:?}");
+            // It goes on elsewhere meanwhile.
+            world
+                .get_mut::<Transform>(folder)
+                .unwrap()
+                .get_mut()
+                .position = [0.0, 3.0, 0.0];
+            run(&mut world, &mut state, &hub, 0.1);
+
+            world.get_mut::<LateFloor>(parts[1]).unwrap().is_loaded = true;
+            run(&mut world, &mut state, &hub, 0.1);
+            assert_eq!(simulated_counts(&state).1, 1, "{shape:?}");
+            let ball = object(&mut world, [1.0, 5.0, 1.0]);
+            let mut round = ColliderComponent::default();
+            round.shape = ColliderShape::Sphere;
+            attach(&mut world, ball, round);
+            attach(&mut world, ball, RigidBodyComponent::default());
+            run(&mut world, &mut state, &hub, 2.0);
+            let height = y(&world, ball);
+            assert!(
+                (height - 4.0).abs() < 0.05,
+                "{shape:?}: it lies at {height}"
+            );
+        }
     }
 
     #[test]
