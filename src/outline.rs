@@ -202,7 +202,7 @@ fn color_of(world: &World, owner: Entity, plain: [f32; 4]) -> [f32; 4] {
 }
 
 fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
-    let shown: Vec<(Entity, &ColliderComponent)> = drawn(world, all)
+    let shown: Vec<(Entity, &ColliderComponent)> = drawn::<ColliderComponent>(world, all)
         .filter(|(_, collider)| collider.enabled)
         .collect();
     // The geometry of those made from their object's, in one pass.
