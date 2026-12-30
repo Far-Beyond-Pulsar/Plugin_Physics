@@ -9,6 +9,9 @@
 //! from the shape's origin it goes wrong the same way, so that part is met
 //! around the sweep.
 //!
+//! A character's capsule is swept this way too: with the library's own sweep
+//! it could pass through a floor a kilometre wide.
+//!
 //! A cylinder that lands on its side meets a face along a line, and Parry says
 //! one of the line's ends, whichever is lower by what f32 leaves. A car's
 //! weight then jumped from one edge of its tyres to the other in every step:
@@ -52,12 +55,12 @@ struct Reach {
 
 impl Reach {
     /// Of `shape` at `pose`, moving at `velocity` for at most `seconds`.
-    fn of(shape: &dyn Shape, pose: &Pose, velocity: Vector, seconds: f32) -> Self {
+    fn of(shape: &dyn Shape, pose: &Pose, velocity: Vector, seconds: f32, gap: f32) -> Self {
         let ball = shape.compute_bounding_sphere(pose);
         let half = velocity * (seconds * 0.5);
         Self {
             center: ball.center + half,
-            radius: (ball.radius + half.length()) * 1.5,
+            radius: (ball.radius + half.length()) * 1.5 + gap,
         }
     }
 
@@ -183,7 +186,10 @@ impl QueryDispatcher for Sweeps {
         g2: &dyn Shape,
         options: ShapeCastOptions,
     ) -> Result<Option<ShapeCastHit>, Unsupported> {
-        let reach = || Reach::of(g2, pos12, local_vel12, options.max_time_of_impact);
+        let reach = || {
+            let gap = options.target_distance;
+            Reach::of(g2, pos12, local_vel12, options.max_time_of_impact, gap)
+        };
         // Around `center` instead of the shape's origin.
         let cast = |part: &dyn Shape, center: Vector| {
             let mut pose = *pos12;

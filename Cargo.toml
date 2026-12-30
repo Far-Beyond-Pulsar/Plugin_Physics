@@ -12,6 +12,7 @@ name = "physics_plugin"
 default = ["gpu"]
 # The rows physics gives the renderer: the colliders effects react to. A dedicated server simulates without them.
 gpu = [
+    "dep:helio",
     "dep:helio-frame-api",
     "dep:bytemuck",
     "engine_backend/render",
@@ -101,6 +102,8 @@ engine_backend = { path = "../../../crates/core/engine_backend", default-feature
 # The frame's collision source contract: the rows colliders derive for every
 # effect that reacts to them (`helio_frame_api::collision`).
 helio-frame-api = { workspace = true, optional = true }
+# The vertices of the lines the editor viewport draws (`crate::outline`).
+helio = { workspace = true, optional = true }
 pulsar_scenedb_derive = { workspace = true }
 bytemuck = { workspace = true, features = ["derive"], optional = true }
 serde = { workspace = true }
