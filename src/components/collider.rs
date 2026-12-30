@@ -2,14 +2,16 @@
 //!
 //! The inspector edits a flat set of fields (a shape kind plus the dimensions
 //! that kind uses); [`ColliderComponent::shape`] folds them into a
-//! [`ColliderShapeData`] for the simulation.
+//! [`ColliderShapeData`], and [`physics_api::collider`] says where and how large
+//! that is on its object.
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use engine_class_derive::{engine_class, world_component};
-use physics_api::collider::{Axis, Description, Kind};
+use physics_api::collider::{Axis, ColliderShape as Placed, Description, Kind};
+use physics_api::world::Shape;
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
@@ -140,6 +142,14 @@ pub struct ColliderComponent {
     /// here is simulated instead, as large as the object's scale makes it.
     #[property(category = "Shape")]
     pub mesh: CollisionMeshPath,
+    /// Box, sphere, capsule, cylinder and cone: the sizes and `center` are in
+    /// the object's own units, so they grow and shrink with its scale, as the
+    /// mesh it shows does. While off they are metres, whatever the scale. A
+    /// round shape stays round on an uneven scale: it takes the larger one
+    /// (`physics_api::collider::Placed::scaled`). Levels saved before the
+    /// setting have it off.
+    #[property(category = "Shape")]
+    pub scale_with_object: bool,
     /// Reports overlaps instead of blocking.
     #[property(category = "Filtering")]
     pub is_trigger: bool,
@@ -178,6 +188,7 @@ impl Default for ColliderComponent {
             height: 1.0,
             axis: ColliderAxis::Y,
             mesh: CollisionMeshPath::default(),
+            scale_with_object: false,
             is_trigger: false,
             affects_fluids: false,
             affects_particles: true,
@@ -243,7 +254,7 @@ declare_events! {
 impl ColliderComponent {
     /// Hash of everything that decides the Rapier shape; a change rebuilds it.
     /// Its layer and material are set on the collider it has. `scale` is the
-    /// object's, which only a shape read from a file takes.
+    /// object's, for a shape that takes it.
     fn signature(&self, scale: [f32; 3]) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         match self.shape() {
@@ -283,10 +294,10 @@ impl ColliderComponent {
                 5u8.hash(&mut h);
                 (self.shape == ColliderShape::ConvexHull).hash(&mut h);
                 mesh.hash(&mut h);
-                if !mesh.is_empty() {
-                    scale.map(f32::to_bits).hash(&mut h);
-                }
             }
+        }
+        if self.takes_scale() {
+            scale.map(f32::to_bits).hash(&mut h);
         }
         self.center.map(f32::to_bits).hash(&mut h);
         self.rotation.map(f32::to_bits).hash(&mut h);
@@ -319,49 +330,66 @@ impl ColliderComponent {
             },
             mesh: self.mesh.0.clone(),
             is_trigger: self.is_trigger,
+            scale_with_object: self.scale_with_object,
         }
     }
 
-    /// The collider's pose in its owner's space.
-    fn local_pose(&self) -> Pose {
-        let turn = self.description().turn();
-        let rotation = Rotation::from_xyzw(turn.x, turn.y, turn.z, turn.w);
-        Pose::from_parts(vector(self.center), rotation)
+    /// Whether its shape has sizes of its own, and is not made from a mesh.
+    fn is_simple(&self) -> bool {
+        !matches!(
+            self.shape,
+            ColliderShape::ConvexHull | ColliderShape::TriangleMesh
+        )
+    }
+
+    /// Whether another scale of its object is another shape. One made from the
+    /// geometry its object shows is only read again when the collider changes.
+    fn takes_scale(&self) -> bool {
+        if self.is_simple() {
+            self.scale_with_object
+        } else {
+            !self.mesh.is_empty()
+        }
     }
 
     /// Whether the shape is made from the geometry of the object itself.
     fn uses_own_geometry(&self) -> bool {
-        matches!(
-            self.shape,
-            ColliderShape::ConvexHull | ColliderShape::TriangleMesh
-        ) && self.mesh.is_empty()
+        !self.is_simple() && self.mesh.is_empty()
     }
 
-    /// `geometry` is the object's own, for a shape that
-    /// [uses it](Self::uses_own_geometry), and `scale` the object's, for one
-    /// read from a file. `None` when there is nothing to simulate.
-    fn builder(&self, geometry: Option<&Geometry>, scale: [f32; 3]) -> Option<ColliderBuilder> {
-        let builder = match self.shape() {
-            ColliderShapeData::Box {
-                half_extents: [x, y, z],
-            } => ColliderBuilder::cuboid(x, y, z),
-            ColliderShapeData::Sphere { radius } => ColliderBuilder::ball(radius),
-            ColliderShapeData::Capsule { radius, height, .. } => {
+    /// The collider and its pose in its owner's space. `geometry` is the
+    /// object's own, for a shape that [uses it](Self::uses_own_geometry), and
+    /// `scale` the object's, for one that [takes it](Self::takes_scale).
+    /// `None` when there is nothing to simulate.
+    fn builder(
+        &self,
+        geometry: Option<&Geometry>,
+        scale: [f32; 3],
+    ) -> Option<(ColliderBuilder, Pose)> {
+        let placed = self.description().placed(scale)?;
+        let turn = placed.rotation;
+        let local = Pose::from_parts(
+            vector(placed.position.to_array()),
+            Rotation::from_xyzw(turn.x, turn.y, turn.z, turn.w),
+        );
+        let builder = match placed.shape {
+            Placed::Is(Shape::Box { half_extents: half }) => {
+                ColliderBuilder::cuboid(half.x, half.y, half.z)
+            }
+            Placed::Is(Shape::Sphere { radius }) => ColliderBuilder::ball(radius),
+            Placed::Is(Shape::Capsule { radius, height }) => {
                 ColliderBuilder::capsule_y(height * 0.5, radius)
             }
-            ColliderShapeData::Cylinder { radius, height, .. } => {
+            Placed::Is(Shape::Cylinder { radius, height }) => {
                 ColliderBuilder::cylinder(height * 0.5, radius)
             }
-            ColliderShapeData::Cone { radius, height, .. } => {
+            Placed::Is(Shape::Cone { radius, height }) => {
                 ColliderBuilder::cone(height * 0.5, radius)
             }
-            ColliderShapeData::ConvexHull { mesh } | ColliderShapeData::TriangleMesh { mesh }
-                if !mesh.is_empty() =>
-            {
-                let hull = self.shape == ColliderShape::ConvexHull;
-                ColliderBuilder::new(collider_asset::shape(&mesh, hull, scale)?)
+            Placed::File { hull } => {
+                ColliderBuilder::new(collider_asset::shape(&self.mesh.0, hull, scale)?)
             }
-            ColliderShapeData::ConvexHull { .. } => {
+            Placed::Shown { hull: true } => {
                 let points: Vec<_> = geometry?.vertices.iter().map(|&v| vector(v)).collect();
                 let Some(hull) = ColliderBuilder::convex_hull(&points) else {
                     tracing::warn!("convex hull collider: the geometry encloses no volume");
@@ -369,7 +397,7 @@ impl ColliderComponent {
                 };
                 hull
             }
-            ColliderShapeData::TriangleMesh { .. } => {
+            Placed::Shown { hull: false } => {
                 let geometry = geometry?;
                 let vertices = geometry.vertices.iter().map(|&v| vector(v)).collect();
                 let started = std::time::Instant::now();
@@ -406,12 +434,11 @@ impl ColliderComponent {
         } else {
             ActiveCollisionTypes::default()
         };
-        Some(
-            builder
-                .sensor(self.is_trigger)
-                .active_collision_types(collision_types)
-                .active_events(ActiveEvents::COLLISION_EVENTS),
-        )
+        let builder = builder
+            .sensor(self.is_trigger)
+            .active_collision_types(collision_types)
+            .active_events(ActiveEvents::COLLISION_EVENTS);
+        Some((builder, local))
     }
 }
 
@@ -645,10 +672,10 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
         }
         forget(state, sim, row.instance);
     }
-    let Some(builder) = cfg.builder(geometry.as_deref(), row.transform.scale) else {
+    let scale = row.transform.scale;
+    let Some((builder, local)) = cfg.builder(geometry.as_deref(), scale) else {
         return;
     };
-    let local = cfg.local_pose();
     let handle = match parent {
         Some(body) => {
             sim.colliders
@@ -1111,7 +1138,11 @@ mod tests {
                 (c.shape, c.axis) = (shape, axis);
                 (c.center, c.half_extents) = ([1.0, -2.0, 3.0], [0.1, 0.2, 0.3]);
                 (c.radius, c.height, c.is_trigger) = (0.4, 5.0, true);
-                let straight = c.local_pose();
+                let turn = |c: &ColliderComponent| {
+                    let turn = c.description().placed([1.0; 3]).unwrap().rotation;
+                    Rotation::from_xyzw(turn.x, turn.y, turn.z, turn.w)
+                };
+                let straight = turn(&c);
                 let before = c.signature([1.0; 3]);
                 c.rotation = [20.0, -70.0, 35.0];
                 assert_ne!(
@@ -1119,30 +1150,37 @@ mod tests {
                     before,
                     "{shape:?}: a turn makes it again"
                 );
-                let turned = c.local_pose();
-                assert_eq!(array(turned.translation), c.center, "{shape:?}");
-                let upright = Pose::from_parts(Vector::ZERO, straight.rotation);
+                let upright = Pose::from_parts(Vector::ZERO, straight);
                 let expected = pose([0.0; 3], c.rotation) * upright;
-                let off = turned.rotation.angle_between(expected.rotation);
+                let off = turn(&c).angle_between(expected.rotation);
                 assert!(off < 1.0e-3, "{shape:?} {axis:?}: {off}");
 
                 let class = serde_json::to_value(&c).unwrap();
-                let read = collider::placed(&class).unwrap();
-                assert_eq!(Some(read), c.description().placed(), "{shape:?}");
+                let read = collider::placed(&class, [1.0; 3]).unwrap();
                 assert_eq!(read.position.to_array(), c.center);
-                let rotation = Rotation::from_xyzw(
-                    read.rotation.x,
-                    read.rotation.y,
-                    read.rotation.z,
-                    read.rotation.w,
-                );
-                assert_eq!(rotation, turned.rotation, "{shape:?}");
                 assert!(read.trigger);
+                // A mesh collider here has nothing to be made of.
+                if c.is_simple() {
+                    let (_, local) = c.builder(None, [1.0; 3]).unwrap();
+                    assert_eq!(array(local.translation), c.center, "{shape:?}");
+                    assert_eq!(local.rotation, turn(&c), "{shape:?}");
+                }
+                // The scale of its object is in both, or in neither.
+                let scale = [2.0, -3.0, 0.5];
+                for follows in [false, true] {
+                    c.scale_with_object = follows;
+                    let class = serde_json::to_value(&c).unwrap();
+                    let read = collider::placed(&class, scale);
+                    assert_eq!(read, c.description().placed(scale), "{shape:?}");
+                    let again = c.signature(scale) != c.signature([1.0; 3]);
+                    assert_eq!(again, follows && c.is_simple(), "{shape:?}");
+                }
             }
         }
         let class = serde_json::to_value(ColliderComponent::default()).unwrap();
         let empty = serde_json::json!({});
-        assert_eq!(collider::placed(&class), collider::placed(&empty));
+        let of = |class| collider::placed(class, [2.0; 3]);
+        assert_eq!(of(&class), of(&empty));
     }
 
     #[test]

@@ -97,6 +97,24 @@ overlaps instead of blocking. Colliders and bodies find each other in either
 order, and when a body is added or removed the collider re-attaches or stays
 where it was.
 
+While `scale_with_object` is off, which is the default, the sizes and `center`
+are metres and the object's scale does not count. While it is on they are in
+the object's own units and grow with its scale, as its mesh does: the built-in
+cube is 200 m at scale 1, so a box around it has `half_extents` of 100 at every
+scale. A shape stays the kind it is, so on an uneven scale
+
+- a box is exact, unless `rotation` turns it by other than right angles: then
+  each edge grows by what the object grows in its direction;
+- a sphere takes the largest of the three;
+- a capsule, cylinder or cone takes the scale along it for its length (a
+  capsule's from tip to tip) and the larger one across it for its radius.
+
+A negative scale mirrors the shape. `physics_api::collider::Placed::scaled` is
+the one place that works this out for the simulation, the navmesh and the
+viewport; the GPU's placement of the collision source rows
+(`helio_frame_api::collision`) does the same. Levels saved before the setting
+have it off and play as they did.
+
 `layer` names a layer of the project's collision layers and `physics_material`
 a `.physmat` file ([Asset types](#asset-types)); both may change while the
 level runs.
@@ -687,9 +705,14 @@ stops with the last component and with the session.
   (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
-- Object scale and parent transforms are ignored; bodies use the object's
-  own `Transform` (except under a physics grid's object). So a still body is
-  not part of a planet that moves.
+- Parent transforms are ignored; bodies use the object's own `Transform`
+  (except under a physics grid's object), and colliders its own scale. So a
+  still body is not part of a planet that moves.
+- A collider with `scale_with_object` keeps its object in the world of a level
+  that streams: how far it reaches is asked without the object, so its scale is
+  not known.
+- A new scale makes a collider again, so scaling one every frame costs more
+  than moving it.
 - On ground that goes at hundreds of metres a second, or turns once in a few
   minutes, bodies creep by up to a few centimetres a second and never sleep.
 - A piloted character's stands outside a physics grid are places in the world,
