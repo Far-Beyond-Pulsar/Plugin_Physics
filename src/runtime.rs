@@ -66,7 +66,7 @@ use pulsar_scenedb::{
 };
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
-use pulsar_solids::{Placement, Region};
+use pulsar_solids::Placement;
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
@@ -80,7 +80,7 @@ use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 use crate::behavior::{behaviors, Apart, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
 use crate::components::PhysicsGridComponent;
 use crate::floating::Floating;
-use crate::ground::{Coming, Sources};
+use crate::ground::{Arrivals, Coming, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
 use crate::math::{euler_degrees_from_quat, At, StableMap};
@@ -111,7 +111,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Around {
     solids: Sources,
     /// Where something solid is still to come.
-    coming: Arc<[Region]>,
+    coming: Arrivals,
     /// The bodies that are no objects.
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
