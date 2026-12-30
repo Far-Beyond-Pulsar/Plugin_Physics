@@ -659,7 +659,7 @@ mod tests {
             seconds,
         };
         waters.waves.push(pulsar_liquids::Swell {
-            on: waters.still[0].clone(),
+            on: waters.still[0],
             waves: std::sync::Arc::new(waves),
         });
         waters
