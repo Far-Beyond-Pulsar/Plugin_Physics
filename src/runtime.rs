@@ -86,12 +86,12 @@ use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::apart::Places;
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
-use crate::components::{Followers, PhysicsGridComponent};
+use crate::components::PhysicsGridComponent;
 use crate::floating::Floating;
 use crate::ground::{Arrivals, Coming, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
-use crate::hierarchy::has_rigid_body;
+use crate::hierarchy::{has_body, walks, Followers};
 use crate::math::{euler_degrees_from_quat, At, StableMap};
 use crate::ongoing::Ongoing;
 use crate::physics_events::{self, EventIds};
@@ -851,9 +851,10 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
             }
         }
     }
-    // A body's `Transform` says another place under another parent.
+    // The `Transform` of a body or a character says another place under another
+    // parent.
     let bodies = streams.reparented.iter().copied();
-    moved.extend(bodies.filter(|&object| has_rigid_body(world, object)));
+    moved.extend(bodies.filter(|&object| has_body(world, object)));
     let Some(cursor) = streams.transforms.as_mut() else {
         return (moved, rescan_all);
     };
@@ -880,6 +881,7 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
                     {
                         if turned_character(world, entity, &before, &now) {
                             streams.self_writes.insert(entity, now);
+                            streams.apart.turned(world, entity);
                             continue;
                         }
                     }
@@ -899,16 +901,7 @@ fn turned_character(
     before: &TransformValue,
     now: &TransformValue,
 ) -> bool {
-    use pulsar_world_registry::pulsar_scene_model::attachments;
-    before.position == now.position
-        && before.scale == now.scale
-        && attachments::instances(world, entity)
-            .iter()
-            .any(|instance| {
-                attachments::meta(world, *instance).is_some_and(|meta| {
-                    meta.class_name == crate::components::CHARACTER_CONTROLLER_CLASS_NAME
-                })
-            })
+    before.position == now.position && before.scale == now.scale && walks(world, entity)
 }
 
 fn apply(

@@ -34,8 +34,9 @@ use std::collections::{HashMap, HashSet};
 
 use pulsar_events::contacts::ContactChange;
 use pulsar_scenedb::{component_id, Component, ComponentId, Entity, World};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{
-    attachments, ComponentOwner, Transform, TransformValue,
+    attachments, ComponentOwner, SceneWorldExt, Transform, TransformValue,
 };
 
 use crate::apart::{Apart, Places};
@@ -159,6 +160,31 @@ impl WriteCtx<'_> {
         }
         self.apart.insert(owner, place);
         true
+    }
+
+    /// Put `owner`, which `component` moves and nothing turns, at `position` in
+    /// the world, unless the result is stale. Returns whether it was taken.
+    pub fn place_unturned(
+        &mut self,
+        world: &mut World,
+        owner: Entity,
+        component: Entity,
+        position: [f64; 3],
+    ) -> bool {
+        if world.parent_of(owner).is_none() {
+            return self.write_transform(world, owner, |t| t.position = position);
+        }
+        let known = self.apart.rotation(owner);
+        let turn = || Some(world_transform_of(world, owner)?.rotation);
+        let Some(rotation) = known.or_else(turn) else {
+            return false;
+        };
+        let place = Apart {
+            component,
+            position,
+            rotation,
+        };
+        self.place_apart(owner, place)
     }
 
     /// `owner`, whose `Transform` was just written, is on ground that moves,

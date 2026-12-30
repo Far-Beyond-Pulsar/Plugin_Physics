@@ -1,20 +1,23 @@
 //! A region that pushes bodies: wind, gravity wells, whirlpools, drag zones.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use engine_class_derive::{engine_class, world_component};
 use physics_api::world::LayerMask;
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
-use rapier3d::prelude::RigidBodyHandle;
+use rapier3d::prelude::{Pose, RigidBodyHandle};
 use serde::{Deserialize, Serialize};
 
-use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
+use crate::behavior::{
+    read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched,
+};
 use crate::declare_events;
-use crate::math::{array, length, single, vector};
+use crate::hierarchy::{place_of, Above, Followers};
+use crate::math::{array, length, single, vector, At};
 use crate::sim::Sim;
 use crate::space::Group;
-use glam::DVec3;
 
 /// The class name scripts and level files use.
 pub const FORCE_FIELD_CLASS_NAME: &str = "ForceFieldComponent";
@@ -53,7 +56,7 @@ pub struct ForceFieldComponent {
     /// Force at full strength; for drag, the drag coefficient.
     #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Field")]
     pub strength: f32,
-    /// Directional fields, in the owner's space.
+    /// Directional fields: which way it pushes, in the owner's space.
     #[property(category = "Field")]
     pub direction: [f32; 3],
     #[property(min = 0.0, max = 100000.0, step = 0.1, category = "Range")]
@@ -111,7 +114,7 @@ declare_events! {
 }
 
 /// Force a field applies to a body `offset` from its centre moving at
-/// `velocity`.
+/// `velocity`, all in the axes of the field's object.
 pub fn field_force(field: &ForceFieldComponent, offset: [f32; 3], velocity: [f32; 3]) -> [f32; 3] {
     let scale = field.strength * field.falloff_at(length(offset));
     if scale == 0.0 {
@@ -141,23 +144,67 @@ pub fn field_force(field: &ForceFieldComponent, offset: [f32; 3], velocity: [f32
     direction.map(|d| d * scale)
 }
 
+/// What the simulation is told about one field. The row's transform is its place
+/// in the world.
+#[derive(Clone)]
+struct Input {
+    cfg: ForceFieldComponent,
+    /// What its object is under, the nearest first.
+    above: Vec<Above>,
+}
+
 /// Simulation-side state: the fields as stepped each run. The working copy
-/// is replaced by every edit in SceneDB; the field's centre follows its
-/// object when that moves.
+/// is replaced by every edit in SceneDB, and whenever its object or something
+/// above that moved.
 #[derive(Default)]
 struct State {
-    fields: HashMap<Entity, Row<ForceFieldComponent>>,
+    fields: HashMap<Entity, Row<Input>>,
     /// `(field object, body object)` pairs currently in range.
     inside: HashSet<(Entity, Entity)>,
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
-    read_rows::<ForceFieldComponent>(world, touched, |c| c.enabled)
-        .map(|rows| Box::new(rows) as Part)
+    let followers = world.extension::<Mutex<Followers>>();
+    let mut followers = followers.lock().unwrap_or_else(PoisonError::into_inner);
+    let followers = &mut followers.fields;
+    if touched.rescan {
+        followers.clear();
+    }
+    let mut moved = touched.moved.clone();
+    for &object in touched.carried {
+        moved.extend(followers.of(object));
+    }
+    let touched = Touched {
+        changed: touched.changed.clone(),
+        removed: touched.removed.clone(),
+        moved: &moved,
+        ..*touched
+    };
+    let id = component_id::<ForceFieldComponent>();
+    let mut rows = read_rows_with(world, &touched, id, |world, instance| {
+        let cfg = world.get::<ForceFieldComponent>(instance)?;
+        cfg.enabled.then(|| Input {
+            cfg: cfg.clone(),
+            above: Vec::new(),
+        })
+    })?;
+    for &instance in &rows.remove {
+        followers.forget(instance);
+    }
+    for row in &mut rows.upsert {
+        if let Some((place, above)) = place_of(world, row.owner) {
+            row.transform = place;
+            row.cfg.above = above;
+        }
+        let above = row.cfg.above.iter().map(|one| one.object);
+        let by = std::iter::once(row.owner).chain(above).collect();
+        followers.note(row.instance, row.owner, by);
+    }
+    Some(Box::new(rows))
 }
 
 fn apply(sim: &mut Sim, part: Part) {
-    let Ok(rows) = part.downcast::<Rows<ForceFieldComponent>>() else {
+    let Ok(rows) = part.downcast::<Rows<Input>>() else {
         return;
     };
     sim.with_state::<State, _>(|state, _| {
@@ -167,15 +214,39 @@ fn apply(sim: &mut Sim, part: Part) {
         for instance in &rows.remove {
             state.fields.remove(instance);
         }
-        for mut row in rows.upsert {
-            // Rows that did not move arrive with a possibly stale transform:
-            // keep the centre the field already had.
-            if let (false, Some(old)) = (row.moved, state.fields.get(&row.instance)) {
-                row.transform = old.transform;
-            }
+        for row in rows.upsert {
             state.fields.insert(row.instance, row);
         }
     });
+}
+
+/// Where a field is: on the body that takes its object along, which the scene
+/// has a frame behind, or where the scene says.
+fn stands(sim: &Sim, field: &Row<Input>) -> At {
+    let told = At::of(&field.transform);
+    let body = |object: Entity| {
+        let &handle = sim.owner_body.get(&object)?;
+        Some((handle, sim.bodies.get(handle)?))
+    };
+    // A character's body is not turned the way its object faces.
+    let placed = |handle, body, seen: &Pose| {
+        let walks = sim.walking.contains_key(&handle);
+        (!walks).then(|| sim.at(body).then(seen))
+    };
+    if let Some((handle, body)) = body(field.owner) {
+        return placed(handle, body, &Pose::IDENTITY).unwrap_or(told);
+    }
+    let ship = sim.grids.above(field.owner);
+    for one in &field.cfg.above {
+        if Some(one.object) == ship {
+            return sim.grids.seat(field.owner).map_or(told, |(_, at)| at);
+        }
+        if let Some((handle, body)) = body(one.object) {
+            let seen = Pose::from_parts(single(one.seen.position), one.seen.rotation.as_quat());
+            return placed(handle, body, &seen).unwrap_or(told);
+        }
+    }
+    told
 }
 
 /// `pairs` in an order of their own, for events said the same way every run.
@@ -199,10 +270,10 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
         let fields: Vec<_> = rows
             .into_iter()
             .map(|field| {
-                let layers = sim.layers.mask(&field.cfg.affected_layer, |name| {
+                let layers = sim.layers.mask(&field.cfg.cfg.affected_layer, |name| {
                     sim.problems.layer(name, sim.layers.on());
                 });
-                (field, layers)
+                (field, layers, stands(sim, field))
             })
             .collect();
         let mut owners: Vec<(Entity, RigidBodyHandle)> =
@@ -217,32 +288,36 @@ fn before_step(sim: &mut Sim, out: &mut Output) {
             }
             // In the world's axes, as fields are.
             let group = Group::of(body.user_data);
-            let velocity = array(sim.space.out_axes(group, body.linvel()));
+            let velocity = sim.space.out_axes(group, body.linvel());
             let at = sim.at(body).position;
             let on = body
                 .colliders()
                 .iter()
                 .filter_map(|&collider| sim.colliders.get(collider))
                 .fold(0, |on, c| on | c.collision_groups().memberships.bits());
-            for (field, layers) in &fields {
+            for (field, layers, stands) in &fields {
                 // A body without a collider is on no layer.
                 if !layers.intersects(LayerMask(on)) && *layers != LayerMask::ALL {
                     continue;
                 }
-                let offset = array(single(at - DVec3::from(field.transform.position)));
-                let radius = field.cfg.radius;
-                if radius > 0.0 && length(offset) <= radius {
-                    inside.insert((field.owner, owner));
+                let offset = single(at - stands.position);
+                let radius = field.cfg.cfg.radius;
+                if !(radius > 0.0 && length(array(offset)) <= radius) {
+                    continue;
                 }
-                let force = field_force(&field.cfg, offset, velocity);
+                inside.insert((field.owner, owner));
+                // It pushes along its object's axes.
+                let [offset, velocity] =
+                    [offset, velocity].map(|v| array(stands.rotation.inverse() * v));
+                let force = field_force(&field.cfg.cfg, offset, velocity);
                 if force != [0.0; 3] {
-                    forces.push((handle, force));
+                    forces.push((handle, array(stands.rotation * vector(force))));
                 }
             }
         }
         // Of two fields on one object, the same one is named in every run.
         let by_owner: HashMap<Entity, Entity> =
-            fields.iter().map(|(f, _)| (f.owner, f.instance)).collect();
+            fields.iter().map(|(f, ..)| (f.owner, f.instance)).collect();
         for (field, body) in in_order(inside.difference(&state.inside)) {
             if let Some(&component) = by_owner.get(&field) {
                 out.events.push(PhysEvent {
