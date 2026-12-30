@@ -177,6 +177,79 @@ fn close(a: f32, b: f32, by: f32) -> bool {
     (a - b).abs() <= by
 }
 
+// ── Joints ──────────────────────────────────────────────────────────────────
+
+/// The side the editor draws a joint's travel on (`crate::outline`).
+#[test]
+fn a_sliders_limits_are_of_the_connected_end_against_this_one() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        kind: crate::components::JointKind::Slider,
+        connected_anchor: [0.0, 5.0, 0.0],
+        axis: [0.0, 1.0, 0.0],
+        limits_enabled: true,
+        limit_min: 0.0,
+        limit_max: 2.0,
+        ..Default::default()
+    };
+    level.attach(object, joint);
+    level.run(3.0);
+    assert!(
+        (level.at(object).y - 3.0).abs() < 0.05,
+        "{}",
+        level.at(object)
+    );
+}
+
+// ── Large floors ────────────────────────────────────────────────────────────
+
+/// A character dropped on a floor `half` metres out to each side, walked for a
+/// second: the lowest its origin ever was, where it ended and whether it stands.
+fn dropped_and_walked(half: f32, at: [f64; 2]) -> (f64, DVec3, bool) {
+    let mut level = Level::new();
+    level.fixed([0.0, -0.5, 0.0], [half, 0.5, half], "Default");
+    let object = level.object([at[0], 1.5, at[1]]);
+    let walker = level.attach(object, CharacterControllerComponent::default());
+    let mut lowest = f64::MAX;
+    for frame in 0..180 {
+        if frame == 120 {
+            let mut walker = level
+                .world
+                .get_mut::<CharacterControllerComponent>(walker)
+                .unwrap();
+            walker.desired_velocity = [2.0, 0.0, 1.0];
+        }
+        level.frame(FRAME);
+        lowest = lowest.min(level.at(object).y);
+    }
+    let walker = level
+        .world
+        .get::<CharacterControllerComponent>(walker)
+        .unwrap();
+    (lowest, level.at(object), walker.grounded)
+}
+
+#[test]
+fn a_character_stands_on_a_floor_of_any_size() {
+    let (_, small, grounded) = dropped_and_walked(5.0, [0.0, 0.0]);
+    assert!(grounded && small.y > 0.5, "on a small floor: {small}");
+    assert!(small.x > 1.0, "walks: {small}");
+    for half in [50.0, 150.0, 400.0, 500.0, 1000.0, 5000.0] {
+        for at in [[0.0, 0.0], [f64::from(half) * 0.6, f64::from(half) * -0.3]] {
+            let (lowest, end, grounded) = dropped_and_walked(half, at);
+            let case = format!("half extent {half} at {at:?}: lowest {lowest}, ended {end}");
+            assert!(grounded, "not grounded, {case}");
+            assert!(lowest > small.y - 0.05, "sank, {case}");
+            assert!((end.y - small.y).abs() < 0.02, "rests elsewhere, {case}");
+            assert!(
+                (end.x - at[0] - small.x).abs() < 0.1,
+                "walks otherwise, {case}"
+            );
+        }
+    }
+}
+
 // ── Layers ──────────────────────────────────────────────────────────────────
 
 #[test]

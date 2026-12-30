@@ -29,6 +29,7 @@ use crate::groups::DEFAULT_LAYER;
 use crate::math::{metres, single, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{is_in, Group};
+use crate::sweep::Sweeps;
 
 /// The class name scripts and level files use.
 pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent";
@@ -1008,7 +1009,7 @@ fn platform_under(
     body: RigidBodyHandle,
     position: &Pose,
 ) -> Option<RigidBodyHandle> {
-    let dispatcher = DefaultQueryDispatcher;
+    let dispatcher = Sweeps;
     let here = met_by(t, group_of(sim, body));
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
@@ -1134,7 +1135,7 @@ fn walk(
     t.fell = t.vertical;
     let desired = (velocity + up * t.vertical) * seconds + walk.carried;
     let shape = t.capsule.standing(t.feet);
-    let dispatcher = DefaultQueryDispatcher;
+    let dispatcher = Sweeps;
     let here = met_by(t, group);
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,

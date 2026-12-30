@@ -87,6 +87,19 @@ impl SimConfig {
     }
 }
 
+/// The setting that draws every collider and joint, not the selection's only.
+const SHOW_ALL_COLLIDERS: &str = "show_all_colliders";
+
+/// Whether the editor viewport draws every collider and joint.
+#[cfg(feature = "gpu")]
+pub fn show_all_colliders(config: &ConfigManager) -> bool {
+    config
+        .get(NS_PROJECT, OWNER, SHOW_ALL_COLLIDERS)
+        .ok()
+        .and_then(|value| value.as_bool().ok())
+        .unwrap_or(false)
+}
+
 /// The project's `.physlayers` table; empty: none.
 pub fn collision_layers(config: &ConfigManager) -> String {
     config
@@ -203,6 +216,17 @@ pub fn register(cfg: &'static ConfigManager) {
             step: 0.1,
         })
         .validator(Validator::float_range(0.1, 10.0)),
+    )
+    .setting(
+        SHOW_ALL_COLLIDERS,
+        SchemaEntry::new(
+            "Draw every collider and joint in the editor viewport. Off, only those of \
+                 the selected objects",
+            false,
+        )
+        .label("Show All Colliders")
+        .page("Viewport")
+        .field_type(FieldType::Checkbox),
     )
     .setting(
         COLLISION_LAYERS,

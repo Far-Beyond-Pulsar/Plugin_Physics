@@ -57,6 +57,17 @@ const STEP: System = System::new("pulsar.physics.step", crate::runtime::run).aft
 /// Everything the runtime part registers: the component classes (the rigid
 /// body's with the simulation step) and the colliders' rows.
 pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
+    // ── Viewport ────────────────────────────────────────────────────────────
+    // Colliders and joints as lines in an editor viewport.
+    #[cfg(feature = "gpu")]
+    p.add(
+        engine_backend::subsystems::render::EditorLinesRegistration {
+            origin: p.origin(),
+            name: "physics.colliders",
+            new: crate::outline::new_lines,
+        },
+    );
+
     // ── Component classes ───────────────────────────────────────────────────
 
     // Existence is lifecycle: each of the five classes registers itself in

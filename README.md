@@ -215,6 +215,15 @@ Not yet: water, moving ground, interiors seen by other plugins as solid ground,
 a joint between two grids that leaves each end on its own deck, and editing
 volumes in the viewport.
 
+## In the editor viewport
+
+The selected objects show their colliders (a character's capsule too) and their
+joints as lines: colliders in orange, a joint's anchors and axis in magenta and
+the travel its limits leave the object in yellow. **Show All Colliders**
+(Project Settings, Physics, Viewport) draws those of every object, solid ones in
+green and triggers in blue. A mesh collider of more than 20 000 triangles is
+drawn as its bounds (`src/outline.rs`).
+
 ## Asset types
 
 | Asset | Extension | Contents |
@@ -636,6 +645,7 @@ stops with the last component and with the session.
 | `src/behavior.rs` | The `PhysicsBehavior` contract and `read_rows` |
 | `src/asked.rs` | What the game set of a value that the simulation also writes |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
+| `src/outline.rs` | Colliders and joints as the editor viewport draws them |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
