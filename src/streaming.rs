@@ -23,24 +23,28 @@ use crate::math::quat_from_euler_degrees;
 /// The size taken for a body whose own is not known (yet), in metres.
 const UNKNOWN_SIZE: f64 = 2.0;
 
-/// How far the collider goes from its object, in metres. None, which keeps the
-/// object in the world, for
+/// How far the collider goes from its object, in metres: an object's scale
+/// does not change it. None, which keeps the object in the world, for
 ///
 /// - a trigger: it tells of kinematic things too, which are no
 ///   [`bodies`], and does so wherever the viewer is;
 /// - a convex hull or triangle mesh: it is made from meshes that are still
-///   loading when the object arrives, so it could not be solid in time;
-/// - one that scales with its object, whose scale is not known here.
+///   loading when the object arrives, so it could not be solid in time.
 pub fn collider_reach(collider: &dyn Any) -> Option<f32> {
     let collider = collider.downcast_ref::<ColliderComponent>()?;
-    if collider.is_trigger || collider.scale_with_object {
-        return None;
-    }
-    extent(collider, [1.0; 3])
+    (!collider.is_trigger).then(|| extent(collider)).flatten()
+}
+
+/// None for the shapes that are made from meshes, and for one that scales with
+/// its object, whose scale is not known here.
+fn extent(collider: &ColliderComponent) -> Option<f32> {
+    (!collider.scale_with_object)
+        .then(|| extent_at(collider, [1.0; 3]))
+        .flatten()
 }
 
 /// On an object of this scale. None for the shapes that are made from meshes.
-fn extent(collider: &ColliderComponent, scale: [f32; 3]) -> Option<f32> {
+fn extent_at(collider: &ColliderComponent, scale: [f32; 3]) -> Option<f32> {
     let description = Description {
         // One that is off may be turned on.
         enabled: true,
@@ -137,7 +141,7 @@ fn size(world: &World, object: Entity) -> f64 {
         let Some(collider) = world.get::<ColliderComponent>(instance) else {
             continue;
         };
-        size = size.max(match extent(collider, scale) {
+        size = size.max(match extent_at(collider, scale) {
             Some(extent) => f64::from(extent),
             // As the simulation has it.
             None => physics_api::world::of(world)
@@ -186,9 +190,13 @@ mod tests {
     }
 
     #[test]
+    fn a_collider_that_scales_stays_in_the_world() {
+        assert_eq!(reach(|c| c.scale_with_object = true), None);
+    }
+
+    #[test]
     fn what_could_be_missed_stays_in_the_world() {
         assert_eq!(reach(|c| c.is_trigger = true), None);
-        assert_eq!(reach(|c| c.scale_with_object = true), None);
         assert_eq!(reach(|c| c.shape = ColliderShape::TriangleMesh), None);
         assert_eq!(reach(|c| c.shape = ColliderShape::ConvexHull), None);
         let body = |body_type| {
