@@ -157,6 +157,24 @@ it along and turns it, in the air too while that ground's pull holds it.
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
+It says where its feet come down (`pulsar_treads`): one tread for each step, by
+the distance walked over the ground it stands on, and both feet when it lands.
+Footstep sounds and ground that keeps footprints read them. The stride is that
+of a person 1.8 m tall; an object with a `pulsar_treads::strides::Build` walks
+as that says. While nothing in the level reads treads, none are made.
+
+It goes slower where its feet sink in snow, mud or sand (`pulsar_treads::soft`),
+as a person does who puts in the same effort: two thirds of its speed where they
+sink 20 cm, all of it on a trodden path. `slowed_by_soft_ground` is how much of
+that it feels; 0 is not at all. A piloted controller has the depth in its
+`Stand`, so the machine of the player and the server slow it down alike.
+
+On ice, such as a frozen puddle, it can only speed up, turn and stop as hard as
+shoes hold there, about 1 m/s each second: from a walk of 4 m/s it slides 8 m.
+`slides_on_ice` is how much of that it does; 0 has it walk as anywhere else.
+A roof keeps rain and ice from the ground, which is looked for with one ray
+from its feet, and only where something is wet.
+
 ### ForceFieldComponent
 
 A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or

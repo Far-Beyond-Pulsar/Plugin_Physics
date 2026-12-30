@@ -67,6 +67,7 @@ use pulsar_scenedb::{
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::{Placement, Region};
+use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
     local_for_entity, world_transform_of, MAX_DEPTH,
@@ -115,6 +116,8 @@ struct Around {
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
     waters: Liquids,
+    /// Snow, mud and sand that feet sink in.
+    soft: SoftGrounds,
 }
 
 #[derive(Default)]
@@ -376,6 +379,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.loose.show(around.loose);
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
+                sim.soft = around.soft;
             }
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
@@ -571,6 +575,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         loose: pulsar_solids::loose::sources(world),
         gravity,
         waters: Liquids::of(world),
+        soft: SoftGrounds::of(world),
     };
 
     let PhysicsSession {
@@ -1763,6 +1768,86 @@ mod tests {
                 .unwrap()
                 .grounded
         );
+    }
+
+    /// Both feet when it lands, then a foot for each stride it walks, on top of
+    /// the ground, and none before it lands or once it stands.
+    #[test]
+    fn the_feet_of_a_controller_come_down() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        pulsar_treads::listen(&mut world);
+        let hero = object(&mut world, [0.0, 3.0, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        let mut cursor = 0;
+        let mut go = |world: &mut World, speed: f32, seconds: f32| {
+            let mut walker = world.get_mut::<CharacterControllerComponent>(controller);
+            walker.as_mut().unwrap().desired_velocity = [speed, 0.0, 0.0];
+            drop(walker);
+            run(world, &mut state, &hub, seconds);
+            let mut treads = Vec::new();
+            pulsar_treads::of(world)
+                .unwrap()
+                .read(&mut cursor, |tread| treads.push(*tread));
+            treads
+        };
+        let landed = go(&mut world, 0.0, 1.5);
+        assert_eq!(landed.iter().map(|t| t.part).collect::<Vec<_>>(), [0, 1]);
+        assert!(landed.iter().all(|t| t.speed > 3.0), "{landed:?}");
+        let steps = go(&mut world, 1.4, 3.0);
+        // 4.2 m of 75 cm each, and the first at once.
+        assert!((5..=7).contains(&steps.len()), "{steps:?}");
+        for (n, step) in steps.iter().enumerate() {
+            assert!(step.who == hero && usize::from(step.part) == n % 2);
+            assert!((step.at.y - 0.5).abs() < 0.02, "on the slab: {step:?}");
+            assert!((step.at.z.abs() - 0.1).abs() < 0.01, "{step:?}");
+            assert!(step.forward.x > 0.99 && step.up == glam::Vec3::Y);
+            // 80 kg.
+            assert!((780.0..1000.0).contains(&step.load), "{step:?}");
+        }
+        go(&mut world, 0.0, 0.3);
+        assert!(go(&mut world, 0.0, 1.0).is_empty());
+    }
+
+    /// A character that stands about is told how it walks: its next steps are
+    /// those of its new build, and its old ones when that is taken away.
+    #[test]
+    fn a_standing_character_takes_the_steps_of_its_new_build() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        pulsar_treads::listen(&mut world);
+        let hero = object(&mut world, [-10.0, 2.0, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        let mut cursor = 0;
+        let mut steps = |world: &mut World| {
+            run(world, &mut state, &hub, 1.5);
+            pulsar_treads::of(world).unwrap().read(&mut cursor, |_| ());
+            for (speed, seconds) in [(1.5, 4.0), (0.0, 0.3)] {
+                let mut walker = world.get_mut::<CharacterControllerComponent>(controller);
+                walker.as_mut().unwrap().desired_velocity = [speed, 0.0, 0.0];
+                drop(walker);
+                run(world, &mut state, &hub, seconds);
+            }
+            let mut steps = 0u32;
+            pulsar_treads::of(world)
+                .unwrap()
+                .read(&mut cursor, |_| steps += 1);
+            steps
+        };
+        let person = steps(&mut world);
+        let long = pulsar_treads::strides::Build {
+            stride: 1.5,
+            ..Default::default()
+        };
+        world.insert(hero, long);
+        let giant = steps(&mut world);
+        world.remove::<pulsar_treads::strides::Build>(hero);
+        let again = steps(&mut world);
+        assert!((7..=10).contains(&person), "{person}");
+        assert!((3..=6).contains(&giant), "{giant}");
+        assert!(again.abs_diff(person) <= 1, "{again} of {person}");
     }
 
     /// The frames that `asks_reach` runs: `rate` a second, each result shown

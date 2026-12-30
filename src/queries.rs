@@ -236,6 +236,10 @@ impl Sources {
 /// that the collider was made from, at most.
 const SAME: f32 = 0.02;
 
+/// How high over the ground, in metres, something is a roof over it.
+const ROOFS: f32 = 200.0;
+const OVER_GROUND: f32 = 0.05;
+
 fn nearer(a: &Hit, b: &Hit) -> Ordering {
     a.distance.total_cmp(&b.distance)
 }
@@ -365,6 +369,12 @@ impl Snapshot {
         let reach = met.as_ref().map_or(ray.length, |hit| hit.distance);
         let beyond = self.sources.hits(ray, direction, reach, filter, &hulls);
         met.into_iter().chain(beyond).min_by(nearer)
+    }
+
+    /// Whether nothing is over the ground at `place`, `up` of it.
+    pub fn is_open(&self, place: DVec3, up: Vec3, filter: &Filter) -> bool {
+        let from = place + (up * OVER_GROUND).as_dvec3();
+        self.raycast(&Ray::new(from, up, ROOFS), filter).is_none()
     }
 
     pub fn raycast_all(&self, ray: &Ray, filter: &Filter) -> Vec<Hit> {
