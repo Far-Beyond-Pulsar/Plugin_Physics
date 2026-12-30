@@ -70,9 +70,7 @@ use pulsar_solids::{Placement, Region};
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::{
-    ComponentOwner, SceneWorldExt, Transform, TransformValue,
-};
+use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::apart::Places;

@@ -3,6 +3,7 @@
 use super::parents::{put, slab, stands, top, under};
 use super::*;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::reparent_keeping_world;
+use pulsar_world_registry::pulsar_scene_model::SceneWorldExt;
 
 fn body(kind: BodyType) -> RigidBodyComponent {
     let mut body = RigidBodyComponent::default();
