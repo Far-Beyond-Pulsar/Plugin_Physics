@@ -1495,6 +1495,12 @@
           "type": "f32"
         },
         {
+          "name": "broken",
+          "display_name": "Broken",
+          "category": "Joint",
+          "type": "bool"
+        },
+        {
           "name": "collide_connected",
           "display_name": "Collide Connected",
           "category": "Joint",
@@ -1584,6 +1590,17 @@
           "category": "Joint",
           "params": [],
           "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_broken",
+          "display_name": "Get Broken",
+          "category": "Joint",
+          "params": [],
+          "return_type": "bool",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -1739,6 +1756,22 @@
             {
               "name": "value",
               "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_broken",
+          "display_name": "Set Broken",
+          "category": "Joint",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
             }
           ],
           "return_type": null,
