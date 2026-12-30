@@ -1510,6 +1510,30 @@
           "type": "bool"
         },
         {
+          "name": "motor",
+          "display_name": "Motor",
+          "category": "Motor",
+          "type": "MotorMode"
+        },
+        {
+          "name": "motor_position",
+          "display_name": "Motor Position",
+          "category": "Motor",
+          "type": "f32"
+        },
+        {
+          "name": "motor_strength",
+          "display_name": "Motor Strength",
+          "category": "Motor",
+          "type": "f32"
+        },
+        {
+          "name": "motor_velocity",
+          "display_name": "Motor Velocity",
+          "category": "Motor",
+          "type": "f32"
+        },
+        {
           "name": "rest_length",
           "display_name": "Rest Length",
           "category": "Spring",
@@ -1639,6 +1663,50 @@
           "category": "Limits",
           "params": [],
           "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_motor",
+          "display_name": "Get Motor",
+          "category": "Motor",
+          "params": [],
+          "return_type": "MotorMode",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_motor_position",
+          "display_name": "Get Motor_position",
+          "category": "Motor",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_motor_strength",
+          "display_name": "Get Motor_strength",
+          "category": "Motor",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_motor_velocity",
+          "display_name": "Get Motor_velocity",
+          "category": "Motor",
+          "params": [],
+          "return_type": "f32",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -1834,6 +1902,70 @@
             {
               "name": "value",
               "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_motor",
+          "display_name": "Set Motor",
+          "category": "Motor",
+          "params": [
+            {
+              "name": "value",
+              "type": "MotorMode"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_motor_position",
+          "display_name": "Set Motor_position",
+          "category": "Motor",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_motor_strength",
+          "display_name": "Set Motor_strength",
+          "category": "Motor",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_motor_velocity",
+          "display_name": "Set Motor_velocity",
+          "category": "Motor",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
             }
           ],
           "return_type": null,
