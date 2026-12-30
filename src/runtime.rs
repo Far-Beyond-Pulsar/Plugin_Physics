@@ -42,6 +42,17 @@
 //! and the simulation's results come back a frame later. Nothing on the game
 //! thread waits for the simulation.
 //!
+//! # After a panic
+//!
+//! A simulation that panicked is thrown away, whatever state it was in, and
+//! the level is where the next one comes from: the thread says that the last
+//! one is lost, the next frame ends what that one had touching and reads the
+//! whole level again, as the first read does, and until then nothing is
+//! simulated. Bodies go on from where they were last seen, at the speed they
+//! had. What only the simulation knew is gone: a joint that broke holds
+//! again. After [`MAX_PANICS`] in a row physics stands still until the next
+//! play.
+//!
 //! # The simulation thread
 //!
 //! One thread per `World`, named `Pulsar-Physics`, a service of the engine's thread registry (visible in the Tasks window). Its scopes (`Physics::*`)
@@ -50,7 +61,7 @@
 
 use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -82,6 +93,7 @@ use crate::groups::Layers;
 use crate::handle::Handle;
 use crate::hierarchy::{has_body, walks, Followers};
 use crate::math::{euler_degrees_from_quat, At, StableMap};
+use crate::ongoing::Ongoing;
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
 use crate::queries::Snapshot;
@@ -95,6 +107,16 @@ const MAX_GEOMETRY_WAIT_SECONDS: f32 = 30.0;
 
 /// Events kept for a frame the game thread has not collected yet.
 const MAX_PENDING_EVENTS: usize = 10_000;
+
+/// A simulation that panics so often within [`PANICS_WITHIN`] is not started
+/// again before the next play: the level itself breaks it, and reading all of
+/// it anew every frame would only hold up the game.
+const MAX_PANICS: usize = 3;
+const PANICS_WITHIN: Duration = Duration::from_secs(10);
+
+/// The engine's `editor_task_queue::SURVIVED_PANIC`: the editor saves a report
+/// of what is logged under it and tells the person.
+const SURVIVED_PANIC: &str = "survived_panic";
 
 /// Who the contacts this simulation reports come from.
 const PRODUCER: &str = pulsar_plugins::origin!();
@@ -121,6 +143,8 @@ struct Around {
 #[derive(Default)]
 struct Inbox {
     parts: Vec<(usize, Part)>,
+    /// `parts` hold everything there is in the level.
+    whole: bool,
     /// Impulses and forces asked for, in order.
     pushes: Vec<Pushed>,
     /// The project's settings, when they changed: how it steps and the
@@ -156,6 +180,9 @@ struct Shared {
     counts: Mutex<(usize, usize, usize)>,
     /// The solid colliders, for other plugins.
     solids: Arc<ColliderSolids>,
+    /// The simulation panicked, and the new one has nothing in it. Set once
+    /// all that the last one did is in the outbox.
+    lost: AtomicBool,
     submitted: AtomicU64,
     processed: Mutex<u64>,
     settled: Condvar,
@@ -166,6 +193,7 @@ impl Shared {
     fn submit(
         &self,
         parts: Vec<(usize, Part)>,
+        whole: bool,
         around: Around,
         drivers: Vec<Arc<dyn BodyDriver>>,
         dt: f32,
@@ -174,6 +202,7 @@ impl Shared {
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
+            inbox.whole |= whole;
             inbox.pushes.extend(pushes);
             inbox.around = Some(around);
             inbox.drivers = Some(drivers);
@@ -322,13 +351,18 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     let mut files = crate::project_files::changes();
     let mut sim = new_sim(&shared.handle, &config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
+    let mut ongoing = Ongoing::default();
+    let mut panics: Vec<Instant> = Vec::new();
+    // The simulation is a new one after a panic: what changes in the level
+    // means nothing to it before it has all of it.
+    let mut empty = false;
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
     // the thread waits or works is `set_idle`.
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, around, drivers, changed, dt, handled) = {
+        let (parts, whole, pushes, around, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -348,6 +382,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             let handled = shared.submitted.load(Ordering::Acquire);
             (
                 std::mem::take(&mut inbox.parts),
+                std::mem::take(&mut inbox.whole),
                 std::mem::take(&mut inbox.pushes),
                 inbox.around.take(),
                 inbox.drivers.take(),
@@ -372,6 +407,12 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             read_layers(&mut sim, &shared.handle, &config.1);
             sim.refresh = true;
         }
+        empty &= !whole;
+        if empty || panics.len() == MAX_PANICS {
+            *lock(&shared.processed) = handled;
+            shared.settled.notify_all();
+            continue;
+        }
         sim.pushes = pushes;
         let started = Instant::now();
         let told = !parts.is_empty() || edited;
@@ -387,25 +428,27 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
             }
-            (sim.run(parts, dt), sim.snapshot())
+            let (output, snapshot) = (sim.run(parts, dt), sim.snapshot());
+            profiling::profile_scope!("Physics::Publish");
+            ongoing.note(&output.events);
+            publish(&shared, output, snapshot, handled);
+            sim.problems.publish();
+            *lock(&shared.counts) = sim.counts();
+            if told {
+                shared.solids.note(&sim);
+            }
+            shared.solids.note_movers(&sim);
         }));
-        match result {
-            Ok((output, snapshot)) => {
-                profiling::profile_scope!("Physics::Publish");
-                publish(&shared, output, snapshot, handled);
-                sim.problems.publish();
-                *lock(&shared.counts) = sim.counts();
-                if told {
-                    shared.solids.note(&sim);
-                }
-                shared.solids.note_movers(&sim);
-            }
-            Err(_) => {
-                tracing::error!(
-                    "the physics simulation panicked; it restarts from the scene on the next change"
-                );
-                sim = new_sim(&shared.handle, &config);
-            }
+        if let Err(payload) = result {
+            panics.retain(|at| at.elapsed() < PANICS_WITHIN);
+            panics.push(Instant::now());
+            report_panic(&*payload, panics.len() == MAX_PANICS);
+            // Its state may be anything: nothing of it is used again.
+            let broken = std::mem::replace(&mut sim, new_sim(&shared.handle, &config));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(broken)));
+            empty = true;
+            lock(&shared.outbox).events.extend(ongoing.end());
+            shared.lost.store(true, Ordering::Release);
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
             tracing::info!(
@@ -419,6 +462,29 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
         ctx.tick(started.elapsed());
         *lock(&shared.processed) = handled;
         shared.settled.notify_all();
+    }
+}
+
+/// Log a panic of the simulation where the editor hears of it. The panic's own
+/// place and message are in the log before it.
+fn report_panic(payload: &(dyn std::any::Any + Send), stopped: bool) {
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .and_then(|message| message.lines().next())
+        .unwrap_or("no message");
+    if stopped {
+        tracing::error!(
+            target: SURVIVED_PANIC,
+            "Physics panicked {MAX_PANICS} times in a few seconds and stands still until the next \
+             play: {message}"
+        );
+    } else {
+        tracing::error!(
+            target: SURVIVED_PANIC,
+            "Physics panicked and started again from the level: {message}"
+        );
     }
 }
 
@@ -589,10 +655,13 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         ..
     } = session;
     let ids = hub.as_ref().map(|(_, ids)| ids);
+    // Read before the outbox, which has all of the lost one's by then.
+    let lost = shared.lost.swap(false, Ordering::AcqRel);
     let (moved, mut rescan_all) = {
         profiling::profile_scope!("Physics::Moves");
         read_moves(world, streams)
     };
+    rescan_all |= lost;
     {
         profiling::profile_scope!("Physics::Apply");
         let mut finished = std::mem::take(&mut *lock(&shared.outbox));
@@ -601,6 +670,10 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         }
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
+        }
+        if lost {
+            // The new one finds what still overlaps, and says so again.
+            events.end_contacts(PRODUCER);
         }
         go_along(world, streams, &around.solids, &moved);
     }
@@ -616,7 +689,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         lock(&shared.inbox).config = Some(self::settings());
     }
     let drivers = physics_api::drive::drivers(world);
-    let seq = shared.submit(parts, around, drivers, delta_seconds);
+    let seq = shared.submit(parts, rescan_all, around, drivers, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
@@ -902,20 +975,30 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
         &frames,
         |ground| !in_grid(ground),
     );
-    for &ship in &ships {
-        if let Some(at) = world_transform_of(world, ship) {
-            frames.insert(ship, At::of(&at).into());
+    // One in another goes along with that before what is in it does.
+    let mut places: Vec<Option<TransformValue>> = Vec::new();
+    for _ in 0..=crate::grids::DEEPEST {
+        let place = |ship: &Entity| world_transform_of(world, *ship);
+        let now: Vec<_> = ships.iter().map(place).collect();
+        if now == places {
+            break;
         }
+        for (ship, at) in ships.iter().zip(&now) {
+            if let Some(at) = at {
+                frames.insert(*ship, At::of(at).into());
+            }
+        }
+        places = now;
+        ride_along(
+            world,
+            &mut streams.rides,
+            apart,
+            written,
+            moved,
+            &frames,
+            in_grid,
+        );
     }
-    ride_along(
-        world,
-        &mut streams.rides,
-        apart,
-        written,
-        moved,
-        &frames,
-        in_grid,
-    );
 }
 
 /// Put what rides on one of the grounds `these` where that ground's frame has
@@ -1250,6 +1333,39 @@ mod tests {
         }
         // The interior is the hierarchy's to move: physics does not write it.
         assert_eq!(at(&world, floor).position, [0.0, -0.5, 0.0]);
+    }
+
+    /// Through SceneDB: what is in a rover in a flying ship is shown where it is
+    /// in the rover, and not where the rover was a frame ago.
+    #[test]
+    fn what_is_in_a_grid_in_a_grid_is_shown_there() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let body = |world: &mut World, x: f64, speed: f32| {
+            let object = placed(world, [x, 0.0, 0.0], None);
+            let mut body = RigidBodyComponent::default();
+            (body.gravity_scale, body.linear_damping) = (0.0, 0.0);
+            body.linear_velocity = [speed, 0.0, 0.0];
+            attach(world, object, body);
+            object
+        };
+        // The load is the first, so nothing puts it in the right order.
+        let load = body(&mut world, 3.5, 0.0);
+        let rover = body(&mut world, 3.0, 0.0);
+        let ship = body(&mut world, 0.0, 200.0);
+        attach(&mut world, ship, grid());
+        let mut cabin = grid();
+        cabin.half_extents = [1.0; 3];
+        attach(&mut world, rover, cabin);
+        let x = |world: &World, e| world.get::<Transform>(e).unwrap().load().position[0];
+        for frame in 0..60 {
+            run(&mut world, &mut state, &hub, 1.0 / 60.0);
+            let ship = x(&world, ship);
+            let (rover, load) = (x(&world, rover) - ship, x(&world, load) - ship);
+            assert!((rover - 3.0).abs() < 1.0e-3, "frame {frame}: {rover}");
+            assert!((load - 3.5).abs() < 1.0e-3, "frame {frame}: {load}");
+        }
+        assert!(x(&world, ship) > 190.0);
     }
 
     /// A weightless box of a kilogram under `ship`, tied to the object `to` a
