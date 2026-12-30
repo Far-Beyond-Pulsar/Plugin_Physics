@@ -136,6 +136,22 @@ shows, with everything under it, or from the `.mesh` file it names, placed by
 that name the same file at the same scale share one shape in memory
 (`src/components/collider_asset.rs`).
 
+#### Under other objects
+
+A collider is where its object is in the world, under any number of parents, and
+as large (`src/hierarchy.rs`). What takes it along is the nearest of these:
+
+- a `RigidBodyComponent` or character controller on its own object, or on one
+  above it: the collider is then a part of that body, adds to its mass unless
+  the body sets one, and never collides with the body's other colliders;
+- an object above it, without a body, that a script or the scene moves: the
+  collider hangs on a kinematic body that the simulation makes for that object
+  (`src/carriers.rs`), so what stands on it is taken along. It goes with ground
+  that moves in the same way, such as a house on a planet;
+- a physics grid's object above it: it is part of the grid's interior.
+
+One that is under nothing that moves is fixed scenery.
+
 ### JointComponent
 
 Constrains this object's body to another object's (`connected_object`, by
@@ -705,9 +721,12 @@ stops with the last component and with the session.
   (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
-- Parent transforms are ignored; bodies use the object's own `Transform`
-  (except under a physics grid's object), and colliders its own scale. So a
-  still body is not part of a planet that moves.
+- Bodies, characters and force fields use their object's own `Transform` and
+  ignore what it is under (except under a physics grid's object). So a still
+  body is not part of a planet that moves, but a collider without a body is.
+- A parent that moves is one message, whatever is under it. The simulation
+  still takes every collider under it along, so its thread's cost grows with
+  how many there are.
 - A collider with `scale_with_object` keeps its object in the world of a level
   that streams: how far it reaches is asked without the object, so its scale is
   not known.
@@ -732,6 +751,7 @@ stops with the last component and with the session.
 | `src/asked.rs` | What the game set of a value that the simulation also writes |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/outline.rs` | Colliders and joints as the editor viewport draws them |
+| `src/hierarchy.rs`, `src/carriers.rs` | What each collider's object is under, and the bodies of those objects that something moves |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |

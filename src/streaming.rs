@@ -13,7 +13,7 @@ use glam::{DVec3, Vec3};
 use physics_api::collider::{ColliderShape as Placed, Description};
 use physics_api::world::Shape;
 use pulsar_scenedb::{Entity, World};
-use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner, Transform};
+use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner};
 
 use crate::components::{
     BodyType, CharacterControllerComponent, ColliderComponent, RigidBodyComponent,
@@ -134,9 +134,7 @@ pub fn bodies(world: &World, out: &mut Vec<StreamingBody>) {
 fn size(world: &World, object: Entity) -> f64 {
     let mut size: f64 = 0.0;
     // As the simulation reads it.
-    let scale = world
-        .get::<Transform>(object)
-        .map_or([1.0; 3], |at| at.load().scale);
+    let scale = world_transform_of(world, object).map_or([1.0; 3], |at| at.scale);
     for instance in attachments::instances(world, object) {
         let Some(collider) = world.get::<ColliderComponent>(instance) else {
             continue;

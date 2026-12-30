@@ -600,6 +600,13 @@ impl Ground {
         }
     }
 
+    /// Whether the ground that moves with `object` takes along who is near it.
+    pub fn takes_along(&self, object: Entity) -> bool {
+        self.sources
+            .values()
+            .any(|source| source.motion.moves() && source.object() == Some(object))
+    }
+
     /// While `held`, between two steps, ground that moves is as ground that
     /// does not: what walks was taken along ([`Self::carried`]), and Rapier's
     /// controller would do it again, its own way.
