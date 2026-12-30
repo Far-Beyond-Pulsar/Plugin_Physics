@@ -21,6 +21,7 @@ use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+mod bodies_under;
 mod parents;
 mod scale;
 

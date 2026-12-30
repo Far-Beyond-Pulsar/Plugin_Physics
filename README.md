@@ -76,7 +76,7 @@ Makes an object move under the simulation.
 
 | Property | Meaning |
 |---|---|
-| `body_type` | `Dynamic` (forces, gravity, collisions), `Kinematic` (follows the object's `Transform`, pushes dynamic bodies) or `Static` (never moves) |
+| `body_type` | `Dynamic` (forces, gravity, collisions), `Kinematic` (follows the object's `Transform`, pushes dynamic bodies) or `Static` (stays where its object is) |
 | `mass` | Total mass in kg, whatever the colliders are made of; `0` derives it from the colliders' density (their material's, else 1 kg/m³) |
 | `center_of_mass` | Where the body balances, in metres from the object's origin along its axes; used while `custom_center_of_mass` is on, else the colliders decide |
 | `inertia` | How hard it is to turn about each of the object's axes, in kg m²; `0` on an axis takes the colliders', scaled to `mass` |
@@ -87,6 +87,24 @@ Makes an object move under the simulation.
 | `linear_velocity`, `angular_velocity` | The starting velocity; the simulation keeps them current while the body moves, and writing one sets the body's ([A value both sides write](#how-it-works)) |
 
 One body per object: the first body component wins.
+
+#### Bodies under other objects
+
+A body starts where its object is in the world, under any number of parents, and
+its colliders are as large. What it does when something above it moves depends
+on its type:
+
+- a **dynamic** body stays where physics has it, awake or asleep. Its
+  `Transform` is written again for where its parent is now (`src/apart.rs`), so
+  writing it still puts the body there, relative to the parent;
+- a **kinematic** body goes along at the speed that takes it there, whether a
+  script or physics moves what it is under, and takes along what stands on it;
+- a **static** body goes along in the same way.
+
+A kinematic or static body does not touch the bodies and characters it is under
+(`src/borne.rs`), which it would push away and then follow. Dynamic bodies do.
+Giving a body another parent puts it where its `Transform` then says. Under a
+physics grid's object the grid decides ([below](#physicsgridcomponent)).
 
 ### ColliderComponent
 
@@ -721,10 +739,14 @@ stops with the last component and with the session.
   (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
-- Bodies, characters and force fields use their object's own `Transform` and
-  ignore what it is under (except under a physics grid's object). So a still
-  body is not part of a planet that moves, but a collider without a body is.
-- A parent that moves is one message, whatever is under it. The simulation
+- Characters and force fields use their object's own `Transform` and ignore what
+  it is under.
+- A dynamic body is not part of a planet that moves, but a kinematic or static
+  one under it is, and so is a collider without a body.
+- Each kinematic or static body under a parent that moves is told to the
+  simulation in every frame, and each dynamic one has its `Transform` written.
+  Scenery that moves in large numbers is cheaper without bodies.
+- A parent that moves is one message, however many colliders without a body are under it. The simulation
   still takes every collider under it along, so its thread's cost grows with
   how many there are.
 - A collider with `scale_with_object` keeps its object in the world of a level
@@ -752,6 +774,7 @@ stops with the last component and with the session.
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/outline.rs` | Colliders and joints as the editor viewport draws them |
 | `src/hierarchy.rs`, `src/carriers.rs` | What each collider's object is under, and the bodies of those objects that something moves |
+| `src/apart.rs`, `src/borne.rs` | Bodies under other objects: where the dynamic ones are, and which do not touch what they are under |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |

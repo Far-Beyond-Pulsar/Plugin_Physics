@@ -42,9 +42,11 @@ pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
 pub use ragdoll::{RagdollComponent, RAGDOLL_CLASS_NAME};
-pub(crate) use rigid_body::moves;
 #[cfg(test)]
-pub(crate) use rigid_body::{bench_batch, BENCH_NAME as RIGID_BODY_BENCH_NAME};
+pub(crate) use rigid_body::{
+    bench_batch, told_of as bodies_told_of, BENCH_NAME as RIGID_BODY_BENCH_NAME,
+};
+pub(crate) use rigid_body::{moves, Followers};
 pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 
 #[cfg(feature = "editor")]

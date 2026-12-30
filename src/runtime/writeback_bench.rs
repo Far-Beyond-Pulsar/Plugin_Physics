@@ -37,7 +37,7 @@ fn scene(n: usize) -> Scene {
     let mut streams = Streams::default();
     // First frame: opens the cursors and asks for a full read; drain it.
     let (moved, rescan) = read_moves(&world, &mut streams);
-    let _ = read_parts(&mut world, &mut streams, &moved, rescan);
+    let _ = read_parts(&mut world, &mut streams, &moved, &[], rescan);
     Scene {
         world,
         bodies,
@@ -83,12 +83,10 @@ fn frame_costs(n: usize, frames: usize, legacy: bool) -> (f64, f64, f64, usize) 
         t_moves += t.elapsed().as_secs_f64();
         assert!(moved.is_empty(), "physics' own writes are not moves");
         let t = Instant::now();
-        let parts = read_parts(&mut s.world, &mut s.streams, &moved, rescan);
+        let parts = read_parts(&mut s.world, &mut s.streams, &moved, &[], rescan);
         t_parts += t.elapsed().as_secs_f64();
         for (_, part) in parts {
-            if let Ok(r) = part.downcast::<crate::behavior::Rows<RigidBodyComponent>>() {
-                rows += r.upsert.len();
-            }
+            rows += crate::components::bodies_told_of(part).len();
         }
     }
     let f = frames as f64;
@@ -137,12 +135,10 @@ fn frame(s: &mut Scene, step: f32) -> Vec<Entity> {
     };
     write_back(&mut s.world, batch, &mut ctx);
     let (moved, rescan) = read_moves(&s.world, &mut s.streams);
-    let parts = read_parts(&mut s.world, &mut s.streams, &moved, rescan);
+    let parts = read_parts(&mut s.world, &mut s.streams, &moved, &[], rescan);
     let mut sent = Vec::new();
     for (_, part) in parts {
-        if let Ok(rows) = part.downcast::<crate::behavior::Rows<RigidBodyComponent>>() {
-            sent.extend(rows.upsert.iter().map(|r| r.instance));
-        }
+        sent.extend(crate::components::bodies_told_of(part));
     }
     sent
 }
