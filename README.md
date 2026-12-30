@@ -195,8 +195,8 @@ simulated whenever the level has physics, as the file authors it.
 | `full_body` | on | Also simulate the bodies the asset marks `kinematic`, so the whole character falls |
 | `get_up_seconds` | 0.4 | How long the mesh takes to blend from where it lay back to its animation. 0 snaps |
 
-Scripts and Blueprints have `set_ragdoll`, `set_blend_weight`, `is_ragdoll` and
-`ragdoll_position`. A ragdoll turned on starts from the pose shown then, and each
+Scripts and Blueprints read and write each property (`set_ragdoll`,
+`set_blend_weight`, `get_ragdoll`, ...) and have `ragdoll_position`. A ragdoll turned on starts from the pose shown then, and each
 bone keeps the speed the animation was moving it at. Because the object does not
 follow its ragdoll, move it to `ragdoll_position` before turning the ragdoll off
 to get up where it fell: the blend starts where the bones lay, wherever the

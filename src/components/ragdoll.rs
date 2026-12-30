@@ -63,57 +63,20 @@ impl Default for RagdollComponent {
 #[world_component]
 impl RagdollComponent {}
 
-fn ragdoll_of(world: &World, entity: Entity) -> Result<&RagdollComponent, String> {
-    world
-        .get::<RagdollComponent>(entity)
-        .ok_or_else(|| "the object has no RagdollComponent".to_string())
-}
-
-fn edit(
-    world: &mut World,
-    entity: Entity,
-    change: impl FnOnce(&mut RagdollComponent),
-) -> Result<(), String> {
-    let mut held = world
-        .get_mut::<RagdollComponent>(entity)
-        .ok_or("the object has no RagdollComponent")?;
-    change(&mut held);
-    Ok(())
-}
-
+// Scripts and Blueprints turn the ragdoll on and off and set its blend with the
+// property nodes (`set_ragdoll`, `set_blend_weight`): a method of the same name
+// would be a second native under it.
 #[pulsar_scenedb::component_methods]
 impl RagdollComponent {
-    /// Turn the ragdoll on or off. On, it starts from the pose shown now and
-    /// keeps the speed the animation was moving each bone at. Off, the mesh
-    /// blends back to its animation over `get_up_seconds`.
-    #[world_method(category = "Physics")]
-    fn set_ragdoll(world: &mut World, entity: Entity, enabled: bool) -> Result<(), String> {
-        edit(world, entity, |ragdoll| ragdoll.ragdoll = enabled)
-    }
-
-    /// How much of the drawn pose the ragdoll replaces, 0 to 1.
-    #[world_method(category = "Physics")]
-    fn set_blend_weight(world: &mut World, entity: Entity, weight: f32) -> Result<(), String> {
-        if !weight.is_finite() {
-            return Err("the blend weight is not a number".to_string());
-        }
-        edit(world, entity, |ragdoll| {
-            ragdoll.blend_weight = weight.clamp(0.0, 1.0)
-        })
-    }
-
-    /// Whether the ragdoll is on.
-    #[world_method(category = "Physics")]
-    fn is_ragdoll(world: &mut World, entity: Entity) -> Result<bool, String> {
-        Ok(ragdoll_of(world, entity)?.ragdoll)
-    }
-
     /// Where the ragdoll lies (its first body, usually the pelvis), in the
     /// world. Move the object there before turning the ragdoll off to get up
     /// where it fell. Before the ragdoll has moved, the object's position.
     #[world_method(category = "Physics")]
     fn ragdoll_position(world: &mut World, entity: Entity) -> Result<Vec3, String> {
-        if let Some([x, y, z]) = ragdoll_of(world, entity)?.lying_at {
+        let held = world
+            .get::<RagdollComponent>(entity)
+            .ok_or("the object has no RagdollComponent")?;
+        if let Some([x, y, z]) = held.lying_at {
             return Ok(glam::DVec3::new(x, y, z).as_vec3());
         }
         let owner = world
