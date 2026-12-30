@@ -4,6 +4,7 @@
 //! so a level with a thousand of one rock has one set of triangles and one tree
 //! over them.
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine_backend::scene::asset_geometry::{asset_geometry, asset_geometry_version};
@@ -69,6 +70,24 @@ pub fn shape(path: &str, hull: bool, scale: [f32; 3]) -> Option<SharedShape> {
         !evicted
     });
     shape
+}
+
+/// How far the file at `path` goes from its origin, in its own units. `None`
+/// when it cannot be read. For a thread that may wait: the first use of a file
+/// reads it.
+pub fn reach(path: &str) -> Option<f32> {
+    /// By path, as of which content.
+    static REACHES: Mutex<BTreeMap<String, (u128, f32)>> = Mutex::new(BTreeMap::new());
+    let reaches = || REACHES.lock().unwrap_or_else(PoisonError::into_inner);
+    let version = asset_geometry_version(path)?;
+    if let Some((_, reach)) = reaches().get(path).filter(|(of, _)| *of == version) {
+        return Some(*reach);
+    }
+    let vertices = asset_geometry(path)?.vertices.into_iter();
+    let reach = vertices.map(|v| Vec3::from_array(v).length());
+    let reach = reach.fold(0.0, f32::max);
+    reaches().insert(path.to_owned(), (version, reach));
+    Some(reach)
 }
 
 fn build(path: &str, hull: bool, scale: [f32; 3]) -> Option<SharedShape> {

@@ -85,6 +85,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         .class::<ColliderComponent>(ClassSpec {
             actor: Some(ActorTable::of_world::<ColliderComponent>()),
             solid: Some(crate::streaming::collider_reach),
+            reach_assets: Some(crate::streaming::collider_assets),
             ..ClassSpec::default()
         })
         .class::<JointComponent>(ClassSpec {

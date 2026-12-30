@@ -8,13 +8,14 @@
 use std::any::Any;
 
 use engine_backend::scene::hierarchy_transform::world_transform_of;
-use engine_backend::scene::level_streaming::StreamingBody;
+use engine_backend::scene::level_streaming::{HowFar, StreamingBody};
 use glam::{DVec3, Vec3};
 use physics_api::collider::{ColliderShape as Placed, Description};
 use physics_api::world::Shape;
 use pulsar_scenedb::{Entity, World};
 use pulsar_world_registry::pulsar_scene_model::{attachments, ComponentOwner};
 
+use crate::components::collider_asset::reach;
 use crate::components::{
     BodyType, CharacterControllerComponent, ColliderComponent, RigidBodyComponent,
 };
@@ -23,34 +24,57 @@ use crate::math::quat_from_euler_degrees;
 /// The size taken for a body whose own is not known (yet), in metres.
 const UNKNOWN_SIZE: f64 = 2.0;
 
-/// How far the collider goes from its object, in metres: an object's scale
-/// does not change it. None, which keeps the object in the world, for
+/// How far the collider goes from its object. None, which keeps the object in
+/// the world, for
 ///
 /// - a trigger: it tells of kinematic things too, which are no
 ///   [`bodies`], and does so wherever the viewer is;
-/// - a convex hull or triangle mesh: it is made from meshes that are still
-///   loading when the object arrives, so it could not be solid in time.
-pub fn collider_reach(collider: &dyn Any) -> Option<f32> {
+/// - one made from a mesh that is not where that mesh is.
+///
+/// One that names a file has its shape in the first step after it is there. One
+/// made of what its object shows has none before that is loaded, and bodies wait
+/// for it. It reads the file: for a thread that may wait.
+pub fn collider_reach(collider: &dyn Any) -> Option<HowFar> {
     let collider = collider.downcast_ref::<ColliderComponent>()?;
-    (!collider.is_trigger).then(|| extent(collider)).flatten()
+    if collider.is_trigger {
+        return None;
+    }
+    let is_moved = collider.center != [0.0; 3];
+    let is_turned = collider.rotation != [0.0; 3];
+    match placed(collider, [1.0; 3])?.shape {
+        Placed::File { .. } if !is_moved => reach(&collider.mesh.0).map(HowFar::Scaled),
+        Placed::Shown { .. } if !is_moved && !is_turned => Some(HowFar::Shown),
+        Placed::File { .. } | Placed::Shown { .. } => None,
+        Placed::Is(_) => {
+            // No scale makes it larger than its largest part.
+            let of = [HowFar::Metres, HowFar::Scaled][usize::from(collider.scale_with_object)];
+            extent_at(collider, [1.0; 3]).map(of)
+        }
+    }
 }
 
-/// None for the shapes that are made from meshes, and for one that scales with
-/// its object, whose scale is not known here.
-fn extent(collider: &ColliderComponent) -> Option<f32> {
-    (!collider.scale_with_object)
-        .then(|| extent_at(collider, [1.0; 3]))
-        .flatten()
+/// The file that [`collider_reach`] is read from.
+pub fn collider_assets(collider: &dyn Any) -> Vec<String> {
+    let collider = collider.downcast_ref::<ColliderComponent>();
+    let named = collider.filter(|it| {
+        let placed = placed(it, [1.0; 3]);
+        placed.is_some_and(|placed| matches!(placed.shape, Placed::File { .. }))
+    });
+    named.map(|it| it.mesh.0.clone()).into_iter().collect()
 }
 
-/// On an object of this scale. None for the shapes that are made from meshes.
-fn extent_at(collider: &ColliderComponent, scale: [f32; 3]) -> Option<f32> {
+fn placed(collider: &ColliderComponent, scale: [f32; 3]) -> Option<physics_api::collider::Placed> {
     let description = Description {
         // One that is off may be turned on.
         enabled: true,
         ..collider.description()
     };
-    let placed = description.placed(scale)?;
+    description.placed(scale)
+}
+
+/// On an object of this scale. None for the shapes that are made from meshes.
+fn extent_at(collider: &ColliderComponent, scale: [f32; 3]) -> Option<f32> {
+    let placed = placed(collider, scale)?;
     let around_centre = match placed.shape {
         Placed::Is(Shape::Box { half_extents }) => half_extents.length(),
         Placed::Is(Shape::Sphere { radius }) => radius,
@@ -155,7 +179,7 @@ mod tests {
     use super::*;
     use crate::components::ColliderShape;
 
-    fn reach(edit: impl FnOnce(&mut ColliderComponent)) -> Option<f32> {
+    fn reach(edit: impl FnOnce(&mut ColliderComponent)) -> Option<HowFar> {
         let mut collider = ColliderComponent::default();
         edit(&mut collider);
         collider_reach(&collider)
@@ -163,8 +187,10 @@ mod tests {
 
     #[test]
     fn a_collider_reaches_as_far_as_its_shape() {
-        let near = |reach: Option<f32>, wanted: f32| {
-            let reach = reach.expect("it streams");
+        let near = |reach: Option<HowFar>, wanted: f32| {
+            let Some(HowFar::Metres(reach)) = reach else {
+                panic!("not in metres: {reach:?}");
+            };
             assert!((reach - wanted).abs() < 1e-4, "{reach}, not {wanted}");
         };
         near(reach(|c| c.half_extents = [2.0, 3.0, 6.0]), 7.0);
@@ -188,15 +214,34 @@ mod tests {
     }
 
     #[test]
-    fn a_collider_that_scales_stays_in_the_world() {
-        assert_eq!(reach(|c| c.scale_with_object = true), None);
+    fn a_collider_that_scales_reaches_further_on_a_larger_object() {
+        let box_of = |c: &mut ColliderComponent| {
+            c.scale_with_object = true;
+            c.half_extents = [2.0, 3.0, 6.0];
+        };
+        assert_eq!(reach(box_of), Some(HowFar::Scaled(7.0)));
+    }
+
+    /// One that is somewhere else than what it is made of could be missed.
+    #[test]
+    fn a_collider_of_what_its_object_shows_reaches_as_far_as_that() {
+        for shape in [ColliderShape::TriangleMesh, ColliderShape::ConvexHull] {
+            assert_eq!(reach(|c| c.shape = shape), Some(HowFar::Shown));
+            let moved = reach(|c| (c.shape, c.center) = (shape, [1.0, 0.0, 0.0]));
+            let turned = reach(|c| (c.shape, c.rotation) = (shape, [1.0, 0.0, 0.0]));
+            assert_eq!((moved, turned), (None, None));
+        }
     }
 
     #[test]
     fn what_could_be_missed_stays_in_the_world() {
         assert_eq!(reach(|c| c.is_trigger = true), None);
-        assert_eq!(reach(|c| c.shape = ColliderShape::TriangleMesh), None);
-        assert_eq!(reach(|c| c.shape = ColliderShape::ConvexHull), None);
+        // A file that is not there.
+        let named = |c: &mut ColliderComponent| {
+            c.shape = ColliderShape::ConvexHull;
+            c.mesh.0 = "none.mesh".into();
+        };
+        assert_eq!(reach(named), None);
         let body = |body_type| {
             body_reach(&RigidBodyComponent {
                 body_type,
