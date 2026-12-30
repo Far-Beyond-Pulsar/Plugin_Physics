@@ -34,6 +34,7 @@ use crate::math::{metres, single, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim};
 use crate::space::{is_bone_of, is_in, Group};
 use crate::sweep::Sweeps;
+use pulsar_solids::{Crossing, Passage};
 
 /// The class name scripts and level files use.
 pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent";
@@ -294,6 +295,10 @@ struct Tracked {
     /// show it along; `None` when it was put somewhere since, goes with
     /// moving ground, or is not smoothed.
     stride: Option<Stride>,
+    /// It went through a passage while being asked to walk this way, turned
+    /// like this: asked the same again, from before whoever asks heard of it,
+    /// it walks on as it came out.
+    through: Option<(Vector, Rotation)>,
     /// The object was last shown short of where its capsule is.
     behind: bool,
     /// When its feet come down.
@@ -773,6 +778,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 mirrored: None,
                 told: Some(at),
                 stride: None,
+                through: None,
                 behind: false,
                 strides: Strides::default(),
                 cfg: row.cfg,
@@ -1320,6 +1326,62 @@ fn walk(
     )
 }
 
+/// The way it is asked to walk, turned if that was asked before it went
+/// through a passage and nobody has asked for another since.
+fn asked_way(through: &mut Option<(Vector, Rotation)>, wanted: Vector) -> Vector {
+    let Some((before, turn)) = *through else {
+        return wanted;
+    };
+    if wanted.normalize_or_zero().dot(before.normalize_or_zero()) > 0.99 {
+        return turn * wanted;
+    }
+    *through = None;
+    wanted
+}
+
+/// A walking controller comes out of a passage at least this far in front of
+/// it, m: it does not go straight back in before it is turned.
+const COMES_OUT: f64 = 0.1;
+
+/// Take a controller whose centre walked from `from` to `to` (of its group)
+/// into a passage out of the other end: `to` becomes where it is there, and
+/// what it goes by is turned with it. It stays upright. Nothing in a physics
+/// grid goes through.
+fn walked_through(
+    sim: &mut Sim,
+    t: &mut Tracked,
+    handle: RigidBodyHandle,
+    from: Vector,
+    to: &mut Pose,
+) -> Option<(Passage, Rotation)> {
+    let group = group_of(sim, handle);
+    if sim.passages.is_empty() || group.is_grid() {
+        return None;
+    }
+    let from = sim.space.world(group, from);
+    let end = sim.space.world(group, to.translation);
+    let passage = pulsar_solids::entered(&sim.passages, from, end)?;
+    let out = passage.cleared(passage.carried(end), COMES_OUT);
+    let turn = passage.turn().as_quat();
+    to.translation = sim.space.local(group, out);
+    let velocity = turn * (t.up() * t.vertical + t.drift);
+    t.vertical = velocity.dot(t.up());
+    t.drift = velocity.reject_from_normalized(t.up());
+    t.glide = turn * t.glide;
+    t.through = Some((vector(t.cfg.desired_velocity), turn));
+    t.platform = None;
+    t.stride = None;
+    t.stood = DVec3::ZERO;
+    let mut ground = std::mem::take(&mut sim.ground);
+    ground.forget(sim, handle);
+    sim.ground = ground;
+    if let Some(body) = sim.bodies.get_mut(handle) {
+        body.set_position(*to, true);
+        sim.colliders.touch_body(body);
+    }
+    Some((passage, turn))
+}
+
 /// Move a piloted controller by the steps it was told, from `position`.
 /// Returns where it is, and how it stood after each step.
 fn follow(
@@ -1329,6 +1391,7 @@ fn follow(
     handle: RigidBodyHandle,
     mut position: Pose,
     (mut carried, mut ground): (Vector, Vector),
+    crossings: &mut Vec<Crossing>,
 ) -> (Pose, Vec<(u32, Stand)>) {
     let started = group_of(sim, handle);
     let mut before = position.translation;
@@ -1389,7 +1452,24 @@ fn follow(
             pilot.moved_back(before, position.translation);
         }
         let along = (&mut carried, again, ground);
+        let from_here = position.translation;
         position = take(sim, t, pilot, handle, position, step, along);
+        if let Some((passage, turn)) = walked_through(sim, t, handle, from_here, &mut position) {
+            // Its speed is said as if it stood level.
+            let [x, z] = pilot.velocity;
+            let way = t.stance.inverse() * (turn * (t.stance * Vector::new(x, 0.0, z)));
+            pilot.velocity = [way.x, way.z];
+            pilot.offset = turn * pilot.offset;
+            before = position.translation;
+            carried = Vector::ZERO;
+            // Steps played again go through again, and it is told of once.
+            if !again {
+                crossings.push(Crossing {
+                    traveller: t.owner,
+                    passage,
+                });
+            }
+        }
         pilot.newest = pilot.newest.max(step.number);
         // Step by step, so that steps played again cross where they did.
         let from = group_of(sim, handle);
@@ -1615,9 +1695,17 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             }
             let mut offset = Vector::ZERO;
             let mut borne = DVec3::ZERO;
-            let (moved, velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
+            let (mut moved, mut velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
                 let carried = (carried - lead, ground);
-                let (moved, stood) = follow(sim, t, &mut pilot, handle, position, carried);
+                let (moved, stood) = follow(
+                    sim,
+                    t,
+                    &mut pilot,
+                    handle,
+                    position,
+                    carried,
+                    &mut out.crossings,
+                );
                 pilot.settle(seconds);
                 offset = pilot.offset;
                 let [x, z] = pilot.velocity;
@@ -1650,7 +1738,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 resize(sim, t, handle, &position, t.cfg.capsule());
                 // Asked in the world's axes, and in a grid from how it was
                 // shown: the grid may have turned since.
-                let wanted = vector(t.cfg.desired_velocity);
+                let wanted = asked_way(&mut t.through, vector(t.cfg.desired_velocity));
                 let group = group_of(sim, handle);
                 let velocity = match t.seen.filter(|&(seen, _)| seen == group) {
                     Some((_, turn)) => turn.inverse() * wanted,
@@ -1667,16 +1755,28 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 let went = if t.slides { t.glide } else { next.velocity };
                 (moved, went, None)
             };
-            sim.walking.insert(
-                handle,
-                velocity + t.up() * t.fell + carried / seconds + ground,
-            );
             let by = if t.pilot.is_some() || t.mirrored.is_some() {
                 // Put right or taken to another frame, it did not walk there.
                 (velocity + t.up() * t.fell) * seconds
             } else {
                 moved.translation - position.translation - (ridden - lead)
             };
+            // A piloted one goes through step by step ([`follow`]), and one
+            // another machine moves is put where that says.
+            if t.pilot.is_none() && t.mirrored.is_none() {
+                let from = position.translation;
+                if let Some((passage, turn)) = walked_through(sim, t, handle, from, &mut moved) {
+                    velocity = turn * velocity;
+                    out.crossings.push(Crossing {
+                        traveller: t.owner,
+                        passage,
+                    });
+                }
+            }
+            sim.walking.insert(
+                handle,
+                velocity + t.up() * t.fell + carried / seconds + ground,
+            );
             tread(
                 sim,
                 t,
@@ -1716,7 +1816,8 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             );
             let ride = sim.ride(handle, shown);
             // What rides moving ground is placed with the ground.
-            let smooth = t.cfg.smooth_motion && ride.is_none() && t.mirrored.is_none();
+            let crossed = out.crossings.iter().any(|c| c.traveller == t.owner);
+            let smooth = t.cfg.smooth_motion && ride.is_none() && t.mirrored.is_none() && !crossed;
             t.stride = smooth.then(|| Stride {
                 from: before,
                 to: shown.position,
@@ -2496,6 +2597,31 @@ mod tests {
             let body = self.sim.owner_body[&self.owner];
             self.sim.bodies[body].translation().y - 0.9
         }
+    }
+
+    #[test]
+    fn a_controller_walks_through_a_passage_and_keeps_going() {
+        let mut swimmer = Swimmer::new([0.0, 0.9, 1.0], CharacterControllerComponent::default());
+        swimmer.sim.floating = Default::default();
+        // In going -Z, out 10 m east going +X.
+        let opening = |x: f64, yaw: f64| pulsar_solids::Opening {
+            centre: DVec3::new(x, 1.0, 0.0),
+            turn: glam::DQuat::from_rotation_y(yaw),
+            half: glam::DVec2::new(1.0, 1.0),
+        };
+        swimmer.sim.passages = vec![Passage {
+            entry: opening(0.0, 0.0),
+            exit: opening(-10.0, std::f64::consts::FRAC_PI_2),
+        }];
+        // Asked the same way all along, as by one who has not heard of it.
+        swimmer.go([0.0, 0.0, -3.0], None, 1.0);
+        let body = swimmer.sim.owner_body[&swimmer.owner];
+        let at = swimmer.sim.bodies[body].translation();
+        assert!(
+            at.x > -9.0 && at.x < -7.0,
+            "walked on out of the exit: {at}"
+        );
+        assert!(at.z.abs() < 0.05, "{at}");
     }
 
     #[test]

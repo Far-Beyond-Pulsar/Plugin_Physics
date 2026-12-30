@@ -49,6 +49,7 @@ mod motion;
 mod natives;
 #[cfg(feature = "gpu")]
 mod outline;
+mod passages;
 mod physics_events;
 mod problems;
 mod project_files;

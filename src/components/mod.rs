@@ -42,6 +42,7 @@ pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
 pub use ragdoll::{RagdollComponent, RAGDOLL_CLASS_NAME};
+pub(crate) use rigid_body::crossed as rigid_body_crossed;
 pub(crate) use rigid_body::moves;
 #[cfg(test)]
 pub(crate) use rigid_body::{bench_batch, BENCH_NAME as RIGID_BODY_BENCH_NAME};

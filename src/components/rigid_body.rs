@@ -545,6 +545,17 @@ fn before_step(sim: &mut Sim, _out: &mut Output) {
     });
 }
 
+/// The body of `handle` went through a passage: it is not shown on the way
+/// there.
+pub(crate) fn crossed(sim: &mut Sim, handle: RigidBodyHandle) {
+    sim.with_state::<State, _>(|state, sim| {
+        let owned = |t: &&mut Tracked| sim.owner_body.get(&t.owner) == Some(&handle);
+        if let Some(tracked) = state.bodies.values_mut().find(owned) {
+            tracked.from = None;
+        }
+    });
+}
+
 /// Show each smoothed body `part` of the way from where it was before the
 /// last step to where it is.
 fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {

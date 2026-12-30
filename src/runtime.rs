@@ -116,6 +116,8 @@ struct Around {
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
     waters: Liquids,
+    /// Where one place leads to another.
+    passages: Vec<pulsar_solids::Passage>,
     /// Snow, mud and sand that feet sink in.
     soft: SoftGrounds,
 }
@@ -145,6 +147,7 @@ struct Outbox {
     events: Vec<PhysEvent>,
     /// Never trimmed: each start is counted against its end.
     contacts: Vec<ContactChange>,
+    crossings: Vec<pulsar_solids::Crossing>,
 }
 
 #[derive(Default)]
@@ -380,6 +383,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
                 sim.soft = around.soft;
+                sim.passages = around.passages;
             }
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
@@ -432,6 +436,9 @@ fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq
     );
     outbox.events.extend(output.events);
     outbox.contacts.extend(output.contacts);
+    outbox.crossings.extend(output.crossings);
+    let excess = outbox.crossings.len().saturating_sub(MAX_PENDING_EVENTS);
+    outbox.crossings.drain(..excess);
     let excess = outbox.events.len().saturating_sub(MAX_PENDING_EVENTS);
     outbox.events.drain(..excess);
 }
@@ -576,6 +583,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         gravity,
         waters: Liquids::of(world),
         soft: SoftGrounds::of(world),
+        passages: pulsar_solids::passages(world),
     };
 
     let PhysicsSession {
@@ -815,6 +823,9 @@ fn apply(
         physics_events::publish(events, ids, event);
     }
     events.report_contacts(PRODUCER, &finished.contacts);
+    for crossing in &finished.crossings {
+        pulsar_solids::crossed(world, events, crossing);
+    }
 }
 
 /// Puts what is on moving ground where it is on it now: the simulation has

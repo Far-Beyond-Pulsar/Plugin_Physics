@@ -54,6 +54,8 @@ pub struct Output {
     pub events: Vec<PhysEvent>,
     /// What started and stopped touching, for the engine's contact events.
     pub contacts: Vec<ContactChange>,
+    /// What went through a passage, for who is told of that.
+    pub crossings: Vec<pulsar_solids::Crossing>,
 }
 
 /// One physics event: `owner` is the object whose component raised it,
