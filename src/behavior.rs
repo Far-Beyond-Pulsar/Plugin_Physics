@@ -59,7 +59,7 @@ pub struct Output {
 
 /// One physics event: `owner` is the object whose component raised it,
 /// `component` that component's entity, `other` the other party if any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhysEvent {
     pub spec: EventSpec,
     pub owner: Entity,

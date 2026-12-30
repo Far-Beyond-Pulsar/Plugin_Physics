@@ -22,6 +22,7 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 mod bodies_under;
+mod panics;
 mod parents;
 mod scale;
 
