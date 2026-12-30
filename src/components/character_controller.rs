@@ -783,12 +783,22 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
     });
 }
 
-/// What a controller in `group` can meet there.
-fn met_by(t: &Tracked, group: Group) -> impl Fn(ColliderHandle, &Collider) -> bool {
+/// What the controller of `body`, in `group`, can meet there: not its own bones
+/// or what it carries.
+fn met_by(
+    sim: &Sim,
+    t: &Tracked,
+    body: RigidBodyHandle,
+    group: Group,
+) -> impl Fn(ColliderHandle, &Collider) -> bool + use<> {
     let passed = if t.cfg.in_crowd { CROWD } else { 0 };
     let owner = t.owner;
+    let carried = sim.borne.with(body);
     move |_, collider| {
-        is_in(collider, group) && collider.user_data & passed == 0 && !is_bone_of(collider, owner)
+        is_in(collider, group)
+            && collider.user_data & passed == 0
+            && !is_bone_of(collider, owner)
+            && !collider.parent().is_some_and(|on| carried.contains(&on))
     }
 }
 
@@ -805,9 +815,10 @@ fn walls<'a>(
         .get(t.collider)
         .map_or_else(InteractionGroups::all, Collider::collision_groups);
     QueryFilter {
-        // Its own ragdoll's bones are not in its way.
+        // Its own ragdoll's bones are not in its way, nor what it carries.
         predicate: (t.cfg.in_crowd
             || !sim.space.is_simple()
+            || !sim.borne.is_empty()
             || sim.bone_owners.contains_key(&t.owner))
         .then_some(here),
         ..QueryFilter::default()
@@ -838,7 +849,7 @@ fn resize(sim: &mut Sim, t: &mut Tracked, handle: RigidBodyHandle, position: &Po
         room.radius -= gap;
         room.segment.b.y += gap;
         let dispatcher = DefaultQueryDispatcher;
-        let here = met_by(t, group_of(sim, handle));
+        let here = met_by(sim, t, handle, group_of(sim, handle));
         let filter = walls(sim, t, handle, &here);
         let queries =
             sim.broad_phase
@@ -1115,7 +1126,7 @@ fn platform_under(
     position: &Pose,
 ) -> Option<RigidBodyHandle> {
     let dispatcher = Sweeps;
-    let here = met_by(t, group_of(sim, body));
+    let here = met_by(sim, t, body, group_of(sim, body));
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
         &sim.bodies,
@@ -1245,7 +1256,7 @@ fn walk(
     let desired = (velocity + up * t.vertical) * seconds + walk.carried;
     let shape = t.capsule.standing(t.feet);
     let dispatcher = Sweeps;
-    let here = met_by(t, group);
+    let here = met_by(sim, t, handle, group);
     let queries = sim.broad_phase.as_query_pipeline(
         &dispatcher,
         &sim.bodies,

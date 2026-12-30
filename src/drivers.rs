@@ -2,9 +2,10 @@
 //! step each is shown the scene as it is, and then what they ask for is done.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::{Mat3, Quat, Vec3};
-use physics_api::drive::{BodyState, Member, Motion, Step, StepPush, StepScene};
+use physics_api::drive::{BodyDriver, BodyState, Member, Motion, Place, Step, StepPush, StepScene};
 use physics_api::world::{Filter, Hit, LayerMask, Placed, Ray};
 use pulsar_gravity::Gravity;
 use pulsar_scenedb::Entity;
@@ -13,7 +14,7 @@ use rapier3d::prelude::*;
 
 use crate::grids::Grids;
 use crate::groups::Layers;
-use crate::math::{array, vector};
+use crate::math::{array, vector, At};
 use crate::queries::Snapshot;
 use crate::sim::Sim;
 use crate::space::{Group, Space};
@@ -47,10 +48,41 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
         return;
     }
     profiling::profile_scope!("Physics::Drive");
+    let (mut places, mut pushes) = (Vec::new(), Vec::new());
+    show(sim, seconds, |drivers, step, scene| {
+        for driver in drivers {
+            driver.place(step, scene, &mut places);
+        }
+        if places.is_empty() {
+            for driver in drivers {
+                driver.step(step, scene, &mut pushes);
+            }
+        }
+    });
+    if !places.is_empty() {
+        for to in &places {
+            place(sim, to);
+        }
+        // The scene is another one now.
+        show(sim, seconds, |drivers, step, scene| {
+            for driver in drivers {
+                driver.step(step, scene, &mut pushes);
+            }
+        });
+    }
+    for push in pushes {
+        apply(sim, &push);
+    }
+    fall_first(sim, seconds);
+    // One that comes to rest in this step moves in it.
+    sim.touch_awake();
+}
+
+/// Show the drivers the scene as it is now.
+fn show(sim: &mut Sim, seconds: f32, look: impl FnOnce(&[Arc<dyn BodyDriver>], &Step, &Scene)) {
     // What the last step moved, before the drivers look at it.
     sim.touch_awake();
     let snapshot = sim.scene();
-    let mut pushes = Vec::new();
     let step = Step {
         index: sim.steps(),
         seconds,
@@ -66,17 +98,37 @@ pub fn drive(sim: &mut Sim, seconds: f32) {
         layers: &sim.layers,
         soft: &sim.soft,
         gravity: &sim.gravity,
+        joints: &sim.impulse_joints,
         seconds,
     };
-    for driver in &sim.drivers {
-        driver.step(&step, &scene, &mut pushes);
+    look(&sim.drivers, &step, &scene);
+}
+
+fn place(sim: &mut Sim, to: &Place) {
+    let Some(&handle) = sim.owner_body.get(&to.object) else {
+        return;
+    };
+    let is_dynamic = |body: &RigidBody| body.is_dynamic();
+    let is_told = to.position.is_finite()
+        && to.rotation.is_normalized()
+        && to.linear.is_finite()
+        && to.angular.is_finite();
+    if !is_told || !sim.bodies.get(handle).is_some_and(is_dynamic) {
+        return;
     }
-    for push in pushes {
-        apply(sim, &push);
+    let [x, y, z, w] = to.rotation.to_array();
+    let at = At {
+        position: to.position,
+        rotation: Rotation::from_xyzw(x, y, z, w),
+    };
+    sim.put(handle, &at);
+    if let Some(body) = sim.bodies.get_mut(handle) {
+        let group = Group::of(body.user_data);
+        let linear = sim.space.into_axes(group, vector(to.linear.to_array()));
+        let angular = sim.space.into_axes(group, vector(to.angular.to_array()));
+        body.set_linvel(linear, true);
+        body.set_angvel(angular, true);
     }
-    fall_first(sim, seconds);
-    // One that comes to rest in this step moves in it.
-    sim.touch_awake();
 }
 
 fn apply(sim: &mut Sim, push: &StepPush) {
@@ -144,6 +196,7 @@ struct Scene<'a> {
     layers: &'a Layers,
     soft: &'a SoftGrounds,
     gravity: &'a Gravity,
+    joints: &'a ImpulseJointSet,
     seconds: f32,
 }
 
@@ -232,6 +285,15 @@ impl StepScene for Scene<'_> {
         })
     }
 
+    fn is_free(&self, object: Entity) -> bool {
+        let Some(&handle) = self.owner_body.get(&object) else {
+            return false;
+        };
+        let body = self.bodies.get(handle);
+        body.is_some_and(|body| !Group::of(body.user_data).is_grid())
+            && self.joints.attached_joints(handle).next().is_none()
+    }
+
     fn layers(&self, names: &str) -> LayerMask {
         // A name the project lacks is reported where it is written.
         self.layers.mask(names, |_| {})
@@ -258,7 +320,7 @@ impl StepScene for Scene<'_> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use glam::DVec3;
     use physics_api::drive::BodyDriver;
@@ -267,7 +329,6 @@ mod tests {
 
     use super::*;
     use crate::assets::material::SurfaceType;
-    use crate::math::At;
     use crate::sim::{ColliderInfo, Weight};
 
     const STEP: f32 = 1.0 / 60.0;
@@ -435,6 +496,59 @@ mod tests {
             (turned - spin).length() < 1.0e-3 * spin.length().max(1.0),
             "{turned} {spin}"
         );
+    }
+
+    /// What another machine says of a body holds before anyone looks at it.
+    #[test]
+    fn a_body_is_where_a_driver_places_it() {
+        struct Places(Entity, Arc<Mutex<Vec<BodyState>>>);
+        impl BodyDriver for Places {
+            fn name(&self) -> &'static str {
+                "places"
+            }
+            fn members(&self, _: &mut Vec<Member>) {}
+            fn place(&self, step: &Step, scene: &dyn StepScene, out: &mut Vec<Place>) {
+                assert!(scene.is_free(self.0));
+                let to = Place {
+                    object: self.0,
+                    position: DVec3::new(5.0, 1.0, 0.0),
+                    rotation: Quat::from_rotation_y(1.0),
+                    linear: Vec3::X * 6.0,
+                    angular: Vec3::Y,
+                };
+                match step.index {
+                    1 => out.push(to),
+                    2 => out.push(Place {
+                        position: DVec3::NAN,
+                        ..to
+                    }),
+                    _ => {}
+                }
+            }
+            fn step(&self, _: &Step, scene: &dyn StepScene, _: &mut Vec<StepPush>) {
+                self.1.lock().unwrap().push(scene.body(self.0).unwrap());
+                let above = DVec3::new(5.0, 5.0, 0.0);
+                let ray = Ray::new(above, Vec3::NEG_Y, 10.0);
+                let hit = scene.raycast(&ray, &Filter::default());
+                let there = self.1.lock().unwrap().len() > 1;
+                assert_eq!(hit.is_some(), there, "its colliders come with it");
+            }
+        }
+        let mut sim = Sim::with_gravity([0.0; 3]);
+        let [object] = objects();
+        ball(&mut sim, object, [0.0; 3], 1.0);
+        let (states, seen) = seen();
+        sim.drivers = vec![Arc::new(Places(object, seen))];
+        run(&mut sim, 3);
+        let states = states.lock().unwrap();
+        assert_eq!(states[0].position, DVec3::ZERO);
+        assert_eq!(states[1].position, DVec3::new(5.0, 1.0, 0.0));
+        assert!(states[1].rotation.angle_between(Quat::from_rotation_y(1.0)) < 1.0e-3);
+        assert_eq!(
+            (states[1].linear, states[1].angular),
+            (Vec3::X * 6.0, Vec3::Y)
+        );
+        assert!((states[2].position.x - 5.1).abs() < 1.0e-4, "{states:?}");
     }
 
     /// Neither sees the other's push of the same step.
