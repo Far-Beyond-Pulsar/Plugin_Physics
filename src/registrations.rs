@@ -233,6 +233,14 @@ mod editor {
             create: || Arc::new(PhysicsBuiltinProvider),
         });
 
+        // Drag handles that resize colliders, in the mode picker.
+        p.add(ui_level_editor::extend::ToolModeRegistration {
+            origin: p.origin(),
+            id: "physics.colliders",
+            order: 17,
+            make: || Box::new(crate::collider_mode::ColliderMode),
+        });
+
         // What the running level reports (`crate::problems`), translated.
         p.add(pulsar_findings::FindingTranslator {
             origin: p.origin(),

@@ -41,13 +41,13 @@ const MOST_TRIANGLES: usize = 20_000;
 
 /// Where an object is, for what is drawn on it.
 #[derive(Clone, Copy)]
-struct Frame {
-    position: DVec3,
-    rotation: Quat,
+pub(crate) struct Frame {
+    pub(crate) position: DVec3,
+    pub(crate) rotation: Quat,
 }
 
 impl Frame {
-    fn of(world: &World, object: Entity, grids: bool) -> Option<Self> {
+    pub(crate) fn of(world: &World, object: Entity, grids: bool) -> Option<Self> {
         let at = if grids {
             world_transform_of(world, object)?
         } else {
@@ -60,7 +60,7 @@ impl Frame {
         })
     }
 
-    fn point(&self, local: Vec3) -> DVec3 {
+    pub(crate) fn point(&self, local: Vec3) -> DVec3 {
         self.position + (self.rotation * local).as_dvec3()
     }
 }

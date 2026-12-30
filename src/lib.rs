@@ -27,6 +27,8 @@ mod asked;
 pub mod assets;
 mod behavior;
 mod cadence;
+#[cfg(feature = "editor")]
+mod collider_mode;
 mod colliders;
 mod components;
 mod drivers;
