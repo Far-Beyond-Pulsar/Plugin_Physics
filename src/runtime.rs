@@ -194,7 +194,7 @@ struct Streams {
     /// One cursor per behavior, in `behaviors()` order.
     components: Vec<ChangeCursor>,
     links: Option<ChangeCursor>,
-    /// Who was given another parent: opened once there is a physics grid.
+    /// Who was given another parent.
     parents: Option<ChangeCursor>,
     transforms: Option<ChangeCursor>,
     /// The `Transform` physics last wrote per object.
@@ -715,6 +715,7 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
             .map(|b| world.open_change_cursor_id((b.component)()))
             .collect();
         streams.links = Some(world.open_change_cursor::<ComponentOwner>());
+        streams.parents = Some(world.open_change_cursor::<Parent>());
         streams.transforms = Some(world.open_change_cursor_coalesced::<Transform>());
     }
     let mut moved = HashSet::new();
@@ -960,8 +961,7 @@ fn read_parts(
         }
     }
 
-    // What a grid holds is what is under its object. A level without a grid
-    // pays nothing for this, and a grid that appears reads all there is.
+    // A collider goes with what it is under, and a grid holds that.
     let mut reparented = Vec::new();
     if let Some(cursor) = streams.parents.as_mut() {
         streams.scratch.clear();
@@ -969,8 +969,6 @@ fn read_parts(
             ChangeRead::Overflowed => rescan = true,
             ChangeRead::Complete => reparented.extend(streams.scratch.iter().map(|c| c.entity)),
         }
-    } else if world.query::<&PhysicsGridComponent>().next().is_some() {
-        streams.parents = Some(world.open_change_cursor::<Parent>());
     }
 
     let mut parts = Vec::new();

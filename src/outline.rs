@@ -23,6 +23,7 @@ use rapier3d::prelude::SharedShape;
 
 use crate::components::collider_asset;
 use crate::components::*;
+use crate::hierarchy::has_body;
 use crate::math::{quat_from_euler_degrees, vector};
 
 const SOLID: [f32; 4] = [0.45, 0.9, 0.45, 1.0];
@@ -233,6 +234,8 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
     let shown: Vec<(Entity, &ColliderComponent)> = drawn::<ColliderComponent>(world, all)
         .filter(|(_, collider)| collider.enabled)
         .collect();
+    // One on a body of its own object is where that is, which knows no parents.
+    let in_world = |owner| grids || !has_body(world, owner);
     // The geometry of those made from their object's, in one pass.
     let owners: HashMap<Entity, glam::DMat4> = shown
         .iter()
@@ -243,7 +246,7 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
             ) && collider.mesh.is_empty()
         })
         .filter_map(|&(owner, _)| {
-            let frame = Frame::of(world, owner, grids)?;
+            let frame = Frame::of(world, owner, in_world(owner))?;
             let placed =
                 glam::DMat4::from_rotation_translation(frame.rotation.as_dquat(), frame.position);
             Some((owner, placed.inverse()))
@@ -255,13 +258,11 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
         collider_geometry::gather(world, &owners)
     };
     for (owner, collider) in shown {
-        let Some(frame) = Frame::of(world, owner, grids) else {
+        let Some(frame) = Frame::of(world, owner, in_world(owner)) else {
             continue;
         };
         let description: Description = collider.description();
-        let scale = world
-            .get::<Transform>(owner)
-            .map_or([1.0; 3], |transform| transform.load().scale);
+        let scale = world_transform_of(world, owner).map_or([1.0; 3], |at| at.scale);
         let Some(placed) = description.placed(scale) else {
             continue;
         };

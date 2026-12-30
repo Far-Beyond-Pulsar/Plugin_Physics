@@ -1569,6 +1569,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             return;
         }
         sim.ground.hold(&mut sim.bodies, true);
+        sim.carriers.hold(&sim.ground, &mut sim.bodies, true);
         for (&instance, t) in &mut state.controllers {
             let Some(&handle) = sim.owner_body.get(&t.owner) else {
                 continue;
@@ -1750,6 +1751,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             });
         }
         sim.ground.hold(&mut sim.bodies, false);
+        sim.carriers.hold(&sim.ground, &mut sim.bodies, false);
         state.platform_starts.clear();
     });
     if !results.is_empty() {
