@@ -208,6 +208,37 @@ fn a_sliders_limits_are_of_the_connected_end_against_this_one() {
     );
 }
 
+/// The component says that its joint broke, what a save keeps of it says so
+/// too, and a level loaded from that does not join it again.
+#[test]
+fn a_broken_joint_is_still_broken_after_a_save_and_load() {
+    use crate::components::{JointComponent, JointKind};
+    let joint = JointComponent {
+        kind: JointKind::Fixed,
+        connected_anchor: [0.0, 5.0, 0.0],
+        // A one-metre crate weighs more.
+        break_force: 1.0,
+        ..Default::default()
+    };
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let held = level.attach(object, joint);
+    level.run(1.0);
+    let now = level.world.get::<JointComponent>(held).unwrap().clone();
+    assert!(now.broken, "it broke");
+
+    let saved = serde_json::to_string(&now).unwrap();
+    let mut loaded: JointComponent = serde_json::from_str(&saved).unwrap();
+    assert!(loaded.broken);
+    // Nothing but that keeps it from holding the crate now.
+    loaded.break_force = 0.0;
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    level.attach(object, loaded);
+    level.run(1.0);
+    assert!(level.at(object).y < 3.0, "{}", level.at(object));
+}
+
 // ── Large floors ────────────────────────────────────────────────────────────
 
 /// A character dropped on a floor `half` metres out to each side, walked for a
