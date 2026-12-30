@@ -9,12 +9,11 @@ use gpui::*;
 use ui::button::{Button, ButtonVariants};
 use ui::scroll::ScrollbarAxis;
 use ui::{h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::layers::Symmetry;
-use crate::editors::common::chrome::{
-    caption, color_of, empty_message, panel_header, toolbar_divider, MONO,
-};
 use crate::editors::common::panel::dock_panel;
+use crate::editors::common::parts::{caption, color_of};
 
 use super::state::{Doc, Sel};
 
@@ -120,7 +119,7 @@ impl Render for CollisionMatrix {
                         })
                     }),
             )
-            .child(toolbar_divider(cx))
+            .child(chrome::divider(cx))
             .child(caption(
                 rust_i18n::t!("Physics.Matrix.OneSidedPairs").to_string(),
                 cx,
@@ -177,7 +176,7 @@ impl Render for CollisionMatrix {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(empty_message(
+                .child(chrome::empty_state(
                     IconName::Table,
                     rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
                     rust_i18n::t!("Physics.Matrix.NoLayersHint").to_string(),
@@ -202,8 +201,8 @@ impl Render for CollisionMatrix {
                         })
                         .child(
                             div()
-                                .text_size(px(10.5))
-                                .font_family(MONO)
+                                .text_xs()
+                                .font_family(tokens::MONO)
                                 .text_color(if hot {
                                     theme.foreground
                                 } else {
@@ -232,7 +231,7 @@ impl Render for CollisionMatrix {
                     .px_1p5()
                     .gap_1p5()
                     .items_center()
-                    .rounded(px(5.0))
+                    .rounded(theme.radius)
                     .cursor_pointer()
                     .bg(if row_hot {
                         theme.foreground.opacity(0.07)
@@ -265,8 +264,8 @@ impl Render for CollisionMatrix {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .font_family(MONO)
+                            .text_xs()
+                            .font_family(tokens::MONO)
                             .text_color(theme.muted_foreground)
                             .child(format!("{i}")),
                     );
@@ -304,7 +303,7 @@ impl Render for CollisionMatrix {
                         .justify_center()
                         .size(px(CELL))
                         .flex_shrink_0()
-                        .rounded(px(5.0))
+                        .rounded(theme.radius)
                         .cursor_pointer()
                         .bg(match state {
                             CellState::Collide => {
@@ -344,11 +343,11 @@ impl Render for CollisionMatrix {
                         })
                         .child(match state {
                             CellState::Collide => Icon::new(IconName::Check)
-                                .size(px(13.0))
+                                .size(tokens::ICON_ROW)
                                 .text_color(theme.primary_foreground)
                                 .into_any_element(),
                             CellState::OneSided => Icon::new(IconName::TriangleAlert)
-                                .size(px(12.0))
+                                .size(tokens::ICON_ROW)
                                 .text_color(theme.warning)
                                 .into_any_element(),
                             CellState::Ignore => div().into_any_element(),
@@ -376,10 +375,9 @@ impl Render for CollisionMatrix {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
+            .child(chrome::titled_header(
                 IconName::Table,
                 rust_i18n::t!("Physics.Matrix.PanelTitle").to_string(),
-                None,
                 cx,
             ))
             .child(toolbar)

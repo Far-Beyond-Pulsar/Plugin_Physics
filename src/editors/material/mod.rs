@@ -21,12 +21,13 @@ use ui::dock::{PanelEvent, PanelView};
 use ui::tag::Tag;
 use ui::workspace::Workspace;
 use ui::{h_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::material::PhysicsMaterial;
 use crate::assets::Severity;
-use crate::editors::common::chrome::{color_of, swatch, toolbar_divider};
 use crate::editors::common::document::Document;
 use crate::editors::common::panel::{build_workspace, Dock, Layout};
+use crate::editors::common::parts::{color_of, swatch};
 use crate::editors::common::toolbar::{document_controls, file_banners, status_tag};
 
 use interaction::{InteractionPanel, MassPanel};
@@ -113,21 +114,12 @@ impl MaterialEditor {
             )
         };
 
-        h_flex()
-            .w_full()
-            .flex_shrink_0()
-            .h(px(40.0))
-            .px_2()
-            .gap_2()
-            .items_center()
-            .bg(theme.secondary)
-            .border_b_1()
-            .border_color(theme.border)
+        chrome::toolbar(cx)
             .child(document_controls("material", &self.doc, &self.confirm, cx))
-            .child(toolbar_divider(cx))
+            .child(chrome::divider(cx))
             .child(
                 Icon::new(IconName::Droplet)
-                    .size(px(15.0))
+                    .size(tokens::ICON_BAR)
                     .text_color(theme.info),
             )
             .child(

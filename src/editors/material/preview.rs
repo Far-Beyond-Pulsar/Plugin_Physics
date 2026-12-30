@@ -10,13 +10,14 @@ use ui::scroll::ScrollbarAxis;
 use ui::slider::{Slider, SliderEvent, SliderState};
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::material::{
     bounce_arcs, settle_time, slide_distance, slope_state, PhysicsMaterial, GRAVITY, PRESETS,
 };
-use crate::editors::common::chrome::{caption, panel_header, MONO};
 use crate::editors::common::document::Document;
 use crate::editors::common::panel::dock_panel;
+use crate::editors::common::parts::caption;
 
 use super::charts::{BouncePlot, SlopePlot, PLOT_BOTTOM, PLOT_LEFT, PLOT_RIGHT, PLOT_TOP};
 use crate::editors::common::paint::ChartColors;
@@ -189,7 +190,7 @@ impl PreviewPanel {
         let mono = |text: String, theme: &ui::Theme| {
             div()
                 .text_xs()
-                .font_family(MONO)
+                .font_family(tokens::MONO)
                 .text_color(theme.foreground.opacity(0.9))
                 .child(text)
         };
@@ -303,8 +304,8 @@ impl PreviewPanel {
                         .absolute()
                         .right(px(PLOT_RIGHT))
                         .bottom(px(3.0))
-                        .text_size(px(10.5))
-                        .font_family(MONO)
+                        .text_xs()
+                        .font_family(tokens::MONO)
                         .text_color(theme.muted_foreground)
                         .child(format!("{duration:.1} s")),
                 ),
@@ -325,7 +326,7 @@ impl PreviewPanel {
         let mono = |text: String, theme: &ui::Theme| {
             div()
                 .text_xs()
-                .font_family(MONO)
+                .font_family(tokens::MONO)
                 .text_color(theme.foreground.opacity(0.9))
                 .child(text)
         };
@@ -336,7 +337,7 @@ impl PreviewPanel {
                 .child(div().w(px(10.0)).h(px(3.0)).rounded(px(2.0)).bg(color))
                 .child(
                     div()
-                        .text_size(px(10.5))
+                        .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(label),
                 )
@@ -469,8 +470,8 @@ fn axis_label(text: String, left: f32, top: f32, theme: &ui::Theme) -> Div {
         .left(px(left.max(0.0)))
         .top(px(top))
         .w(px(PLOT_LEFT - 6.0))
-        .text_size(px(10.5))
-        .font_family(MONO)
+        .text_xs()
+        .font_family(tokens::MONO)
         .text_color(theme.muted_foreground)
         .child(text)
 }
@@ -483,10 +484,9 @@ impl Render for PreviewPanel {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
+            .child(chrome::titled_header(
                 IconName::Play,
                 rust_i18n::t!("Physics.Preview.Title").to_string(),
-                None,
                 cx,
             ))
             .child(

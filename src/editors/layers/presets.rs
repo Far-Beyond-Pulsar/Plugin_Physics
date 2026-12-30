@@ -4,10 +4,11 @@ use gpui::*;
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Sizable, StyledExt};
+use ui_common::chrome;
 
 use crate::assets::layers::{LayerPreset, PRESETS};
-use crate::editors::common::chrome::{color_of, panel_header, swatch};
 use crate::editors::common::panel::dock_panel;
+use crate::editors::common::parts::{color_of, swatch};
 
 use super::state::{Doc, Sel};
 
@@ -99,10 +100,9 @@ impl Render for LayerPresets {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
+            .child(chrome::titled_header(
                 IconName::Network,
                 rust_i18n::t!("Physics.Presets.Title").to_string(),
-                None,
                 cx,
             ))
             .child(

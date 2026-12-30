@@ -24,10 +24,10 @@ use ui::dock::{PanelEvent, PanelView};
 use ui::tag::Tag;
 use ui::workspace::Workspace;
 use ui::{h_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::layers::{CollisionLayers, MAX_LAYERS};
 use crate::assets::Severity;
-use crate::editors::common::chrome::toolbar_divider;
 use crate::editors::common::document::Document;
 use crate::editors::common::panel::{build_workspace, Dock, Layout};
 use crate::editors::common::toolbar::{document_controls, file_banners, status_tag};
@@ -140,21 +140,12 @@ impl LayersEditor {
         };
         let worst = issues.iter().map(|i| i.severity).max();
 
-        h_flex()
-            .w_full()
-            .flex_shrink_0()
-            .h(px(40.0))
-            .px_2()
-            .gap_2()
-            .items_center()
-            .bg(theme.secondary)
-            .border_b_1()
-            .border_color(theme.border)
+        chrome::toolbar(cx)
             .child(document_controls("layers", &self.doc, &self.confirm, cx))
-            .child(toolbar_divider(cx))
+            .child(chrome::divider(cx))
             .child(
                 Icon::new(IconName::List)
-                    .size(px(15.0))
+                    .size(tokens::ICON_BAR)
                     .text_color(theme.info),
             )
             .child(

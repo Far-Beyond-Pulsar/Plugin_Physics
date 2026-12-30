@@ -7,17 +7,17 @@ use ui::input::{InputEvent, InputState, TextInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::material::{
     matching_preset, CombineRule, PhysicsMaterial, SurfaceType, WATER_DENSITY,
 };
 use crate::assets::Severity;
-use crate::editors::common::chrome::{
-    all_clear, color_of, issue_row, panel_header, section, swatch, MONO,
-};
 use crate::editors::common::document::Document;
 use crate::editors::common::fields::{ScalarField, ScalarSpec};
+use crate::editors::common::issue::issue_row;
 use crate::editors::common::panel::dock_panel;
+use crate::editors::common::parts::{color_of, section, swatch};
 
 type Doc = Entity<Document<PhysicsMaterial>>;
 
@@ -266,7 +266,7 @@ impl MaterialProperties {
             .child(
                 div()
                     .text_xs()
-                    .font_family(MONO)
+                    .font_family(tokens::MONO)
                     .text_color(theme.foreground.opacity(0.9))
                     .child(
                         rust_i18n::t!(
@@ -290,7 +290,7 @@ impl MaterialProperties {
             .child(
                 div()
                     .text_xs()
-                    .font_family(MONO)
+                    .font_family(tokens::MONO)
                     .text_color(theme.muted_foreground)
                     .child(
                         rust_i18n::t!(
@@ -330,11 +330,9 @@ impl MaterialProperties {
             .collect();
 
         if rows.is_empty() {
-            all_clear(
-                rust_i18n::t!("Physics.Properties.NothingWrong").to_string(),
-                cx,
-            )
-            .into_any_element()
+            chrome::finding(chrome::Severity::Success, cx)
+                .child(rust_i18n::t!("Physics.Properties.NothingWrong").to_string())
+                .into_any_element()
         } else {
             v_flex().gap_1p5().children(rows).into_any_element()
         }
@@ -449,12 +447,14 @@ impl Render for MaterialProperties {
             .id("material-properties")
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::Settings,
-                rust_i18n::t!("Physics.Properties.Material").to_string(),
-                badge.map(|b| b.into_any_element()),
-                cx,
-            ))
+            .child(
+                chrome::titled_header(
+                    IconName::Settings,
+                    rust_i18n::t!("Physics.Properties.Material").to_string(),
+                    cx,
+                )
+                .children(badge.map(|b| b.into_any_element())),
+            )
             .child(
                 v_flex()
                     .id("material-properties-scroll")

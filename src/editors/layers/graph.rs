@@ -9,13 +9,12 @@ use ui::button::{Button, ButtonVariants};
 use ui::tag::Tag;
 use ui::PixelsExt;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
+use ui_common::chrome;
 
 use crate::assets::layers::CollisionLayers;
-use crate::editors::common::chrome::{
-    caption, color_of, empty_message, panel_header, toolbar_divider,
-};
 use crate::editors::common::paint::{stroke_polyline, ChartColors};
 use crate::editors::common::panel::dock_panel;
+use crate::editors::common::parts::{caption, color_of};
 
 use super::state::{Doc, Sel};
 
@@ -213,7 +212,7 @@ impl Render for LayerGraph {
                     theme.background
                 })
                 .shadow_sm()
-                .text_size(px(11.0))
+                .text_xs()
                 .font_semibold()
                 .text_color(theme.background)
                 .on_click(move |_, _, cx| sel.update(cx, |s, cx| s.select(Some(i), cx)))
@@ -261,7 +260,7 @@ impl Render for LayerGraph {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(empty_message(
+                .child(chrome::empty_state(
                     IconName::Network,
                     rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
                     rust_i18n::t!("Physics.Graph.NoLayersHint").to_string(),
@@ -282,20 +281,16 @@ impl Render for LayerGraph {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::Network,
-                rust_i18n::t!("Physics.Graph.Relationships").to_string(),
-                Some(
-                    Tag::secondary()
-                        .small()
-                        .child(
-                            rust_i18n::t!("Physics.Graph.PairCount", count = pair_count)
-                                .to_string(),
-                        )
-                        .into_any_element(),
-                ),
-                cx,
-            ))
+            .child(
+                chrome::titled_header(
+                    IconName::Network,
+                    rust_i18n::t!("Physics.Graph.Relationships").to_string(),
+                    cx,
+                )
+                .child(Tag::secondary().small().child(
+                    rust_i18n::t!("Physics.Graph.PairCount", count = pair_count).to_string(),
+                )),
+            )
             .child(
                 h_flex()
                     .w_full()
@@ -307,7 +302,7 @@ impl Render for LayerGraph {
                     .border_b_1()
                     .border_color(theme.border.opacity(0.6))
                     .child(focus_toggle)
-                    .child(toolbar_divider(cx))
+                    .child(chrome::divider(cx))
                     .child(caption(
                         rust_i18n::t!("Physics.Graph.RingHint").to_string(),
                         cx,

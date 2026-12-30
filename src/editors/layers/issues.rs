@@ -6,13 +6,13 @@ use ui::button::{Button, ButtonVariants};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Disableable, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::layers::{CollisionLayers, LayerFix, LayerIssue, MAX_LAYERS};
 use crate::assets::Severity;
-use crate::editors::common::chrome::{
-    all_clear, color_of, empty_message, issue_row, panel_header, swatch, MONO,
-};
+use crate::editors::common::issue::issue_row;
 use crate::editors::common::panel::dock_panel;
+use crate::editors::common::parts::{color_of, swatch};
 
 use super::state::{Doc, Sel};
 
@@ -133,10 +133,10 @@ impl Render for IssuesPanel {
             div()
                 .w_full()
                 .p_3()
-                .child(all_clear(
-                    rust_i18n::t!("Physics.Issues.AllClear").to_string(),
-                    cx,
-                ))
+                .child(
+                    chrome::finding(chrome::Severity::Success, cx)
+                        .child(rust_i18n::t!("Physics.Issues.AllClear").to_string()),
+                )
                 .into_any_element()
         } else {
             v_flex()
@@ -178,30 +178,27 @@ impl Render for IssuesPanel {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::TriangleAlert,
-                rust_i18n::t!("Physics.Issues.Title").to_string(),
-                Some(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(tags)
-                        .child(
-                            Button::new("layers-fix-all")
-                                .label(rust_i18n::t!("Physics.Issues.FixAll").to_string())
-                                .small()
-                                .disabled(!fixable)
-                                .tooltip(rust_i18n::t!("Physics.Issues.FixAllTip").to_string())
-                                .on_click(move |_, _, cx| {
-                                    fix_all_doc.update(cx, |d, cx| {
-                                        d.edit("Physics.Edit.FixAllLayerIssues", None, cx, fix_all)
-                                    })
-                                }),
-                        )
-                        .into_any_element(),
+            .child(
+                chrome::titled_header(
+                    IconName::TriangleAlert,
+                    rust_i18n::t!("Physics.Issues.Title").to_string(),
+                    cx,
+                )
+                .child(
+                    h_flex().gap_2().items_center().child(tags).child(
+                        Button::new("layers-fix-all")
+                            .label(rust_i18n::t!("Physics.Issues.FixAll").to_string())
+                            .small()
+                            .disabled(!fixable)
+                            .tooltip(rust_i18n::t!("Physics.Issues.FixAllTip").to_string())
+                            .on_click(move |_, _, cx| {
+                                fix_all_doc.update(cx, |d, cx| {
+                                    d.edit("Physics.Edit.FixAllLayerIssues", None, cx, fix_all)
+                                })
+                            }),
+                    ),
                 ),
-                cx,
-            ))
+            )
             .child(
                 v_flex()
                     .id("layer-issues-scroll")
@@ -245,7 +242,7 @@ impl Render for MasksPanel {
         let header = |label: String, width: f32| {
             div()
                 .w(px(width))
-                .text_size(px(10.5))
+                .text_xs()
                 .font_semibold()
                 .text_color(theme.muted_foreground)
                 .child(label)
@@ -274,7 +271,7 @@ impl Render for MasksPanel {
                     div()
                         .w(px(30.0))
                         .text_xs()
-                        .font_family(MONO)
+                        .font_family(tokens::MONO)
                         .text_color(theme.muted_foreground)
                         .child(format!("{i}")),
                 )
@@ -296,7 +293,7 @@ impl Render for MasksPanel {
                     div()
                         .w(px(96.0))
                         .text_xs()
-                        .font_family(MONO)
+                        .font_family(tokens::MONO)
                         .text_color(theme.foreground.opacity(0.9))
                         .child(format!("0x{:08X}", set.membership_bit(i))),
                 )
@@ -304,20 +301,23 @@ impl Render for MasksPanel {
                     div()
                         .w(px(96.0))
                         .text_xs()
-                        .font_family(MONO)
+                        .font_family(tokens::MONO)
                         .text_color(theme.foreground.opacity(0.9))
                         .child(format!("0x{:08X}", set.filter_mask(i))),
                 )
-                .child(h_flex().gap(px(2.0)).children(strip))
+                .child(h_flex().gap_0p5().children(strip))
         });
 
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::Table,
-                rust_i18n::t!("Physics.Masks.Title").to_string(),
-                Some(
+            .child(
+                chrome::titled_header(
+                    IconName::Table,
+                    rust_i18n::t!("Physics.Masks.Title").to_string(),
+                    cx,
+                )
+                .child(
                     h_flex()
                         .gap_1()
                         .child(
@@ -338,16 +338,14 @@ impl Render for MasksPanel {
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(table.clone()))
                                 }),
-                        )
-                        .into_any_element(),
+                        ),
                 ),
-                cx,
-            ))
+            )
             .child(if n == 0 {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(empty_message(
+                    .child(chrome::empty_state(
                         IconName::Table,
                         rust_i18n::t!("Physics.Layers.NoLayers").to_string(),
                         rust_i18n::t!("Physics.Masks.NoLayersHint").to_string(),
