@@ -12,8 +12,8 @@
 //! ([`crate::grids`]).
 //!
 //! A kinematic or static body goes where its object goes too, each by itself:
-//! [`Under`] finds those below what moved. A dynamic one goes its own way
-//! ([`crate::apart`]).
+//! [`Under`] finds those below what moved. So does a force field. A dynamic body
+//! and a character go their own way ([`crate::apart`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -116,6 +116,21 @@ impl Under {
     pub fn of(&self, object: Entity) -> impl Iterator<Item = Entity> + '_ {
         let under = self.under.get(&object);
         under.into_iter().flat_map(|under| under.values().copied())
+    }
+}
+
+/// What goes where its object goes, by the objects that take it there.
+#[derive(Default)]
+pub struct Followers {
+    /// The kinematic and static bodies.
+    pub bodies: Under,
+    /// The force fields, which their own object takes along too.
+    pub fields: Under,
+}
+
+impl Followers {
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty() && self.fields.is_empty()
     }
 }
 
@@ -230,8 +245,7 @@ pub fn has_rigid_body(world: &World, object: Entity) -> bool {
     })
 }
 
-/// Whether `object` has a character controller, which does not follow what its
-/// object is under.
+/// Whether `object` has a character controller.
 pub fn walks(world: &World, object: Entity) -> bool {
     on(world, object).any(|instance| {
         let walker = world.get::<CharacterControllerComponent>(instance);
