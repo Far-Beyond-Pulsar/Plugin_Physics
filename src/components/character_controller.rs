@@ -2307,7 +2307,7 @@ mod tests {
         };
         let waters = Liquids {
             still: vec![water],
-            live: Vec::new(),
+            ..Liquids::default()
         };
         crate::floating::Floating::show(sim, waters);
     }

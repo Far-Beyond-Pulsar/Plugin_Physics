@@ -577,7 +577,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         solids,
         loose: pulsar_solids::loose::sources(world),
         gravity,
-        waters: Liquids::of(world),
+        waters: Liquids::with_waves(world),
         soft: SoftGrounds::of(world),
     };
 

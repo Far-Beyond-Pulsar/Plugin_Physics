@@ -166,7 +166,8 @@ impl Floating {
             let was = known.copied();
             let was = was.unwrap_or_else(|| old.at(at).map(|wet| wet.depth));
             let moved = match (was, depth) {
-                (Some(was), Some(is)) => (was - is).abs() > RISES,
+                // What lies deep under waves does not feel them come and go.
+                (Some(was), Some(is)) => (was - is).abs() > RISES && was.min(is) < reach,
                 (was, is) => was.is_some() != is.is_some(),
             };
             let flows = wet.is_some_and(|wet| wet.depth > 0.0 && wet.flow.length() > FLOWS);
@@ -184,8 +185,8 @@ impl Floating {
 
     /// Tells simulated waters what stands in them.
     fn make_room(sim: &mut Sim) {
-        let live = sim.floating.waters.live.clone();
-        for water in live {
+        let waters = sim.floating.waters.clone();
+        for water in &waters.live {
             let mut floating = std::mem::take(&mut sim.floating);
             let bodies = sim.bodies.iter().map(|(_, body)| body);
             let solids = bodies
@@ -199,7 +200,7 @@ impl Floating {
                 .map(|body| floating.solid(sim, body))
                 .collect();
             sim.floating = floating;
-            water.make_room(solids);
+            waters.make_room(&**water, solids);
         }
     }
 
@@ -445,7 +446,7 @@ mod tests {
         };
         Liquids {
             still: vec![water],
-            live: Vec::new(),
+            ..Liquids::default()
         }
     }
 
@@ -609,6 +610,99 @@ mod tests {
         Floating::show(&mut sim, Liquids::default());
         run(&mut sim, 2.0);
         assert!(height(&sim, body) < -10.0);
+    }
+
+    /// Waves of one length that go along x: the sea of one moment.
+    struct Rolls {
+        high: f64,
+        long: f64,
+        seconds: f64,
+    }
+
+    impl Rolls {
+        /// Deep water's: long ones go faster.
+        fn phase(&self, x: f64) -> (f64, f64) {
+            let way = std::f64::consts::TAU / self.long;
+            let turns = (f64::from(G) * way).sqrt();
+            (way * x - turns * self.seconds, turns)
+        }
+
+        fn height(&self, x: f64) -> f64 {
+            self.high * self.phase(x).0.cos()
+        }
+    }
+
+    impl pulsar_liquids::Waves for Rolls {
+        fn highest(&self) -> f64 {
+            self.high
+        }
+
+        fn read(&self, places: &[(DVec3, f64)], lifts: &mut [pulsar_liquids::Lift]) {
+            for ((at, depth), lift) in places.iter().zip(lifts) {
+                let (phase, turns) = self.phase(at.x);
+                let down = (depth + self.height(at.x)).max(0.0);
+                let share = (-std::f64::consts::TAU / self.long * down).exp();
+                let goes = DVec3::new(phase.cos(), phase.sin(), 0.0);
+                *lift = pulsar_liquids::Lift {
+                    height: self.high * phase.cos() * share,
+                    flow: goes * self.high * turns * share,
+                };
+            }
+        }
+    }
+
+    fn rolling(seconds: f64) -> Liquids {
+        let mut waters = ocean(0.0);
+        let waves = Rolls {
+            high: 1.0,
+            long: 60.0,
+            seconds,
+        };
+        waters.waves.push(pulsar_liquids::Swell {
+            on: waters.still[0].clone(),
+            waves: std::sync::Arc::new(waves),
+        });
+        waters
+    }
+
+    /// A raft on a long swell goes up and down with it and leans as it slopes, and is
+    /// not carried off. A stone on the ground far below sleeps through it.
+    #[test]
+    fn a_raft_rides_the_swell() {
+        let mut sim = sim(rolling(0.0));
+        let shape = SharedShape::cuboid(2.0, 0.25, 2.0);
+        let raft = drop(&mut sim, shape, 500.0, [0.0, 1.0, 0.0]);
+        let floor = ColliderBuilder::cuboid(50.0, 1.0, 50.0).translation(Vector::Y * -41.0);
+        sim.colliders.insert(floor, Group::HOME);
+        let stone = drop(&mut sim, cube(), 2500.0, [0.0, -39.4, 0.0]);
+        let (mut off, mut leans, mut rose) = (0.0f64, 0.0f32, (f64::MAX, f64::MIN));
+        let mut slept = 0;
+        for tick in 0..60 * 40 {
+            let seconds = f64::from(tick) / 60.0;
+            Floating::show(&mut sim, rolling(seconds));
+            run(&mut sim, 1.0 / 60.0 + 1e-4);
+            if seconds < 20.0 {
+                continue;
+            }
+            slept += usize::from(sim.bodies[stone].is_sleeping());
+            let at = sim.at(&sim.bodies[raft]).position;
+            let swell = Rolls {
+                high: 1.0,
+                long: 60.0,
+                seconds: seconds + 1.0 / 60.0,
+            };
+            off = off.max((at.y - swell.height(at.x)).abs());
+            rose = (rose.0.min(at.y), rose.1.max(at.y));
+            let up = sim.bodies[raft].rotation() * Vector::Y;
+            leans = leans.max(up.x.abs());
+        }
+        // Its steepest is `tau * high / long`.
+        let steepest = std::f32::consts::TAU / 60.0;
+        println!("off by {off} m, from {rose:?}, leans {leans} of {steepest}");
+        assert!(off < 0.15, "off by {off} m");
+        assert!(rose.0 < -0.9 && rose.1 > 0.9, "{rose:?}");
+        assert!((0.7..1.4).contains(&(leans / steepest)), "leans {leans}");
+        assert!(slept > 1100, "the stone slept {slept} of 1200");
     }
 
     /// A raft of wood carries stone up to what it takes the place of.
