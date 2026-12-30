@@ -249,7 +249,12 @@ fn colliders(world: &World, all: bool, lines: &mut Lines) {
     let geometry = if owners.is_empty() {
         HashMap::new()
     } else {
-        collider_geometry::gather(world, &owners)
+        let is_owner = |object| owners.contains_key(&object);
+        let gathered = collider_geometry::gather(world, &owners, is_owner);
+        let gathered = gathered.into_iter();
+        gathered
+            .map(|(owner, shown)| (owner, shown.geometry()))
+            .collect()
     };
     for (owner, collider) in shown {
         let Some(frame) = Frame::of(world, owner) else {
