@@ -487,6 +487,10 @@ it before every fixed step, on its own thread:
 
 - `members`, once a frame: the bodies it drives and how far around each it looks
   for ground (at most 100 m), so that ground is solid there.
+- `place`, once a step, before `step`: bodies that have to be elsewhere than the
+  simulation has them, because another machine says so (`Place`: where, and how
+  fast). A driver that predicts what a player drives corrects it with this. What
+  joints or a physics grid hold cannot be told that way: `StepScene::is_free`.
 - `step`, once a step: it reads bodies and casts rays and shapes in the scene as
   the last step left it (`StepScene`), and answers with impulses (`StepPush`).
   They are applied together when every driver has answered, after the force
