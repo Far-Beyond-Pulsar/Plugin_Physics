@@ -28,6 +28,7 @@ use pulsar_scenedb::Entity;
 use pulsar_solids::{Placement, Region};
 use rapier3d::prelude::*;
 
+use crate::borne::Borne;
 use crate::grids::volume::Volume;
 use crate::ground::is_ground;
 use crate::math::{metres, single, At};
@@ -783,6 +784,19 @@ pub fn is_bone_of(collider: &Collider, owner: Entity) -> bool {
     is_bone(collider) && collider.user_data >> 64 == u128::from(owner.bits())
 }
 
+/// Marks the colliders of a body that another one bears ([`crate::borne`]).
+const BORNE: u128 = 16;
+
+pub fn is_borne(collider: &Collider) -> bool {
+    collider.user_data & BORNE != 0
+}
+
+/// `collider` is on a body that another one bears.
+pub fn bear(collider: &mut Collider) {
+    collider.user_data |= BORNE;
+    dress(collider, Group::of(collider.user_data));
+}
+
 /// What a collider asks [`Hooks`] about.
 pub const ASKS: ActiveHooks =
     ActiveHooks::FILTER_CONTACT_PAIRS.union(ActiveHooks::FILTER_INTERSECTION_PAIR);
@@ -790,8 +804,9 @@ pub const ASKS: ActiveHooks =
 /// `collider` is in `group`.
 pub fn dress(collider: &mut Collider, group: Group) {
     collider.user_data = group.tag(collider.user_data);
-    // Those at home ask nobody whom they may touch, but for bones.
-    let ask = group != Group::HOME || is_bone(collider);
+    // Those at home ask nobody whom they may touch, but for bones and what is
+    // borne.
+    let ask = group != Group::HOME || is_bone(collider) || is_borne(collider);
     let mut hooks = collider.active_hooks();
     hooks.set(ASKS, ask);
     collider.set_active_hooks(hooks);
@@ -806,13 +821,14 @@ pub fn is_in(collider: &Collider, group: Group) -> bool {
 pub type Stands = HashMap<RigidBodyHandle, RigidBodyHandle>;
 
 /// Who touches whom: things of two groups do not, a rig's bones do not touch
-/// the other colliders of their object, and a character does not press on
+/// the other colliders of their object, a body does not touch what bears it, and a character does not press on
 /// what it stands on. That has its weight already, and a body that
 /// moves by position presses as hard as it takes to go where it goes: a raft's
 /// bow would dive under it.
 pub struct Hooks<'a>(
     pub &'a Stands,
     pub &'a HashMap<ColliderHandle, ColliderInfo>,
+    pub &'a Borne,
 );
 
 impl Hooks<'_> {
@@ -823,7 +839,17 @@ impl Hooks<'_> {
                 .get(handle)
                 .map(|collider: &Collider| Group::of(collider.user_data))
         };
-        group(context.collider1) == group(context.collider2) && !self.own_bone(context)
+        group(context.collider1) == group(context.collider2)
+            && !self.own_bone(context)
+            && !self.borne(context)
+    }
+
+    /// One bears the other.
+    fn borne(&self, context: &PairFilterContext) -> bool {
+        let (Some(one), Some(other)) = (context.rigid_body1, context.rigid_body2) else {
+            return false;
+        };
+        self.2.goes_with(one, other) || self.2.goes_with(other, one)
     }
 
     /// A bone and another collider of the same object, such as a character's

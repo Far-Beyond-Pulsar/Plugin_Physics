@@ -372,6 +372,7 @@ mod tests {
             relinked: &[object],
             reparented: &[object],
             moved: &moved,
+            carried: &[],
         };
         assert!(read(&mut world, &touched).is_none());
     }

@@ -6,6 +6,9 @@
 //! and the body's results are written back into the object's `Transform`
 //! and this component's velocities.
 
+use std::collections::HashSet;
+use std::sync::{Mutex, PoisonError};
+
 use engine_class_derive::{engine_class, world_component};
 use glam::{DMat4, DVec3, Vec3};
 pub use physics_api::body::BodyType;
@@ -20,12 +23,14 @@ use pulsar_world_registry::pulsar_scene_model::{
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::apart::Apart;
 use crate::asked::Asked;
 use crate::behavior::{
-    read_rows, Apart, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
+    read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
 use crate::ground::Ride;
+use crate::hierarchy::{in_grid, place_of, Under};
 use crate::math::{array, euler_degrees_from_quat, vector, At, StableMap};
 use crate::sim::{Sim, Weight};
 use crate::space::Group;
@@ -233,9 +238,12 @@ declare_events! {
     pub const WAKE = (RIGID_BODY_CLASS_NAME, "wake");
 }
 
-fn rapier_type(kind: BodyType) -> RigidBodyType {
+/// `taken`: something its object is under moves, and takes a static body along
+/// as a kinematic one, so what stands on it goes with it.
+fn rapier_type(kind: BodyType, taken: bool) -> RigidBodyType {
     match kind {
         BodyType::Dynamic => RigidBodyType::Dynamic,
+        BodyType::Static if taken => RigidBodyType::KinematicPositionBased,
         BodyType::Kinematic => RigidBodyType::KinematicPositionBased,
         BodyType::Static => RigidBodyType::Fixed,
     }
@@ -250,9 +258,10 @@ impl RigidBodyComponent {
         }
     }
 
-    /// Apply every setting that can change while the body lives.
-    fn configure(&self, body: &mut RigidBody) {
-        body.set_body_type(rapier_type(self.body_type), true);
+    /// Apply every setting that can change while the body lives. `taken` as
+    /// [`rapier_type`] has it.
+    fn configure(&self, body: &mut RigidBody, taken: bool) {
+        body.set_body_type(rapier_type(self.body_type, taken), true);
         body.set_linear_damping(self.linear_damping.max(0.0));
         body.set_angular_damping(self.angular_damping.max(0.0));
         body.set_gravity_scale(self.gravity_scale, false);
@@ -289,6 +298,8 @@ struct Tracked {
     from: Option<At>,
     /// The object was last shown short of where its body is.
     behind: bool,
+    /// Something its object is under has moved since it was put somewhere.
+    taken: bool,
 }
 
 /// Simulation-side state of this behavior, by component instance.
@@ -297,10 +308,88 @@ struct State {
     bodies: StableMap<Entity, Tracked>,
 }
 
+/// The kinematic and static bodies by what their objects are under: they go
+/// where that goes.
+#[derive(Default)]
+pub(crate) struct Followers(Under);
+
+impl Followers {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// What the simulation is told about one body. The row's transform is its place
+/// in the world.
+#[derive(Clone)]
+struct Input {
+    cfg: RigidBodyComponent,
+    /// What its object is under, the nearest first.
+    above: Vec<Entity>,
+    /// It is elsewhere because that moved, and was not moved itself.
+    taken: bool,
+}
+
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
-    let mut rows = read_rows::<RigidBodyComponent>(world, touched, |c| c.enabled)?;
+    let followers = world.extension::<Mutex<Followers>>();
+    let mut followers = followers.lock().unwrap_or_else(PoisonError::into_inner);
+    let followers = &mut followers.0;
+    if touched.rescan {
+        followers.clear();
+    }
+    let mut taken = HashSet::new();
+    if !followers.is_empty() {
+        for &object in touched.carried {
+            // What is in a physics grid stays where it is in that.
+            taken.extend(
+                followers
+                    .of(object)
+                    .filter(|&owner| !touched.moved.contains(&owner) && !in_grid(world, owner)),
+            );
+        }
+    }
+    let all: HashSet<Entity>;
+    let moved = if taken.is_empty() {
+        touched.moved
+    } else {
+        all = touched.moved.union(&taken).copied().collect();
+        &all
+    };
+    let touched = Touched {
+        changed: touched.changed.clone(),
+        removed: touched.removed.clone(),
+        moved,
+        ..*touched
+    };
+    let rows = read_rows_with(
+        world,
+        &touched,
+        component_id::<RigidBodyComponent>(),
+        |world, instance| {
+            let cfg = world.get::<RigidBodyComponent>(instance)?;
+            cfg.enabled.then(|| Input {
+                cfg: cfg.clone(),
+                above: Vec::new(),
+                taken: false,
+            })
+        },
+    );
+    let mut rows = rows?;
+    for &instance in &rows.remove {
+        followers.forget(instance);
+    }
     for row in &mut rows.upsert {
-        let cfg = &mut row.cfg;
+        if let Some((place, above)) = place_of(world, row.owner) {
+            row.transform = place;
+            row.cfg.above = above.iter().map(|one| one.object).collect();
+        }
+        row.cfg.taken = taken.contains(&row.owner);
+        if row.cfg.cfg.body_type == BodyType::Dynamic {
+            followers.forget(row.instance);
+        } else {
+            followers.note(row.instance, row.owner, row.cfg.above.clone());
+        }
+        let cfg = &mut row.cfg.cfg;
         let linear = cfg.asked.linear.note(cfg.linear_velocity);
         let angular = cfg.asked.angular.note(cfg.angular_velocity);
         if linear || angular {
@@ -313,7 +402,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
 }
 
 fn apply(sim: &mut Sim, part: Part) {
-    let Ok(rows) = part.downcast::<Rows<RigidBodyComponent>>() else {
+    let Ok(rows) = part.downcast::<Rows<Input>>() else {
         return;
     };
     sim.with_state::<State, _>(|state, sim| {
@@ -335,7 +424,8 @@ fn apply(sim: &mut Sim, part: Part) {
         }
         for row in rows.upsert {
             let target = At::of(&row.transform);
-            let cfg = &row.cfg;
+            let Input { cfg, above, taken } = &row.cfg;
+            let taken = *taken;
             if let Some(tracked) = state.bodies.get_mut(&row.instance) {
                 let handle = sim.owner_body.get(&tracked.owner).copied();
                 let Some((handle, body)) =
@@ -345,12 +435,14 @@ fn apply(sim: &mut Sim, part: Part) {
                     continue;
                 };
                 let kind = body.body_type();
-                cfg.configure(body);
+                // Put somewhere itself, it stands there.
+                tracked.taken = taken || tracked.taken && !row.moved;
+                cfg.configure(body, tracked.taken);
                 if body.body_type() != kind {
                     sim.colliders.reshape(handle);
                 }
                 match cfg.body_type {
-                    BodyType::Kinematic => {
+                    BodyType::Kinematic | BodyType::Static if follows(cfg, taken) => {
                         let group = Group::of(body.user_data);
                         body.set_next_kinematic_position(sim.space.pose(group, &target));
                     }
@@ -375,7 +467,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     }
                 }
                 sim.colliders.touch_body(body);
-                if row.moved && cfg.body_type != BodyType::Kinematic {
+                if row.moved && !follows(cfg, taken) {
                     sim.put(handle, &target);
                     sim.grids.unsettle(handle);
                 }
@@ -386,6 +478,7 @@ fn apply(sim: &mut Sim, part: Part) {
                     tracked.from = None;
                 }
                 sim.set_weight(handle, cfg.weight());
+                bear(sim, handle, cfg, above);
                 continue;
             }
             // One body per object: the first component (or a character
@@ -393,13 +486,14 @@ fn apply(sim: &mut Sim, part: Part) {
             if sim.owner_body.contains_key(&row.owner) {
                 continue;
             }
-            let mut body = RigidBodyBuilder::new(rapier_type(cfg.body_type))
+            let mut body = RigidBodyBuilder::new(rapier_type(cfg.body_type, false))
                 .linvel(vector(cfg.linear_velocity))
                 .angvel(vector(cfg.angular_velocity))
                 .build();
-            cfg.configure(&mut body);
+            cfg.configure(&mut body, false);
             let body = sim.insert_body(row.owner, &target, body);
             sim.set_weight(body, cfg.weight());
+            bear(sim, body, cfg, above);
             state.bodies.insert(
                 row.instance,
                 Tracked {
@@ -409,10 +503,29 @@ fn apply(sim: &mut Sim, part: Part) {
                     smooth: cfg.smooth_motion,
                     from: None,
                     behind: false,
+                    taken: false,
                 },
             );
         }
     });
+}
+
+/// Whether a body goes to its place in the next step, and is not put there.
+fn follows(cfg: &RigidBodyComponent, taken: bool) -> bool {
+    match cfg.body_type {
+        BodyType::Dynamic => false,
+        BodyType::Kinematic => true,
+        BodyType::Static => taken,
+    }
+}
+
+/// A body that goes with what its object is under does not push that away.
+fn bear(sim: &mut Sim, body: RigidBodyHandle, cfg: &RigidBodyComponent, above: &[Entity]) {
+    let above = match cfg.body_type {
+        BodyType::Dynamic => &[],
+        BodyType::Kinematic | BodyType::Static => above,
+    };
+    sim.borne.set(body, above);
 }
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
@@ -444,8 +557,6 @@ struct BodyOut {
     /// For a body under a grid's object and in its grid: that object, and the
     /// pose in its axes.
     seated: Option<(Entity, DVec3, Rotation)>,
-    /// Under a grid's object and not in its grid.
-    apart: bool,
 }
 
 /// The `Transform` of `object`, which is under `ship` in the hierarchy, that
@@ -508,10 +619,9 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
                 owner,
                 instance,
                 position: at.position.to_array(),
-                // The hierarchy takes a child along.
+                // What is in the grid it is under goes along in the hierarchy.
                 ride: seated.map_or_else(|| sim.ride(handle, at), |_| None),
                 seated,
-                apart: seated.is_none() && sim.grids.is_under(owner),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
                 linear,
                 angular,
@@ -528,8 +638,6 @@ fn after_steps(sim: &mut Sim, _seconds: f32, out: &mut Output) {
 struct Between {
     owner: Entity,
     instance: Entity,
-    /// [`BodyOut::apart`].
-    apart: bool,
     position: [f64; 3],
     rotation: [f32; 3],
 }
@@ -573,7 +681,6 @@ fn between_steps(sim: &mut Sim, part: f32, out: &mut Output) {
             shown.push(Between {
                 owner: tracked.owner,
                 instance,
-                apart: sim.grids.is_under(tracked.owner),
                 position: at.position.to_array(),
                 rotation: euler_degrees_from_quat([r.x, r.y, r.z, r.w]),
             });
@@ -601,7 +708,7 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
                 return;
             };
             for body in *shown {
-                if body.apart {
+                if world.parent_of(body.owner).is_some() {
                     let place = Apart {
                         component: body.instance,
                         position: body.position,
@@ -625,7 +732,9 @@ fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
         let (position, rotation) = local.map_or((body.position, body.rotation), |local| {
             (local.position, local.rotation)
         });
-        let written = if body.apart {
+        // Under something else, it may move without that.
+        let apart = local.is_none() && world.parent_of(body.owner).is_some();
+        let written = if apart {
             let place = Apart {
                 component: body.instance,
                 position,
@@ -696,10 +805,18 @@ pub(crate) fn bench_batch(world: &World, bodies: &[(Entity, Entity)], step: f32)
                 .map_or((0, 0), |body| body.asked.numbers()),
             ride: None,
             seated: None,
-            apart: false,
         })
         .collect();
     Box::new(results)
+}
+
+/// The body components that a part of this behavior tells of.
+#[cfg(test)]
+pub(crate) fn told_of(part: Part) -> Vec<Entity> {
+    let rows = part.downcast::<Rows<Input>>();
+    rows.map_or(Vec::new(), |rows| {
+        rows.upsert.iter().map(|row| row.instance).collect()
+    })
 }
 
 #[cfg(test)]
@@ -729,6 +846,7 @@ mod smooth_tests {
                 smooth,
                 from: None,
                 behind: false,
+                taken: false,
             },
         );
         sim.with_state::<State, _>(|kept, _| *kept = state);
