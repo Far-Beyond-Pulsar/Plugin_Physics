@@ -237,6 +237,13 @@ impl Grids {
         (grid.group == group).then_some(ship)
     }
 
+    /// The object of the grid that says where `owner` is.
+    pub fn above(&self, owner: Entity) -> Option<Entity> {
+        let &(ship, _) = self.interior.get(&owner)?;
+        let known = self.list.iter().any(|grid| grid.object == ship);
+        known.then_some(ship)
+    }
+
     /// Whether `owner` is under a grid's object.
     pub fn is_under(&self, owner: Entity) -> bool {
         self.interior.contains_key(&owner)

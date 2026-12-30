@@ -30,6 +30,7 @@ use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
+use crate::carriers::{self, Carriers};
 use crate::colliders::Colliders;
 use crate::components::character_placed;
 use crate::components::joints_regroup;
@@ -201,6 +202,8 @@ pub struct Sim {
     pub held: HashSet<RigidBodyHandle>,
     /// The physics grids, and what is in them.
     pub grids: Grids,
+    /// The objects without a body that something moves.
+    pub carriers: Carriers,
     /// The scene's gravity, as of the last submission.
     pub told: Gravity,
     /// It, with what pulls where the simulation has that by now.
@@ -266,6 +269,7 @@ impl Default for Sim {
             held: HashSet::new(),
             space: Space::default(),
             grids: Grids::default(),
+            carriers: Carriers::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
             pushed: Vec::new(),
@@ -441,6 +445,11 @@ impl Sim {
     /// Remove a body that is no object's, and its colliders with it.
     pub fn remove(&mut self, handle: RigidBodyHandle) {
         self.remove_with(handle, true);
+    }
+
+    /// Remove a body that is no object's. Its colliders stay in the world.
+    pub fn remove_under(&mut self, handle: RigidBodyHandle) {
+        self.remove_with(handle, false);
     }
 
     fn remove_with(&mut self, handle: RigidBodyHandle, colliders: bool) {
@@ -817,6 +826,7 @@ impl Sim {
         let mut ground = std::mem::take(&mut self.ground);
         ground.aim(self, self.accumulator + dt, late);
         self.ground = ground;
+        carriers::aim(self, self.accumulator + dt, late);
         let mut loose = std::mem::take(&mut self.loose);
         loose.follow(self, dt);
         self.loose = loose;
@@ -853,6 +863,7 @@ impl Sim {
             ground.step(self, step_seconds);
             ground.draw_along(&self.told.wells, &mut self.gravity.wells);
             self.ground = ground;
+            carriers::step(self, step_seconds);
             // Before the drivers' blows, which what is aboard passes on too.
             if self.space.has_grids() {
                 grids::weigh(self);
