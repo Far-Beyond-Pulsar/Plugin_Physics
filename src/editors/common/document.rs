@@ -432,6 +432,7 @@ impl<A: Asset> Document<A> {
             cx,
             path,
             move |path| {
+                check_not_newer(path, "version", A::FORMAT_VERSION)?;
                 engine_fs::virtual_fs::write_file(path, text.as_bytes())
                     .map_err(|error| error.to_string())
             },
@@ -476,6 +477,22 @@ impl<A: Asset> Document<A> {
     /// Throw away unsaved changes and read the file again.
     pub fn revert(&mut self, cx: &mut Context<Self>) {
         self.load(true, cx);
+    }
+}
+
+/// Refuses to write over a file of a format above `supported` (the number in
+/// `key`): a newer version of the plugin wrote it, and a save would lose what
+/// only that version knows. A missing or unreadable file passes.
+fn check_not_newer(path: &Path, key: &str, supported: u32) -> Result<(), String> {
+    let found = engine_fs::virtual_fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+        .and_then(|file| file.get(key)?.as_u64());
+    match found {
+        Some(found) if found > u64::from(supported) => Err(format!(
+            "not saved: a newer version wrote this file (format {found}; this one writes {supported})"
+        )),
+        _ => Ok(()),
     }
 }
 
@@ -635,5 +652,21 @@ mod tests {
         assert_eq!((asset.friction, asset.density), (before.friction, 5.0));
         replay(&mut asset, &change, false);
         assert_eq!((asset.friction, asset.density), (0.9, 5.0));
+    }
+}
+
+#[cfg(test)]
+mod newer_format_tests {
+    #[test]
+    #[allow(clippy::disallowed_methods)]
+    fn a_file_from_a_newer_version_is_not_written_over() {
+        let path = std::env::temp_dir().join(format!("{}-newer-Ice.physmat", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        assert!(super::check_not_newer(&path, "version", 1).is_ok());
+        std::fs::write(&path, r#"{"version":2}"#).unwrap();
+        assert!(super::check_not_newer(&path, "version", 1).is_err());
+        std::fs::write(&path, r#"{"version":1}"#).unwrap();
+        assert!(super::check_not_newer(&path, "version", 1).is_ok());
+        let _ = std::fs::remove_file(&path);
     }
 }
