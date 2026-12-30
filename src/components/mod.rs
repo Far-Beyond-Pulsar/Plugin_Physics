@@ -21,7 +21,9 @@ pub(crate) mod skeletal_rig;
 
 #[cfg(test)]
 pub(crate) use character_controller::character_tests;
-pub(crate) use character_controller::{crossed as character_crossed, placed as character_placed};
+pub(crate) use character_controller::{
+    crossed as character_crossed, moves as character_moves, placed as character_placed,
+};
 pub use character_controller::{
     CharacterControllerComponent, AIRBORNE, CHARACTER_CONTROLLER_CLASS_NAME, GROUNDED,
 };
@@ -42,11 +44,11 @@ pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
 pub use ragdoll::{RagdollComponent, RAGDOLL_CLASS_NAME};
+pub(crate) use rigid_body::moves as body_moves;
 #[cfg(test)]
 pub(crate) use rigid_body::{
     bench_batch, told_of as bodies_told_of, BENCH_NAME as RIGID_BODY_BENCH_NAME,
 };
-pub(crate) use rigid_body::{moves, Followers};
 pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 
 #[cfg(feature = "editor")]

@@ -30,7 +30,7 @@ use crate::behavior::{
 };
 use crate::declare_events;
 use crate::ground::Ride;
-use crate::hierarchy::{in_grid, place_of, Under};
+use crate::hierarchy::{in_grid, place_of, Followers};
 use crate::math::{array, euler_degrees_from_quat, vector, At, StableMap};
 use crate::sim::{Sim, Weight};
 use crate::space::Group;
@@ -308,17 +308,6 @@ struct State {
     bodies: StableMap<Entity, Tracked>,
 }
 
-/// The kinematic and static bodies by what their objects are under: they go
-/// where that goes.
-#[derive(Default)]
-pub(crate) struct Followers(Under);
-
-impl Followers {
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
-
 /// What the simulation is told about one body. The row's transform is its place
 /// in the world.
 #[derive(Clone)]
@@ -333,7 +322,7 @@ struct Input {
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let followers = world.extension::<Mutex<Followers>>();
     let mut followers = followers.lock().unwrap_or_else(PoisonError::into_inner);
-    let followers = &mut followers.0;
+    let followers = &mut followers.bodies;
     if touched.rescan {
         followers.clear();
     }
