@@ -1,19 +1,23 @@
-//! Dynamic bodies whose objects are under other objects.
+//! Dynamic bodies and characters whose objects are under other objects.
 //!
 //! What is above an object takes it along in the hierarchy, but a dynamic body
-//! goes where physics takes it. So its place in the world is kept here, and its
+//! goes where physics takes it, and a character where it walks. So its place in the world is kept here, and its
 //! `Transform` is written for what it is under now: when a result says where it
 //! is, and when something above it moved, also while it sleeps. One that rests
 //! under what rests costs nothing.
 
 use std::collections::HashMap;
 
+use glam::Quat;
 use pulsar_scenedb::{Entity, World};
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::local_for_entity;
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
+    local_for_entity, world_transform_of,
+};
 use pulsar_world_registry::pulsar_scene_model::{Transform, TransformValue};
 
+use crate::components::{body_moves, character_moves};
 use crate::hierarchy::{above, Under};
-use crate::math::{StableMap, StableSet};
+use crate::math::{quat_from_euler_degrees, StableMap, StableSet};
 
 /// Below this many places it is not looked for bodies that are gone.
 const FEW: usize = 1024;
@@ -25,6 +29,17 @@ pub struct Apart {
     /// Where it is in the world.
     pub position: [f64; 3],
     pub rotation: [f32; 3],
+}
+
+/// Whether the component `instance` still says where `object` is.
+fn moves(world: &World, instance: Entity, object: Entity) -> bool {
+    body_moves(world, instance, object) || character_moves(world, instance, object)
+}
+
+/// Whether two rotations are the same but for rounding.
+fn same_turn(a: [f32; 3], b: [f32; 3]) -> bool {
+    let [a, b] = [a, b].map(|turn| Quat::from_array(quat_from_euler_degrees(turn)));
+    a.dot(b).abs() > 0.0 && (a * a.dot(b).signum() - b).length() < 1.0e-5
 }
 
 /// The places of those bodies, by object.
@@ -53,6 +68,20 @@ impl Places {
         if self.places.remove(&object).is_some() {
             self.under.forget(object);
             self.due.remove(&object);
+        }
+    }
+
+    /// How `object` is turned in the world, when its place is one of these.
+    pub fn rotation(&self, object: Entity) -> Option<[f32; 3]> {
+        self.places.get(&object).map(|place| place.rotation)
+    }
+
+    /// Someone turned `object`, and it stays that way in the world.
+    pub fn turned(&mut self, world: &World, object: Entity) {
+        if let Some(place) = self.places.get_mut(&object) {
+            if let Some(now) = world_transform_of(world, object) {
+                place.rotation = now.rotation;
+            }
         }
     }
 
@@ -106,7 +135,7 @@ impl Places {
             let Some(place) = self.places.get(&object) else {
                 continue;
             };
-            if !crate::components::moves(world, place.component, object) {
+            if !moves(world, place.component, object) {
                 self.remove(object);
                 continue;
             }
@@ -120,7 +149,12 @@ impl Places {
                 continue;
             };
             let mut value = transform.load();
-            (value.position, value.rotation) = (local.position, local.rotation);
+            value.position = local.position;
+            // The same turn has more than one set of angles: those that someone
+            // wrote stay.
+            if !same_turn(value.rotation, local.rotation) {
+                value.rotation = local.rotation;
+            }
             // Nothing is anywhere under an object without a size.
             let somewhere = value.position.iter().all(|v| v.is_finite())
                 && value.rotation.iter().all(|v| v.is_finite());
@@ -140,7 +174,7 @@ impl Places {
         let gone: Vec<Entity> = self
             .places
             .iter()
-            .filter(|(&object, place)| !crate::components::moves(world, place.component, object))
+            .filter(|(&object, place)| !moves(world, place.component, object))
             .map(|(&object, _)| object)
             .collect();
         for object in gone {

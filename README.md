@@ -212,6 +212,11 @@ its object has `pulsar_scene_model::motion::Stance`, the turn from standing
 level; `desired_velocity` stays a velocity in the world. Ground that moves takes
 it along and turns it, in the air too while that ground's pull holds it.
 
+Its object may be under another one. It starts where that puts it, and then
+stays where it stands, facing as it does, when what it is under moves
+(`apart.rs`); only what it stands on takes it along. A scale does not change its
+capsule.
+
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
@@ -239,6 +244,11 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Drag`, with `strength`, `radius` and `falloff` (`Constant`, `Linear`,
 `Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
 it names (separated by commas); empty is every body.
+
+It is centred on its object, wherever that is in the world, and goes along with
+it and with what that is under, also when physics moves those. `direction` and
+the axis of a `Vortex` are in the object's axes. `radius` is in metres, whatever
+the scale.
 
 ### RagdollComponent
 
@@ -747,8 +757,6 @@ stops with the last component and with the session.
   (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
-- Characters and force fields use their object's own `Transform` and ignore what
-  it is under.
 - A dynamic body is not part of a planet that moves, but a kinematic or static
   one under it is, and so is a collider without a body.
 - Each kinematic or static body under a parent that moves is told to the
