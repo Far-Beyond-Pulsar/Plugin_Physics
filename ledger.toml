@@ -115,11 +115,11 @@ buffers = ["collision_sources"]
 clears_on_remove = true
 releases_var_len = false
 registered = true
-writer = "ColliderComponent's derived GPU registration (the effects mask, layers, shape kind, axis, centre and dimensions; zero unless enabled, not a trigger, flagged for an effect and a primitive shape), on every insert, write, removal and replay; the collider behavior's write-back rewrites it with the body's linear and angular velocity while the body is awake, and once with zero when it stops"
+writer = "ColliderComponent's derived GPU registration (the effects mask, layers, shape kind, axis, centre and dimensions; zero unless enabled, not a trigger, flagged for an effect and a primitive shape; `center`'s `w` says whether the placement scales it with its owner), on every insert, write, removal and replay; the collider behavior's write-back rewrites it with the body's linear and angular velocity while the body is awake, and once with zero when it stops"
 owner = "physics_plugin::components::collision_source"
 disposition = "keep: the frame's collision source contract (helio_frame_api::collision), placed by every consumer's own join"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
-test = "plugins/vendor/physics_plugin/src/components/collision_source.rs (only_enabled_flagged_non_trigger_colliders_are_sources, the_mirrored_row_is_the_contracts, each_shape_derives_its_kind_dimensions_and_axis, a_saved_legacy_flag_reads_as_the_fluids_effect); plugins/vendor/physics_plugin/src/components/collider.rs (a_moving_bodys_collider_publishes_its_velocity_until_it_sleeps)"
+test = "plugins/vendor/physics_plugin/src/components/collision_source.rs (only_enabled_flagged_non_trigger_colliders_are_sources, the_mirrored_row_is_the_contracts, each_shape_derives_its_kind_dimensions_and_axis, a_saved_legacy_flag_reads_as_the_fluids_effect, a_row_says_whether_it_follows_its_owners_scale); plugins/vendor/physics_plugin/src/components/collider.rs (a_moving_bodys_collider_publishes_its_velocity_until_it_sleeps)"
 status = "verified"
 
 [[schema]]

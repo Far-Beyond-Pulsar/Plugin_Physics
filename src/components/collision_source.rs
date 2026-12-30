@@ -24,6 +24,10 @@
 //! in the owner's space: nothing passes through the shape, and what is only
 //! near its edges is kept out too.
 //!
+//! The row of a collider that scales with its object says so
+//! ([`OWNER_SCALE`]) and has the sizes as authored: the placement knows the
+//! owner, and scales it as the simulation does.
+//!
 //! Mesh and convex-hull colliders have no compact shape in the contract yet:
 //! they derive an inert row.
 
@@ -32,7 +36,7 @@ use pulsar_scenedb::gpu::GpuMirrorHandle;
 use pulsar_scenedb::{Entity, World};
 use pulsar_scenedb_derive::SceneStore;
 
-use helio_frame_api::collision::{axis, shape};
+use helio_frame_api::collision::{axis, shape, METRES, OWNER_SCALE};
 pub use helio_frame_api::collision::{effects, CollisionSourceRow, COLLISION_SOURCES};
 
 use super::{ColliderAxis, ColliderComponent, ColliderShape};
@@ -95,6 +99,11 @@ impl ColliderComponent {
         let Some((kind, axis, dims)) = self.source_shape() else {
             return CollisionSourceRow::default();
         };
+        let unit = if self.scale_with_object {
+            OWNER_SCALE
+        } else {
+            METRES
+        };
         CollisionSourceRow {
             effects,
             // No effect filters by layer, and the project's table is the
@@ -102,7 +111,7 @@ impl ColliderComponent {
             layers: 0,
             kind,
             axis,
-            center: [self.center[0], self.center[1], self.center[2], 0.0],
+            center: [self.center[0], self.center[1], self.center[2], unit],
             dims: [dims[0], dims[1], dims[2], 0.0],
             linear_velocity: [0.0; 4],
             angular_velocity: [0.0; 4],
@@ -257,6 +266,19 @@ mod tests {
         collider.is_trigger = false;
         collider.enabled = false;
         assert_eq!(collider.collision_source(), CollisionSourceRow::default());
+    }
+
+    /// Whoever places it has the owner's scale.
+    #[test]
+    fn a_row_says_whether_it_follows_its_owners_scale() {
+        let mut collider = fluid_collider();
+        collider.center = [1.0, 2.0, 3.0];
+        let metres = collider.collision_source();
+        assert_eq!(metres.center, [1.0, 2.0, 3.0, METRES]);
+        collider.scale_with_object = true;
+        let follows = collider.collision_source();
+        assert_eq!(follows.center, [1.0, 2.0, 3.0, OWNER_SCALE]);
+        assert_eq!(follows.dims, metres.dims);
     }
 
     /// The mirrored row is the contract's, word for word.
