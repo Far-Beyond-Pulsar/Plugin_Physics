@@ -13,6 +13,7 @@ use glam::DVec3;
 use pulsar_solids::Placement;
 use rapier3d::prelude::*;
 
+use crate::ground::Carrier;
 use crate::math::{metres, single};
 use crate::sim::Sim;
 
@@ -25,8 +26,8 @@ struct Held {
     damping: (f32, f32),
     /// Its speed and spin over its ground, in the frame of that.
     speed: (DVec3, DVec3),
-    /// The ground that moves and takes it along, by its key.
-    ground: Option<u32>,
+    /// What moves and takes it along.
+    ground: Option<Carrier>,
     /// Where it is, in the frame of that ground.
     at: Placement,
 }
@@ -60,12 +61,13 @@ impl Holds {
 }
 
 /// The dynamic ones of `bodies`, with all that they touch or are joined to.
-fn together(sim: &Sim, bodies: &HashSet<RigidBodyHandle>) -> Vec<RigidBodyHandle> {
-    let moves = |handle: RigidBodyHandle| {
+fn together(sim: &mut Sim, bodies: &HashSet<RigidBodyHandle>) -> Vec<RigidBodyHandle> {
+    let moves = |sim: &Sim, handle: RigidBodyHandle| {
         let body = sim.bodies.get(handle);
         body.is_some_and(|body| body.is_enabled() && body.is_dynamic())
     };
-    let mut all: Vec<_> = bodies.iter().copied().filter(|&body| moves(body)).collect();
+    let bodies = bodies.iter().copied();
+    let mut all: Vec<_> = bodies.filter(|&body| moves(sim, body)).collect();
     let mut known: HashSet<_> = all.iter().copied().collect();
     let mut next = 0;
     while let Some(&body) = all.get(next) {
@@ -73,14 +75,19 @@ fn together(sim: &Sim, bodies: &HashSet<RigidBodyHandle>) -> Vec<RigidBodyHandle
         let joints = sim.impulse_joints.attached_enabled_joints(body);
         let joined = joints.flat_map(|(a, b, ..)| [a, b]);
         let others = sim.touching(body).chain(joined);
-        all.extend(others.filter(|&other| moves(other) && known.insert(other)));
+        let first = all.len();
+        let news = others.filter(|&other| moves(sim, other) && known.insert(other));
+        all.extend(news);
+        for &other in &all[first..] {
+            sim.ground.wait_with(other, body);
+        }
     }
     all
 }
 
 impl Held {
     fn take(sim: &mut Sim, handle: RigidBodyHandle) -> Option<Self> {
-        let ground = sim.ground.carrier_key(sim, handle);
+        let ground = sim.ground.carrier(sim, handle);
         let body = sim.bodies.get(handle)?;
         // It stays by itself.
         if body.is_sleeping() && ground.is_none() {
