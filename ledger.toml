@@ -85,6 +85,17 @@ test = "plugins/vendor/physics_plugin/src/runtime.rs (a_joint_keeps_a_body_attac
 status = "verified"
 
 [[class]]
+name = "RagdollComponent"
+category = "Physics"
+world_registered = true
+own_gpu_columns = false
+owner = "physics_plugin::components::ragdoll"
+disposition = "non-render: physics plugin data (whether an object's skeletal mesh is a ragdoll, and how it blends); the plugin's runtime reads its change journal and sends what changed to the simulation thread, which writes back where the ragdoll lies. Nothing on the GPU reads it"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "plugins/installed/tests/integration/bare_ragdoll.rs (a_ragdoll_is_turned_on_and_off)"
+status = "verified"
+
+[[class]]
 name = "RigidBodyComponent"
 category = "Physics"
 world_registered = true

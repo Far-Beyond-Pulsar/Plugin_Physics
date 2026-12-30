@@ -149,6 +149,8 @@ pub struct Sim {
     /// The simulated body of each object (rigid body or character).
     pub owner_body: HashMap<Entity, RigidBodyHandle>,
     pub collider_info: HashMap<ColliderHandle, ColliderInfo>,
+    /// The objects with bone colliders, and how many of their rigs have them.
+    pub bone_owners: HashMap<Entity, u32>,
     /// What each rigid body component asks its body to weigh.
     weights: HashMap<RigidBodyHandle, Weight>,
     /// The project's collision layers.
@@ -238,6 +240,7 @@ impl Default for Sim {
             colliders: Colliders::default(),
             owner_body: HashMap::new(),
             collider_info: HashMap::new(),
+            bone_owners: HashMap::new(),
             weights: HashMap::new(),
             layers: Layers::default(),
             surfaces: Surfaces::default(),
@@ -869,7 +872,7 @@ impl Sim {
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
-                &Hooks(&self.stands),
+                &Hooks(&self.stands, &self.collider_info),
                 &self.collector,
             );
             self.steps += 1;

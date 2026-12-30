@@ -14,6 +14,7 @@ mod force_field;
 mod joint;
 pub mod legacy;
 mod physics_grid;
+mod ragdoll;
 mod rigid_body;
 pub(crate) mod skeletal_rig;
 
@@ -39,9 +40,10 @@ pub(crate) use physics_grid::{frame_of_object, grid_at, grid_of};
 pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
+pub use ragdoll::{RagdollComponent, RAGDOLL_CLASS_NAME};
+pub(crate) use rigid_body::moves;
 #[cfg(test)]
 pub(crate) use rigid_body::{bench_batch, BENCH_NAME as RIGID_BODY_BENCH_NAME};
-pub(crate) use rigid_body::moves;
 pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 
 #[cfg(feature = "editor")]
@@ -96,6 +98,11 @@ pub fn definitions() -> Vec<ComponentDefinition> {
             "A moving interior: what is inside moves as if this object stood still",
         ),
         def(
+            RAGDOLL_CLASS_NAME,
+            "Ragdoll",
+            "Turns this object's skeletal mesh ragdoll on and off, and blends back to its animation",
+        ),
+        def(
             "PhysicsComponent",
             "Physics",
             "Physical body with collision and simulation settings",
@@ -130,6 +137,7 @@ pub fn factories() -> Vec<(String, ComponentFactory)> {
             PHYSICS_GRID_CLASS_NAME.into(),
             factory::<PhysicsGridComponent>(),
         ),
+        (RAGDOLL_CLASS_NAME.into(), factory::<RagdollComponent>()),
         (
             "PhysicsComponent".into(),
             factory::<legacy::PhysicsComponent>(),
