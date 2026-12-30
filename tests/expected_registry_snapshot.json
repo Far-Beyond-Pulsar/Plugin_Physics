@@ -380,6 +380,30 @@
           }
         },
         {
+          "name": "launch",
+          "display_name": "Launch",
+          "category": "Movement",
+          "params": [
+            {
+              "name": "x",
+              "type": "f32"
+            },
+            {
+              "name": "y",
+              "type": "f32"
+            },
+            {
+              "name": "z",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
           "name": "set_capsule_height",
           "display_name": "Set Capsule_height",
           "category": "Motion",
@@ -722,6 +746,30 @@
           "params": [
             {
               "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "teleport",
+          "display_name": "Teleport",
+          "category": "Movement",
+          "params": [
+            {
+              "name": "x",
+              "type": "f32"
+            },
+            {
+              "name": "y",
+              "type": "f32"
+            },
+            {
+              "name": "z",
               "type": "f32"
             }
           ],

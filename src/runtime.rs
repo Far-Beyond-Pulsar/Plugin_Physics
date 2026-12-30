@@ -1770,6 +1770,48 @@ mod tests {
         );
     }
 
+    /// `launch` throws a standing controller into the air and along until it
+    /// lands, and `teleport` puts it somewhere else with no speed left.
+    #[test]
+    fn a_character_controller_is_launched_and_teleported() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        let hero = object(&mut world, [0.0, 1.45, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        run(&mut world, &mut state, &hub, 0.5);
+        let ask = |world: &mut World, method: &str, [x, y, z]: [f32; 3]| {
+            let mut held = world
+                .get_mut::<CharacterControllerComponent>(controller)
+                .unwrap();
+            let args: Vec<Box<dyn std::any::Any>> = vec![Box::new(x), Box::new(y), Box::new(z)];
+            let found = pulsar_reflection::REGISTRY
+                .get_methods(crate::components::CHARACTER_CONTROLLER_CLASS_NAME)
+                .unwrap()
+                .into_iter()
+                .find(|m| m.name == method)
+                .unwrap();
+            (found.caller)(&mut *held, args);
+        };
+        ask(&mut world, "launch", [3.0, 6.0, 0.0]);
+        run(&mut world, &mut state, &hub, 0.3);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(t[1] > 2.0 && t[0] > 0.5, "thrown up and along: {t:?}");
+        run(&mut world, &mut state, &hub, 2.0);
+        let landed = world.get::<Transform>(hero).unwrap().load().position;
+        run(&mut world, &mut state, &hub, 0.5);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!((t[0] - landed[0]).abs() < 0.01, "stops where it lands: {t:?}");
+
+        ask(&mut world, "teleport", [-4.0, 1.45, 2.0]);
+        run(&mut world, &mut state, &hub, 0.5);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(
+            (t[0] + 4.0).abs() < 0.05 && (t[2] - 2.0).abs() < 0.05,
+            "put there: {t:?}"
+        );
+    }
+
     /// Both feet when it lands, then a foot for each stride it walks, on top of
     /// the ground, and none before it lands or once it stands.
     #[test]

@@ -10,10 +10,11 @@ use pulsar_treads::soft::{Foot, ICE};
 use pulsar_treads::strides::{Build, Strides, Went};
 use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
-use pulsar_world_registry::pulsar_scene_model::motion::{Mirrored, Stance};
+use pulsar_world_registry::pulsar_scene_model::motion::{ensure_can_move, Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
     Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
+use pulsar_world_registry::pulsar_scene_model::Transform;
 use rapier3d::control::{
     CharacterAutostep, CharacterCollision, CharacterLength, KinematicCharacterController,
 };
@@ -24,7 +25,7 @@ use rapier3d::prelude::*;
 use crate::asked::Asked;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{
-    read_rows, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
+    read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
 use crate::grids::{self, Crossed};
@@ -139,6 +140,13 @@ pub struct CharacterControllerComponent {
     /// Which `vertical_velocity` the simulation has.
     #[serde(skip)]
     asked: Asked<f32>,
+    /// Where [`launch`](Self::launch) asked to throw it, until the simulation
+    /// is told, m/s in the world.
+    #[serde(skip)]
+    launched: Option<[f32; 3]>,
+    /// Where [`teleport`](Self::teleport) asked to put it, until it is there.
+    #[serde(skip)]
+    teleported: Option<[f32; 3]>,
 }
 
 impl Default for CharacterControllerComponent {
@@ -169,6 +177,8 @@ impl Default for CharacterControllerComponent {
             guided: false,
             walks: None,
             asked: Asked::default(),
+            launched: None,
+            teleported: None,
         }
     }
 }
@@ -211,6 +221,31 @@ impl Size {
 
 #[world_component]
 impl CharacterControllerComponent {}
+
+#[pulsar_scenedb::component_methods]
+impl CharacterControllerComponent {
+    /// Throw it: at `x`, `y`, `z` metres per second in the world (y up). The
+    /// upward part replaces its vertical speed, and the rest carries it along,
+    /// on top of where it walks, until it lands. With nothing upward one that
+    /// stands on ground is not thrown. One that a player controls over the
+    /// network, or that another machine moves, is not thrown.
+    #[reflect_method(category = "Movement")]
+    fn launch(&mut self, x: f32, y: f32, z: f32) {
+        if [x, y, z].iter().all(|v| v.is_finite()) {
+            self.launched = Some([x, y, z]);
+        }
+    }
+
+    /// Put its object at `x`, `y`, `z` in the world at once, with no speed
+    /// left: it does not collide with what is between. Nothing happens to an
+    /// object that may not move.
+    #[reflect_method(category = "Movement")]
+    fn teleport(&mut self, x: f32, y: f32, z: f32) {
+        if [x, y, z].iter().all(|v| v.is_finite()) {
+            self.teleported = Some([x, y, z]);
+        }
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Physics behavior
@@ -565,6 +600,7 @@ struct State {
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let mut rows = read_rows::<CharacterControllerComponent>(world, touched, |_| true);
     for row in rows.iter_mut().flat_map(|rows| &mut rows.upsert) {
+        take_asks(world, row);
         row.cfg.walks = world.get::<Build>(row.owner).copied();
         if row.cfg.asked.note(row.cfg.vertical_velocity) {
             if let Some(mut held) = world.get_mut::<CharacterControllerComponent>(row.instance) {
@@ -608,6 +644,54 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         mirrored,
         walks: walks.collect(),
     }))
+}
+
+/// A `launch` and a `teleport` are asked once: they go to the simulation with
+/// this row and leave the component. A teleport moves the object here.
+fn take_asks(world: &mut World, row: &mut Row<CharacterControllerComponent>) {
+    if row.cfg.launched.is_none() && row.cfg.teleported.is_none() {
+        return;
+    }
+    if let Some(mut held) = world.get_mut::<CharacterControllerComponent>(row.instance) {
+        (held.launched, held.teleported) = (None, None);
+    }
+    let Some(to) = row.cfg.teleported else {
+        return;
+    };
+    if ensure_can_move(world, row.owner).is_err() {
+        row.cfg.teleported = None;
+        return;
+    }
+    if let Some(mut transform) = world.get_mut::<Transform>(row.owner) {
+        let value = transform.get_mut();
+        value.position = to.map(f64::from);
+        row.transform = *value;
+        row.moved = true;
+    }
+}
+
+/// What a `teleport` and a `launch` do to a controller the simulation has.
+fn thrown(sim: &Sim, t: &mut Tracked, row: &CharacterControllerComponent) {
+    if row.teleported.is_some() {
+        (t.vertical, t.drift) = (0.0, Vector::ZERO);
+        (t.grounded, t.platform) = (false, None);
+    }
+    let Some(velocity) = row.launched else {
+        return;
+    };
+    if t.pilot.is_some() || t.mirrored.is_some() {
+        return;
+    }
+    let body = sim.owner_body.get(&t.owner).copied();
+    let group = body.map_or(Group::HOME, |body| group_of(sim, body));
+    let velocity = sim.space.into_axes(group, vector(velocity));
+    let upward = velocity.dot(t.up());
+    if t.grounded && upward <= 0.0 {
+        return;
+    }
+    t.vertical = upward;
+    t.drift = velocity - t.up() * upward;
+    (t.grounded, t.platform) = (false, None);
 }
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
@@ -714,6 +798,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                     t.vertical = row.cfg.vertical_velocity;
                     t.heard = row.cfg.asked.number();
                 }
+                thrown(sim, t, &row.cfg);
                 // A new size is taken by the next run, where it fits.
                 let before = std::mem::replace(&mut t.cfg, row.cfg);
                 if before.layer != t.cfg.layer || before.in_crowd != t.cfg.in_crowd {
@@ -750,7 +835,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                     surface: SurfaceType::Default,
                 },
             );
-            let tracked = Tracked {
+            let mut tracked = Tracked {
                 owner: row.owner,
                 collider: handle,
                 capsule,
@@ -775,9 +860,10 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 stride: None,
                 behind: false,
                 strides: Strides::default(),
-                cfg: row.cfg,
+                cfg: row.cfg.clone(),
             };
             dress(sim, &tracked);
+            thrown(sim, &mut tracked, &row.cfg);
             state.controllers.insert(row.instance, tracked);
         }
     });
