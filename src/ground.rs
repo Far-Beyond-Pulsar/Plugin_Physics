@@ -91,22 +91,47 @@ pub type Sources = Vec<(&'static str, PlacedSource)>;
 /// that is a tick behind must not hear that it is there before it has that.
 #[derive(Default)]
 pub struct Coming {
-    places: Arc<[Region]>,
+    places: Arc<[Place]>,
     /// Kept for the next tick's.
-    found: Vec<Region>,
+    found: Vec<Place>,
+    regions: Vec<Region>,
+}
+
+/// A place something is still to come in, and the object that takes it along,
+/// if one does ([`SolidSource::comes_with`]).
+pub type Place = (Region, Option<Entity>);
+
+/// What is still to come in a tick.
+#[derive(Clone, Default)]
+pub struct Arrivals {
+    pub places: Arc<[Place]>,
+    /// The objects that take such places along, and where they are
+    /// ([`SolidSource::spaces`]).
+    pub spaces: Vec<(Entity, Placement)>,
 }
 
 impl Coming {
-    /// The places of all `sources` now: the last ones, while they are the same.
-    pub fn of(&mut self, sources: &Sources) -> Arc<[Region]> {
+    /// What is to come of all `sources` now. The places are the last ones, while
+    /// they are the same.
+    pub fn of(&mut self, sources: &Sources) -> Arrivals {
         self.found.clear();
+        let mut spaces = Vec::new();
         for (_, placed) in sources {
-            placed.source.all_coming(&mut self.found);
+            let source = &placed.source;
+            self.regions.clear();
+            source.all_coming(&mut self.regions);
+            let places = self.regions.iter();
+            self.found
+                .extend(places.map(|place| (*place, source.comes_with(place))));
+            source.spaces(&mut spaces);
         }
         if *self.places != *self.found {
             self.places = self.found.as_slice().into();
         }
-        self.places.clone()
+        Arrivals {
+            places: self.places.clone(),
+            spaces,
+        }
     }
 }
 
@@ -218,7 +243,11 @@ pub struct Ground {
     sources: StableMap<u32, Source>,
     next_source: u32,
     /// Where something is still to come, as of the tick of `sources`.
-    coming: Arc<[Region]>,
+    coming: Arc<[Place]>,
+    /// How the objects go that take such places along.
+    spaces: StableMap<Entity, Motion>,
+    /// The bodies that wait in such a place, and what takes that along.
+    waits_on: HashMap<RigidBodyHandle, Entity>,
     blocks: StableMap<Key, Held>,
     anchors: StableMap<Part, Anchor>,
     near: HashMap<(RigidBodyHandle, u32), Near>,
@@ -228,6 +257,14 @@ pub struct Ground {
     groups: InteractionGroups,
     /// How long each body has waited for a block.
     waited: HashMap<RigidBodyHandle, f32>,
+}
+
+/// What moves and takes a body along: the ground it is over, by its key, or the
+/// object that the ground it waits for goes with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Carrier {
+    Source(u32),
+    Space(Entity),
 }
 
 /// A source of ground where a run left it, as scene queries see it.
@@ -414,11 +451,55 @@ fn anchored(space: &Space, group: Group, at: &Placement, cell: IVec3) -> Pose {
     )
 }
 
+/// A run that begins with `aim` changes this for `handle`, which goes with
+/// what goes by `motion`.
+fn take_along(sim: &mut Sim, handle: RigidBodyHandle, aim: &Aim, motion: &Motion) {
+    let Some(body) = sim.bodies.get_mut(handle) else {
+        return;
+    };
+    let mut at: Placement = sim
+        .space
+        .at(Group::of(body.user_data), body.next_position())
+        .into();
+    let walks = sim.walking.get_mut(&handle);
+    let velocity = walks.as_ref().map_or(body.linvel(), |walks| **walks);
+    let (mut velocity, mut spin) = (metres(velocity), metres(body.angvel()));
+    if aim.halts {
+        velocity -= aim.was.velocity_at(at.position);
+        spin -= aim.was.spin();
+    }
+    if aim.jumped {
+        let turn = motion.now().rotation * aim.was.now().rotation.inverse();
+        at = motion.now().then(&aim.was.now().sees(&at));
+        (velocity, spin) = (turn * velocity, turn * spin);
+    }
+    if aim.starts {
+        velocity += motion.velocity_at(at.position);
+        spin += motion.spin();
+    }
+    match walks {
+        Some(walks) => *walks = single(velocity),
+        None => {
+            body.set_linvel(single(velocity), aim.starts);
+            body.set_angvel(single(spin), aim.starts);
+        }
+    }
+    if aim.jumped {
+        sim.put(handle, &at.into());
+    }
+}
+
 impl Ground {
     /// The scene's sources in a tick, and what is still to come in it
     /// ([`Coming::of`]).
-    pub fn show(&mut self, sources: Sources, coming: Arc<[Region]>) {
-        self.coming = coming;
+    pub fn show(&mut self, sources: Sources, coming: Arrivals) {
+        self.coming = coming.places;
+        for (object, at) in &coming.spaces {
+            let known = self.spaces.entry(*object);
+            known.or_insert_with(|| Motion::new(*at)).next = *at;
+        }
+        let told = |object: &Entity| coming.spaces.iter().any(|(of, _)| of == object);
+        self.spaces.retain(|object, _| told(object));
         for (name, placed) in &sources {
             let frame = placed.source.frame();
             let at = frame.unwrap_or(Placement::IDENTITY);
@@ -466,6 +547,7 @@ impl Ground {
     /// now; `late` as [`Motion::aim`] has it.
     pub fn aim(&mut self, sim: &mut Sim, seconds: f32, late: Option<f32>) {
         let (seconds, late) = (f64::from(seconds), late.map(f64::from));
+        self.aim_spaces(sim, seconds, late);
         let sources = self.sources.iter_mut();
         let news: HashMap<u32, Aim> = sources
             .filter_map(|(&key, source)| Some((key, source.motion.aim(seconds, late)?)))
@@ -487,39 +569,7 @@ impl Ground {
             })
             .collect();
         for (handle, aim, motion) in on_it {
-            let Some(body) = sim.bodies.get_mut(handle) else {
-                continue;
-            };
-            let mut at: Placement = sim
-                .space
-                .at(Group::of(body.user_data), body.next_position())
-                .into();
-            let walks = sim.walking.get_mut(&handle);
-            let velocity = walks.as_ref().map_or(body.linvel(), |walks| **walks);
-            let (mut velocity, mut spin) = (metres(velocity), metres(body.angvel()));
-            if aim.halts {
-                velocity -= aim.was.velocity_at(at.position);
-                spin -= aim.was.spin();
-            }
-            if aim.jumped {
-                let turn = motion.now().rotation * aim.was.now().rotation.inverse();
-                at = motion.now().then(&aim.was.now().sees(&at));
-                (velocity, spin) = (turn * velocity, turn * spin);
-            }
-            if aim.starts {
-                velocity += motion.velocity_at(at.position);
-                spin += motion.spin();
-            }
-            match walks {
-                Some(walks) => *walks = single(velocity),
-                None => {
-                    body.set_linvel(single(velocity), aim.starts);
-                    body.set_angvel(single(spin), aim.starts);
-                }
-            }
-            if aim.jumped {
-                sim.put(handle, &at.into());
-            }
+            take_along(sim, handle, aim, motion);
         }
         for (&(key, cell, group), anchor) in &self.anchors {
             if !news.contains_key(&key) {
@@ -530,6 +580,19 @@ impl Ground {
                 body.set_body_type(kind(motion), false);
                 body.set_position(anchored(&sim.space, group, motion.now(), cell), false);
                 sim.colliders.touch_body(body);
+            }
+        }
+    }
+
+    /// The same for the objects that what is still to come goes with, and the
+    /// bodies that wait for that.
+    fn aim_spaces(&mut self, sim: &mut Sim, seconds: f64, late: Option<f64>) {
+        for (object, motion) in &mut self.spaces {
+            let Some(aim) = motion.aim(seconds, late) else {
+                continue;
+            };
+            for (handle, _) in self.waits_on.iter().filter(|(_, on)| *on == object) {
+                take_along(sim, *handle, &aim, motion);
             }
         }
     }
@@ -554,6 +617,9 @@ impl Ground {
     /// in it.
     pub fn step(&mut self, sim: &mut Sim, seconds: f32) {
         let long = f64::from(seconds);
+        for motion in self.spaces.values_mut() {
+            motion.step(long);
+        }
         for (&key, source) in &mut self.sources {
             if !source.motion.moves() {
                 continue;
@@ -647,36 +713,50 @@ impl Ground {
         })
     }
 
-    /// The ground that moves and takes `handle` with it, if any does.
-    fn carrier(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<&Source> {
-        self.sources.get(&self.carrier_key(sim, handle)?)
-    }
-
-    /// The key of the ground that moves and takes `handle` along.
-    pub fn carrier_key(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<u32> {
+    /// What moves and takes `handle` with it, if anything does.
+    pub fn carrier(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<Carrier> {
+        let moves = |carrier: &Carrier| self.motion(*carrier).is_some_and(Motion::moves);
+        let space = self.waits_on.get(&handle).copied().map(Carrier::Space);
+        if let Some(space) = space.filter(moves) {
+            return Some(space);
+        }
         if !self.sources.values().any(|s| s.motion.moves()) {
             return None;
         }
-        let key = self.over(sim, &sim.gravity, handle)?;
-        self.motion(key)?.moves().then_some(key)
+        let source = self.over(sim, &sim.gravity, handle).map(Carrier::Source);
+        source.filter(moves)
     }
 
-    /// How the source with `key` goes.
-    pub fn motion(&self, key: u32) -> Option<&Motion> {
-        Some(&self.sources.get(&key)?.motion)
+    /// How `carrier` goes.
+    pub fn motion(&self, carrier: Carrier) -> Option<&Motion> {
+        match carrier {
+            Carrier::Source(key) => self.sources.get(&key).map(|source| &source.motion),
+            Carrier::Space(object) => self.spaces.get(&object),
+        }
+    }
+
+    /// `other` hangs together with `body`, which waits: it goes where that goes.
+    pub fn wait_with(&mut self, other: RigidBodyHandle, body: RigidBodyHandle) {
+        if let Some(space) = self.waits_on.get(&body).copied() {
+            self.waits_on.entry(other).or_insert(space);
+        }
     }
 
     /// How moving ground takes `handle` along.
     pub fn carried(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<&Motion> {
-        self.carrier(sim, handle).map(|source| &source.motion)
+        self.motion(self.carrier(sim, handle)?)
     }
 
     /// Where something at `at` that goes with `handle` is on moving ground.
     pub fn ride(&self, sim: &Sim, handle: RigidBodyHandle, at: At) -> Option<Ride> {
-        let source = self.carrier(sim, handle)?;
+        let carrier = self.carrier(sim, handle)?;
+        let ground = match carrier {
+            Carrier::Source(key) => self.sources.get(&key)?.object()?,
+            Carrier::Space(object) => object,
+        };
         Some(Ride {
-            ground: source.object()?,
-            at: source.motion.now().sees(&at.into()),
+            ground,
+            at: self.motion(carrier)?.now().sees(&at.into()),
         })
     }
 
@@ -687,6 +767,7 @@ impl Ground {
         profiling::profile_scope!("Physics::Ground");
         if self.sources.is_empty() && self.blocks.is_empty() {
             self.waited.clear();
+            self.waits_on.clear();
             return HashSet::new();
         }
         self.dress(sim);
@@ -989,20 +1070,32 @@ impl Ground {
 
     /// The bodies that may be, within `seconds`, where something solid is still
     /// to come.
-    fn awaits(&self, sim: &Sim, seconds: f32) -> HashSet<RigidBodyHandle> {
+    fn awaits(&mut self, sim: &Sim, seconds: f32) -> HashSet<RigidBodyHandle> {
+        let waited_on = std::mem::take(&mut self.waits_on);
+        let mut awaiting = HashSet::new();
         if self.coming.is_empty() {
-            return HashSet::new();
+            return awaiting;
         }
-        let is_awaited = |handle: &RigidBodyHandle| {
-            if !needs_ground(sim, *handle) {
-                return false;
-            }
-            // Once for each body: it goes over all its colliders.
-            let sweeps = Mover::of(sim, *handle).map(|mover| mover.sweeps(seconds));
-            sweeps.is_some_and(|sweeps| self.coming.iter().any(|place| sweeps.meets(place)))
-        };
         let handles = sim.bodies.iter().map(|(handle, _)| handle);
-        handles.filter(is_awaited).collect()
+        for handle in handles.filter(|&handle| needs_ground(sim, handle)) {
+            // Once for each body: it goes over all its colliders.
+            let Some(sweeps) = Mover::of(sim, handle).map(|mover| mover.sweeps(seconds)) else {
+                continue;
+            };
+            // Where places of several objects meet, it stays with the one it is on.
+            let before = waited_on.get(&handle);
+            let places = self.coming.iter();
+            let mut places = places.filter(|(place, _)| sweeps.meets(place)).peekable();
+            let Some(&&(_, first)) = places.peek() else {
+                continue;
+            };
+            let is_same = places.any(|(_, with)| with.is_some() && with.as_ref() == before);
+            if let Some(with) = if is_same { before.copied() } else { first } {
+                self.waits_on.insert(handle, with);
+            }
+            awaiting.insert(handle);
+        }
+        awaiting
     }
 
     /// The bodies that may touch, within `seconds`, a block not known yet, but
@@ -1622,6 +1715,103 @@ pub(crate) mod tests {
         assert!(at(&sim, there).y < -1.0, "{}", at(&sim, there));
     }
 
+    /// A planet that flies and turns, and has no ground of its own but what is to
+    /// come around `place` on it.
+    struct Planet {
+        at: Mutex<Placement>,
+        place: Option<DVec3>,
+    }
+
+    impl Planet {
+        const SPEED: f64 = 900.0;
+
+        fn object() -> Entity {
+            Entity::from_bits(9)
+        }
+
+        /// Where it is after `frames`.
+        fn after(frames: u32) -> Placement {
+            let seconds = f64::from(frames) / 60.0;
+            Placement {
+                position: DVec3::new(seconds * Self::SPEED, 0.0, 0.0),
+                rotation: glam::DQuat::from_rotation_y(0.2 * seconds),
+            }
+        }
+    }
+
+    impl SolidSource for Planet {
+        fn columns(&self, _: &ColumnArea, _: &mut SolidColumns) -> bool {
+            true
+        }
+
+        fn changes(&self, _: u64, _: &mut Vec<Region>) -> u64 {
+            1
+        }
+
+        fn all_coming(&self, out: &mut Vec<Region>) {
+            let at = self.at.lock().unwrap();
+            let around = |place| Region::around(at.to_world(place), DVec3::splat(20.0));
+            out.extend(self.place.map(around));
+        }
+
+        fn spaces(&self, out: &mut Vec<(Entity, Placement)>) {
+            out.push((Self::object(), *self.at.lock().unwrap()));
+        }
+
+        fn comes_with(&self, _: &Region) -> Option<Entity> {
+            Some(Self::object())
+        }
+    }
+
+    /// The ground of a planet can be colliders that are still on the disk. Who
+    /// waits for them stays where it is on the planet, not in the level, and goes
+    /// on with it afterwards. What hangs together with it does too.
+    #[test]
+    fn a_body_goes_along_with_what_its_ground_comes_with() {
+        let place = DVec3::new(30.0, 2.0, 1.0);
+        let mut sim = Sim::default();
+        let cube = || ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        let waits = body(&mut sim, [30.0, 2.0, 1.0], [0.0; 3], cube());
+        let joined = body(&mut sim, [30.0, 60.0, 1.0], [0.0; 3], cube());
+        let joint = FixedJointBuilder::new().local_anchor1(Vector::new(0.0, 58.0, 0.0));
+        sim.impulse_joints.insert(waits, joined, joint, true);
+
+        let show = |sim: &mut Sim, frame: u32, place: Option<DVec3>| {
+            let planet = Planet {
+                at: Mutex::new(Planet::after(frame)),
+                place,
+            };
+            let source: Arc<dyn SolidSource> = Arc::new(planet);
+            let (id, of) = (3, None);
+            let sources = vec![("planet", PlacedSource { id, of, source })];
+            let coming = Coming::default().of(&sources);
+            sim.ground.show(sources, coming);
+            sim.run(Vec::new(), 1.0 / 60.0);
+        };
+        show(&mut sim, 0, Some(place));
+        for frame in 1..=120 {
+            show(&mut sim, frame, Some(place));
+            for (body, y) in [(waits, 2.0), (joined, 60.0)] {
+                let wanted = Planet::after(frame).to_world(DVec3::new(30.0, y, 1.0));
+                let is = sim.at(&sim.bodies[body]).position;
+                assert!(is.distance(wanted) < 0.1, "{frame}: at {is}, not {wanted}");
+            }
+        }
+        let ride = sim.ground.ride(&sim, waits, sim.at(&sim.bodies[waits]));
+        let ride = ride.expect("it goes along");
+        assert_eq!(ride.ground, Planet::object());
+        assert!(ride.at.position.distance(place) < 0.1);
+
+        show(&mut sim, 121, None);
+        let velocity = metres(sim.bodies[waits].linvel());
+        assert!((velocity.x - Planet::SPEED).abs() < 10.0, "{velocity}");
+        assert!(velocity.y < 0.0, "it falls: {velocity}");
+        for frame in 122..150 {
+            show(&mut sim, frame, None);
+        }
+        assert!(at(&sim, waits).y < 1.5);
+    }
+
     /// A tick in which nothing changed hands the last one's places on.
     #[test]
     fn places_are_made_anew_only_when_they_change() {
@@ -1629,13 +1819,14 @@ pub(crate) mod tests {
         let sources = sources(&floor);
         let mut coming = Coming::default();
         floor.comes(&two_places());
-        let first = coming.of(&sources);
-        assert_eq!(*first, two_places());
-        assert!(Arc::ptr_eq(&first, &coming.of(&sources)));
+        let first = coming.of(&sources).places;
+        let regions = |places: &[Place]| places.iter().map(|it| it.0).collect::<Vec<_>>();
+        assert_eq!(regions(&first), two_places());
+        assert!(Arc::ptr_eq(&first, &coming.of(&sources).places));
         floor.comes(&two_places()[..1]);
-        assert_eq!(*coming.of(&sources), two_places()[..1]);
+        assert_eq!(regions(&coming.of(&sources).places), two_places()[..1]);
         floor.comes(&[]);
-        assert!(coming.of(&sources).is_empty());
+        assert!(coming.of(&sources).places.is_empty());
     }
 
     /// Ground that jumps on every run and is made where it is asked for: what
@@ -1860,7 +2051,7 @@ pub(crate) mod tests {
         floor.dig([0, 0]);
         run(&mut sim, 1.0);
         assert!(at(&sim, cube).y < -1.0, "{}", at(&sim, cube));
-        sim.ground.show(Vec::new(), Arc::default());
+        sim.ground.show(Vec::new(), Arrivals::default());
         run(&mut sim, 0.1);
         assert_eq!(sim.ground.colliders(), 0);
     }
@@ -2096,7 +2287,7 @@ pub(crate) mod tests {
                     let (id, of) = (id.into(), None);
                     ("floor", PlacedSource { id, of, source })
                 });
-                sim.ground.show(placed.collect(), Arc::default());
+                sim.ground.show(placed.collect(), Arrivals::default());
             };
             show(&mut sim, 0.0);
             for i in 0..3000 {
