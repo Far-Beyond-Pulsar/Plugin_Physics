@@ -11,7 +11,9 @@ use pulsar_treads::strides::{Build, Strides, Went};
 use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::motion::{ensure_can_move, Mirrored, Stance};
+use pulsar_world_registry::pulsar_scene_model::motion::{
+    ensure_can_move, Drawn, Mirrored, Stance,
+};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
     Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
@@ -340,6 +342,9 @@ struct Tracked {
     behind: bool,
     /// When its feet come down.
     strides: Strides,
+    /// What its animation has taken it and no run has walked (root motion),
+    /// in the world's axes. A piloted one has it in its steps instead.
+    drawn: Vector,
 }
 
 /// Where a controller was shown before and after its last move, in the world,
@@ -596,6 +601,43 @@ struct News {
     mirrored: HashMap<Entity, (Mirrored, Option<At>)>,
     /// The controllers whose objects walk otherwise than before.
     walks: Vec<(Entity, Option<Build>)>,
+    /// How far animations took controllers that nothing pilots since the last
+    /// time, in the world's axes ([`Drawn`]).
+    drawn: HashMap<Entity, Vector>,
+}
+
+/// The most that waits to be walked, metres ([`Drawn`] has the same bound).
+const MOST_DRAWN: f32 = 5.0;
+
+/// Mark the objects a controller walks with [`Drawn`], so that what animates
+/// them leaves the way to it, and take what waits there. A piloted one keeps
+/// it: what makes its steps takes it into them.
+fn take_drawn(world: &mut World, walked: &HashSet<Entity>) -> HashMap<Entity, Vector> {
+    let stale: Vec<Entity> = world
+        .query::<&Drawn>()
+        .map(|(object, _)| object)
+        .filter(|object| !walked.contains(object))
+        .collect();
+    for object in stale {
+        world.remove::<Drawn>(object);
+    }
+    let mut taken = HashMap::new();
+    for &object in walked {
+        let piloted = world.get::<Piloted>(object).is_some();
+        match world.get_mut::<Drawn>(object) {
+            Some(mut drawn) if !piloted => {
+                let by = drawn.take();
+                if by != Default::default() {
+                    taken.insert(object, vector(by.to_array()));
+                }
+            }
+            Some(_) => {}
+            None => {
+                world.insert(object, Drawn::default());
+            }
+        }
+    }
+    taken
 }
 
 #[derive(Default)]
@@ -627,10 +669,14 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let piloted: Vec<(Entity, Orders)> = orders.collect();
     let mut mirrored = HashMap::new();
     let mut changed = Vec::new();
+    let mut walked = HashSet::new();
     let controllers = world.query::<(&CharacterControllerComponent, &ComponentOwner)>();
     for (instance, (controller, link)) in controllers {
         let owner = link.entity();
         let theirs = world.get::<Mirrored>(owner);
+        if theirs.is_none() && link.is_enabled() {
+            walked.insert(owner);
+        }
         mirrored.extend(theirs.map(|theirs| {
             let taken = world.parent_of(owner).is_some();
             let place = taken.then(|| world_transform_of(world, owner)).flatten();
@@ -647,7 +693,13 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             (controller.guided, controller.walks) = (guided, walks);
         }
     }
-    if rows.is_none() && piloted.is_empty() && mirrored.is_empty() && changed.is_empty() {
+    let drawn = take_drawn(world, &walked);
+    if rows.is_none()
+        && piloted.is_empty()
+        && mirrored.is_empty()
+        && changed.is_empty()
+        && drawn.is_empty()
+    {
         return None;
     }
     let walks = changed
@@ -658,6 +710,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         piloted,
         mirrored,
         walks: walks.collect(),
+        drawn,
     }))
 }
 
@@ -767,6 +820,9 @@ fn apply(sim: &mut Sim, part: Part) {
             }
             let mirrored = mirrored.get(&t.owner);
             t.mirrored = mirrored.map(|(mirrored, _)| mirrored.velocity);
+            if let Some(&by) = news.drawn.get(&t.owner) {
+                t.drawn = (t.drawn + by).clamp_length_max(MOST_DRAWN);
+            }
             let place = mirrored.and_then(|(_, place)| *place);
             if let Some(at) =
                 place.filter(|at| t.told.map(|told| told.position) != Some(at.position))
@@ -882,6 +938,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 pilot: None,
                 mirrored: None,
                 told: Some(at),
+                drawn: Vector::ZERO,
                 stride: None,
                 through: None,
                 behind: false,
@@ -1287,7 +1344,7 @@ struct Walk {
     carried: Vector,
     /// How fast the ground it is on goes: it was taken along already.
     ground: Vector,
-    /// How far its animation takes it besides.
+    /// How far its animation takes it besides (root motion).
     drawn: Vector,
     seconds: f32,
     /// It pushes what it walks into.
@@ -1866,11 +1923,13 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     Some((_, turn)) => turn.inverse() * wanted,
                     None => sim.space.into_axes(group, wanted),
                 };
+                let drawn = std::mem::take(&mut t.drawn);
                 let next = Walk {
                     velocity,
                     carried: carried - lead,
                     ground,
-                    drawn: Vector::ZERO,
+                    // In the world's axes, as what is asked of it.
+                    drawn: sim.space.into_axes(group, drawn),
                     seconds,
                     pushes: true,
                 };
@@ -2177,6 +2236,7 @@ mod tests {
             piloted: Vec::new(),
             mirrored: HashMap::new(),
             walks: Vec::new(),
+            drawn: HashMap::new(),
         }
     }
 
@@ -2245,6 +2305,7 @@ mod tests {
                 piloted: vec![(self.owner, self.piloted.take_orders())],
                 mirrored: HashMap::new(),
                 walks: Vec::new(),
+                drawn: HashMap::new(),
             };
             apply(&mut self.sim, Box::new(news));
             let out = self.sim.run(Vec::new(), STEP_SECONDS + 1e-5);
@@ -2300,6 +2361,87 @@ mod tests {
         }
         assert!((here.shown[0] - 2.4).abs() < 0.05, "{:?}", here.shown);
         assert_eq!(here.shown, there.shown);
+    }
+
+    /// What an attack or a dodge does to a controller that nothing pilots: its
+    /// animation takes it 10 cm in every tick for two seconds. Returns where it
+    /// is then. The floor ends at x = 3, and `wall` stands there.
+    fn lunge(wall: bool) -> [f64; 3] {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let ground = sim.insert_body(
+            world.spawn(),
+            &At::upright([0.0; 3]),
+            RigidBodyBuilder::fixed().build(),
+        );
+        let slab = ColliderBuilder::cuboid(5.0, 0.5, 5.0).translation(Vector::new(-2.0, -0.5, 0.0));
+        sim.colliders
+            .insert_with_parent(slab.build(), ground, &mut sim.bodies);
+        if wall {
+            let up = ColliderBuilder::cuboid(0.1, 2.0, 5.0).translation(Vector::new(3.0, 2.0, 0.0));
+            sim.colliders
+                .insert_with_parent(up.build(), ground, &mut sim.bodies);
+        }
+        apply(&mut sim, Box::new(standing(instance, owner, [0.0, 0.95, 0.0])));
+        let mut shown = [0.0; 3];
+        for _ in 0..120 {
+            let news = News {
+                rows: None,
+                piloted: Vec::new(),
+                mirrored: HashMap::new(),
+                walks: Vec::new(),
+                drawn: HashMap::from([(owner, Vector::new(0.1, 0.0, 0.0))]),
+            };
+            apply(&mut sim, Box::new(news));
+            let out = sim.run(Vec::new(), STEP_SECONDS + 1e-5);
+            for (name, batch) in out.batches {
+                if name != NAME {
+                    continue;
+                }
+                if let Ok(results) = batch.downcast::<Vec<MoveOut>>() {
+                    for moved in *results {
+                        shown = moved.position;
+                    }
+                }
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn root_motion_stops_at_a_wall() {
+        let [x, y, _] = lunge(true);
+        assert!(x > 2.0 && x < 2.9, "{x}");
+        assert!((y - 0.95).abs() < 0.1, "{y}");
+    }
+
+    #[test]
+    fn root_motion_past_a_ledge_falls() {
+        // 12 m of lunging over a floor that ends 3 m ahead.
+        let [x, y, _] = lunge(false);
+        assert!(x > 8.0, "{x}");
+        assert!(y < -1.0, "{y}");
+    }
+
+    #[test]
+    fn a_walked_object_is_marked_and_what_waits_is_taken_once() {
+        let mut world = World::new();
+        let (walked, piloted, gone) = (world.spawn(), world.spawn(), world.spawn());
+        world.insert(gone, Drawn::default());
+        world.insert(piloted, Piloted::ahead());
+        let all = HashSet::from([walked, piloted]);
+        assert!(take_drawn(&mut world, &all).is_empty());
+        assert!(world.get::<Drawn>(gone).is_none(), "nothing walks it");
+        for object in [walked, piloted] {
+            let mut drawn = world.get_mut::<Drawn>(object).expect("marked");
+            drawn.add([0.5, 0.0, 0.0]);
+        }
+        let taken = take_drawn(&mut world, &all);
+        assert_eq!(taken, HashMap::from([(walked, Vector::new(0.5, 0.0, 0.0))]));
+        assert!(take_drawn(&mut world, &all).is_empty());
+        let mut steps = world.get_mut::<Drawn>(piloted).expect("marked");
+        assert_eq!(steps.take().to_array(), [0.5, 0.0, 0.0], "for its steps");
     }
 
     /// The player's machine and the server's play the same steps to the same
@@ -3076,6 +3218,7 @@ pub(crate) mod character_tests {
                 piloted: Vec::new(),
                 mirrored: HashMap::new(),
                 walks: Vec::new(),
+                drawn: HashMap::new(),
             };
             apply(sim, Box::new(news));
         }
