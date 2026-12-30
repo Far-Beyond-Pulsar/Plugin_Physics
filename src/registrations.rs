@@ -154,6 +154,15 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         sources: crate::solids::sources,
     });
 
+    // Whoever sends a ship to another server asks what is in it.
+    p.add(
+        pulsar_world_registry::pulsar_scene_model::aboard::RoomsRegistration {
+            origin: p.origin(),
+            name: "physics.grids",
+            rooms: crate::grids::aboard::rooms,
+        },
+    );
+
     // An edited material or layer table reaches a running simulation.
     p.add(
         engine_backend::scene::game_hooks::AssetChangedRegistration {

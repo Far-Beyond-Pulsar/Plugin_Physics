@@ -311,6 +311,10 @@ stood still, and goes with it however it moves.
 - **Grids in grids** (a rover in a hangar in a carrier): what something is in is
   the smallest volume that holds it, and a grid's object goes only into a grid
   with a larger volume than its own that is not inside it.
+- **Between servers**: a grid's object and all that is in it change zone
+  together, whatever its size, and who boards one of another zone goes to that
+  zone. `src/grids/aboard.rs` tells the game what is in a grid
+  (`pulsar_scene_model::aboard`).
 - **Ship forces**, off by default: `feel_motion` (0 to 1) makes the object's
   speeding up and turning felt inside, up to `feel_limit` m/s²; `push_back`
   puts the weight and blows of the dynamic bodies aboard on the object's
@@ -784,6 +788,7 @@ stops with the last component and with the session.
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
 | `src/grids.rs`, `grids/volume.rs` | Physics grids: their frames, their volumes, and what crosses into and out of them |
+| `src/grids/aboard.rs` | What is in a grid, for who sends a ship to another server with all that is in it |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |
