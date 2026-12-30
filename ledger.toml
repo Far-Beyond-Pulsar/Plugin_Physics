@@ -167,7 +167,7 @@ status = "verified"
 [[site]]
 pattern = "change-cursor"
 file = "plugins/vendor/physics_plugin/src/runtime.rs"
-count = 6
+count = 7
 owner = "physics_plugin::runtime (tick: read_moves, read_parts)"
 disposition = "keep: one cursor per registered physics behavior's component plus ComponentOwner and Transform, and one on Parent once the level has a physics grid; each frame sends the simulation only what those journals report (a Transform the simulation did not write is a move by someone else), and an idle scene sends only the elapsed time; an overflowed cursor resends the behavior's rows"
 target_contract = "Phase 5; 04-state-notifications.md"
@@ -196,4 +196,14 @@ owner = "physics_plugin::components::collision_source"
 disposition = "keep: manual GPU mirror and clear registrations dispatch to ColliderSourceRow, which owns the GPU columns"
 target_contract = "Phase 4; 09-component-structure-and-graph-boundary.md"
 test = "plugins/vendor/physics_plugin/src/components/collision_source.rs"
+status = "unverified"
+
+[[site]]
+pattern = "change-cursor"
+file = "plugins/vendor/physics_plugin/src/outline.rs"
+count = 9
+owner = "physics_plugin::outline (collider and joint lines in the editor viewport)"
+disposition = "keep: the journals of what is drawn, so the lines are built again only when one of those changes"
+target_contract = "Phase 5; 04-state-notifications.md"
+test = "none: no named test covers this site"
 status = "unverified"
