@@ -152,7 +152,6 @@ Physics.Matrix.NoLayersHint: Add layers to fill in the collision matrix
 Physics.Matrix.TipCollide: "%{a} and %{b} collide. Click to toggle."
 Physics.Matrix.TipIgnore: "%{a} and %{b} ignore each other. Click to toggle."
 Physics.Matrix.TipOneSided: "%{a} and %{b} are listed by one side only (no collision). Click to toggle."
-Physics.Matrix.PanelTitle: Collision matrix
 Physics.Presets.Title: Presets
 Physics.Presets.LayerCount: "%{count} layers"
 Physics.Presets.Replaces: Replaces all layers. Undo (Ctrl+Z) brings yours back.

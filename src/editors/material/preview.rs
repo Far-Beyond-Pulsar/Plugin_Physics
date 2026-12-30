@@ -9,8 +9,8 @@ use ui::button::{Button, ButtonVariants};
 use ui::scroll::ScrollbarAxis;
 use ui::slider::{Slider, SliderEvent, SliderState};
 use ui::tag::Tag;
-use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
-use ui_common::{chrome, tokens};
+use ui::{h_flex, v_flex, ActiveTheme, Selectable, Sizable, StyledExt};
+use ui_common::tokens;
 
 use crate::assets::material::{
     bounce_arcs, settle_time, slide_distance, slope_state, PhysicsMaterial, GRAVITY, PRESETS,
@@ -481,30 +481,22 @@ impl Render for PreviewPanel {
         let theme = cx.theme().clone();
         let material = self.doc.read(cx).asset().clone();
 
-        v_flex()
-            .size_full()
-            .bg(theme.sidebar)
-            .child(chrome::titled_header(
-                IconName::Play,
-                rust_i18n::t!("Physics.Preview.Title").to_string(),
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .id("material-preview-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .scrollable(ScrollbarAxis::Vertical)
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .p_3()
-                            .gap_3()
-                            .flex_wrap()
-                            .items_start()
-                            .child(self.render_bounce(&material, cx))
-                            .child(self.render_slope(&material, cx)),
-                    ),
-            )
+        v_flex().size_full().bg(theme.sidebar).child(
+            v_flex()
+                .id("material-preview-scroll")
+                .flex_1()
+                .min_h_0()
+                .scrollable(ScrollbarAxis::Vertical)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .p_3()
+                        .gap_3()
+                        .flex_wrap()
+                        .items_start()
+                        .child(self.render_bounce(&material, cx))
+                        .child(self.render_slope(&material, cx)),
+                ),
+        )
     }
 }

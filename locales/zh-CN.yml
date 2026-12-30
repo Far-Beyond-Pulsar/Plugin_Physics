@@ -152,7 +152,6 @@ Physics.Matrix.NoLayersHint: 添加层以填充碰撞矩阵
 Physics.Matrix.TipCollide: "%{a} 与 %{b} 会碰撞。点击切换。"
 Physics.Matrix.TipIgnore: "%{a} 与 %{b} 互相忽略。点击切换。"
 Physics.Matrix.TipOneSided: "%{a} 与 %{b} 仅单方登记（不会碰撞）。点击切换。"
-Physics.Matrix.PanelTitle: 碰撞矩阵
 Physics.Presets.Title: 预设
 Physics.Presets.LayerCount: "%{count} 层"
 Physics.Presets.Replaces: 将替换所有层。撤销 (Ctrl+Z) 可恢复原有层。

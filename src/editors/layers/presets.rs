@@ -3,8 +3,7 @@
 use gpui::*;
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
-use ui::{h_flex, v_flex, ActiveTheme, IconName, Sizable, StyledExt};
-use ui_common::chrome;
+use ui::{h_flex, v_flex, ActiveTheme, Sizable, StyledExt};
 
 use crate::assets::layers::{LayerPreset, PRESETS};
 use crate::editors::common::panel::dock_panel;
@@ -100,11 +99,6 @@ impl Render for LayerPresets {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(chrome::titled_header(
-                IconName::Network,
-                rust_i18n::t!("Physics.Presets.Title").to_string(),
-                cx,
-            ))
             .child(
                 div()
                     .w_full()

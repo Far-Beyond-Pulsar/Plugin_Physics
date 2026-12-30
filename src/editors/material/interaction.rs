@@ -479,22 +479,14 @@ impl Render for MassPanel {
                     ),
             );
 
-        v_flex()
-            .size_full()
-            .bg(theme.sidebar)
-            .child(chrome::titled_header(
-                IconName::Weight,
-                rust_i18n::t!("Physics.Mass.Title").to_string(),
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .id("mass-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .scrollable(ScrollbarAxis::Vertical)
-                    .child(body),
-            )
+        v_flex().size_full().bg(theme.sidebar).child(
+            v_flex()
+                .id("mass-scroll")
+                .flex_1()
+                .min_h_0()
+                .scrollable(ScrollbarAxis::Vertical)
+                .child(body),
+        )
     }
 }
 

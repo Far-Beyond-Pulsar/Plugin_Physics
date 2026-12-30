@@ -375,11 +375,6 @@ impl Render for CollisionMatrix {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(chrome::titled_header(
-                IconName::Table,
-                rust_i18n::t!("Physics.Matrix.PanelTitle").to_string(),
-                cx,
-            ))
             .child(toolbar)
             .child(body)
     }
