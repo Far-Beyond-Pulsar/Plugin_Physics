@@ -35,7 +35,7 @@ use crate::groups::DEFAULT_LAYER;
 use crate::hierarchy::place_of;
 use crate::math::{metres, single, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim};
-use crate::space::{is_bone_of, is_in, Group};
+use crate::space::{is_bone, is_bone_of, is_in, Group};
 use crate::sweep::Sweeps;
 
 /// The class name scripts and level files use.
@@ -1238,6 +1238,129 @@ fn on_the_move(sim: &Sim, hit: &CharacterCollision) -> bool {
     })
 }
 
+/// How far a controller that is squeezed looks to the sides for room, m.
+const ESCAPES: f32 = 4.0;
+
+/// How far to move a controller at `position` out of the kinematic bodies that
+/// moved into it (a door, a lift, a crusher): a walk only stops at what is in
+/// the way of the controller's own motion. It does not go through what stands
+/// still on the way; squeezed against that, it gets out to a side.
+fn pushed_out(sim: &Sim, t: &Tracked, queries: QueryPipeline<'_>, position: &Pose) -> Vector {
+    let shape = t.capsule.standing(t.feet);
+    let skin = t.cfg.skin_width.clamp(0.001, t.capsule.radius * 0.5);
+    // What it keeps its gap to does not count as in it.
+    let mut room = t.capsule.standing(t.feet);
+    room.radius -= skin;
+    // Other controllers and animated bones move with those they are part of.
+    let moves_in = |collider: &Collider| {
+        !is_bone(collider)
+            && collider.parent().is_some_and(|parent| {
+                !sim.walking.contains_key(&parent)
+                    && sim.bodies.get(parent).is_some_and(RigidBody::is_kinematic)
+            })
+    };
+    let mut at = *position;
+    let mut into = Vec::new();
+    // Where they want it to go.
+    let mut wanted = Vector::ZERO;
+    for _ in 0..4 {
+        let met: Vec<(ColliderHandle, Vector)> = queries
+            .intersect_shape(at, &shape)
+            .filter(|(_, collider)| moves_in(collider))
+            .filter_map(|(handle, collider)| {
+                let apart = at.inv_mul(collider.position());
+                let contact = queries
+                    .dispatcher
+                    .contact(&apart, &shape, collider.shape(), 0.0)
+                    .ok()??;
+                let out = -(at.rotation * contact.normal1) * (skin - contact.dist);
+                (contact.dist < -1.0e-4).then_some((handle, out))
+            })
+            .collect();
+        if met.is_empty() {
+            break;
+        }
+        for (handle, out) in met {
+            into.push(handle);
+            wanted += out;
+            let Some(way) = out.try_normalize() else {
+                continue;
+            };
+            // Not stopped by what it gets out of.
+            let others = |handle: ColliderHandle, collider: &Collider| {
+                !into.contains(&handle)
+                    && queries
+                        .filter
+                        .predicate
+                        .is_none_or(|meets| meets(handle, collider))
+            };
+            let beside = QueryPipeline {
+                filter: QueryFilter {
+                    predicate: Some(&others),
+                    ..queries.filter
+                },
+                ..queries
+            };
+            let options = ShapeCastOptions {
+                max_time_of_impact: out.length(),
+                stop_at_penetration: false,
+                ..ShapeCastOptions::default()
+            };
+            let goes = beside
+                .cast_shape(&at, way, &shape, options)
+                .map_or(out.length(), |(_, hit)| hit.time_of_impact);
+            at.translation += way * goes;
+        }
+    }
+    let squeezed = queries
+        .intersect_shape(at, &room)
+        .any(|(_, collider)| moves_in(collider));
+    if squeezed {
+        let up = t.up();
+        let side = up.any_orthonormal_vector();
+        let other = up.cross(side);
+        let wanted = (wanted - up * wanted.dot(up)).normalize_or_zero();
+        // Not against what pushes it, which would take it through.
+        let mut ways: Vec<Vector> = [
+            side,
+            -side,
+            other,
+            -other,
+            (side + other).normalize(),
+            (side - other).normalize(),
+            (other - side).normalize(),
+            -(side + other).normalize(),
+        ]
+        .into_iter()
+        .filter(|way| way.dot(wanted) > -0.01)
+        .collect();
+        let stride = t.capsule.radius * 0.5;
+        for strides in 1..=(ESCAPES / stride).ceil() as u32 {
+            let far = stride * strides as f32;
+            let mut found = None;
+            ways.retain(|&way| {
+                let there = Pose::from_parts(at.translation + way * far, at.rotation);
+                let mut free = true;
+                for (handle, _) in queries.intersect_shape(there, &room) {
+                    // Through what stands in the way it does not go.
+                    if !into.contains(&handle) {
+                        return false;
+                    }
+                    free = false;
+                }
+                if free && found.is_none() {
+                    found = Some(there.translation);
+                }
+                true
+            });
+            if let Some(found) = found {
+                return found - position.translation;
+            }
+        }
+    }
+    at.translation - position.translation
+}
+
 /// Move a controller from `position`, collide, and push. Its vertical speed
 /// and whether it stands on something are kept in `t`, which turns to the up
 /// there. Returns where it is.
@@ -1304,6 +1427,11 @@ fn walk(
         movement.translation = lifted + on.translation;
         movement.grounded = on.grounded;
     }
+    let moved_to = Pose::from_parts(
+        position.translation + movement.translation,
+        position.rotation,
+    );
+    movement.translation += pushed_out(sim, t, queries, &moved_to);
     // A stroke up beside a boat or a quay takes it out of the water.
     let level = |v: Vector| v - up * v.dot(up);
     let ahead = level(walk.velocity).normalize_or_zero();
@@ -2735,6 +2863,112 @@ mod tests {
         cfg.asked.note(5.0);
         apply(&mut sim, Box::new(jumps));
         assert_eq!(speed(&mut sim), 5.0);
+    }
+
+    /// A kinematic box, and the body that moves it.
+    fn mover(sim: &mut Sim, world: &mut World, at: [f64; 3], half: Vector) -> RigidBodyHandle {
+        let body = sim.insert_body(
+            world.spawn(),
+            &At::upright(at),
+            RigidBodyBuilder::kinematic_position_based().build(),
+        );
+        let slab = ColliderBuilder::cuboid(half.x, half.y, half.z).build();
+        sim.colliders
+            .insert_with_parent(slab, body, &mut sim.bodies);
+        body
+    }
+
+    fn floored() -> Sim {
+        let mut sim = Sim::default();
+        let floor = ColliderBuilder::cuboid(20.0, 0.5, 20.0).translation(Vector::Y * -0.5);
+        sim.colliders.insert(floor.build(), Group::HOME);
+        sim
+    }
+
+    /// A door that closes on a standing character takes it along.
+    #[test]
+    fn a_door_pushes_a_standing_character_out_of_its_way() {
+        let mut sim = floored();
+        let mut world = World::new();
+        let door = mover(
+            &mut sim,
+            &mut world,
+            [-2.0, 1.5, 0.0],
+            Vector::new(0.1, 1.5, 1.0),
+        );
+        let start = DVec3::new(0.0, 0.92, 0.0);
+        let mut walker = character_tests::Walker::new(&mut sim, &mut world, start);
+        for step in 1..=120 {
+            // 2 m/s for two seconds.
+            let x = -2.0 + 2.0 * step as f32 / 60.0;
+            let to = Vector::new(x, 1.5, 0.0);
+            sim.bodies[door].set_next_kinematic_translation(to);
+            walker.go(&mut sim, Vector::ZERO);
+            let ahead = walker.at.x - f64::from(x);
+            assert!(ahead > 0.3, "step {step}: {ahead} ahead of the door");
+        }
+        assert!(walker.at.x > 2.4, "{}", walker.at);
+        assert!((walker.at.y - 0.92).abs() < 0.05, "{}", walker.at);
+    }
+
+    /// Squeezed against a wall it gets out beside the door, not through either.
+    #[test]
+    fn a_character_squeezed_by_a_door_gets_out_to_a_side() {
+        let mut sim = floored();
+        let mut world = World::new();
+        let wall = ColliderBuilder::cuboid(0.5, 1.5, 5.0).translation(Vector::new(1.5, 1.5, 0.0));
+        sim.colliders.insert(wall.build(), Group::HOME);
+        let door = mover(
+            &mut sim,
+            &mut world,
+            [-1.5, 1.5, 0.0],
+            Vector::new(0.1, 1.5, 0.5),
+        );
+        let start = DVec3::new(0.0, 0.92, 0.0);
+        let mut walker = character_tests::Walker::new(&mut sim, &mut world, start);
+        for step in 1..=120 {
+            // Up to 0.15 m from the wall.
+            let x = (-1.5 + step as f32 / 60.0).min(0.75);
+            let to = Vector::new(x, 1.5, 0.0);
+            sim.bodies[door].set_next_kinematic_translation(to);
+            walker.go(&mut sim, Vector::ZERO);
+            assert!(walker.at.x < 0.7, "step {step}: in the wall, {}", walker.at);
+        }
+        for _ in 0..30 {
+            sim.bodies[door].set_next_kinematic_translation(Vector::new(0.9, 1.5, 0.0));
+            walker.go(&mut sim, Vector::ZERO);
+        }
+        assert!(walker.at.z.abs() > 0.8, "{}", walker.at);
+        assert!(walker.at.x < 0.7, "{}", walker.at);
+    }
+
+    /// A lift that comes down on a character does not press it into the floor
+    /// or keep it under itself.
+    #[test]
+    fn a_descending_lift_pushes_a_character_out_from_under_it() {
+        let mut sim = floored();
+        let mut world = World::new();
+        let lift = mover(
+            &mut sim,
+            &mut world,
+            [0.0, 3.2, 0.0],
+            Vector::new(0.6, 0.2, 0.6),
+        );
+        let start = DVec3::new(0.0, 0.92, 0.0);
+        let mut walker = character_tests::Walker::new(&mut sim, &mut world, start);
+        for step in 1..=200 {
+            // 1 m/s, down to the floor.
+            let y = (3.2 - step as f32 / 60.0).max(0.2);
+            sim.bodies[lift].set_next_kinematic_translation(Vector::new(0.0, y, 0.0));
+            walker.go(&mut sim, Vector::ZERO);
+            assert!(
+                (walker.at.y - 0.92).abs() < 0.1,
+                "step {step}: {}",
+                walker.at
+            );
+        }
+        let beside = walker.at.x.abs().max(walker.at.z.abs());
+        assert!(beside > 0.9, "{}", walker.at);
     }
 
     /// A character rides a kinematic platform whether a run has one step or
