@@ -11,9 +11,7 @@ use pulsar_treads::strides::{Build, Strides, Went};
 use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::motion::{
-    ensure_can_move, Drawn, Mirrored, Stance,
-};
+use pulsar_world_registry::pulsar_scene_model::motion::{ensure_can_move, Drawn, Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
     Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
@@ -624,16 +622,12 @@ fn take_drawn(world: &mut World, walked: &HashSet<Entity>) -> HashMap<Entity, Ve
     let mut taken = HashMap::new();
     for &object in walked {
         let piloted = world.get::<Piloted>(object).is_some();
-        match world.get_mut::<Drawn>(object) {
-            Some(mut drawn) if !piloted => {
-                let by = drawn.take();
-                if by != Default::default() {
-                    taken.insert(object, vector(by.to_array()));
-                }
-            }
-            Some(_) => {}
-            None => {
-                world.insert(object, Drawn::default());
+        if world.get::<Drawn>(object).is_none() {
+            world.insert(object, Drawn::default());
+        } else if !piloted {
+            let by = world.get_mut::<Drawn>(object).map(|mut drawn| drawn.take());
+            if let Some(by) = by.filter(|&by| by != Default::default()) {
+                taken.insert(object, vector(by.to_array()));
             }
         }
     }
@@ -2383,7 +2377,10 @@ mod tests {
             sim.colliders
                 .insert_with_parent(up.build(), ground, &mut sim.bodies);
         }
-        apply(&mut sim, Box::new(standing(instance, owner, [0.0, 0.95, 0.0])));
+        apply(
+            &mut sim,
+            Box::new(standing(instance, owner, [0.0, 0.95, 0.0])),
+        );
         let mut shown = [0.0; 3];
         for _ in 0..120 {
             let news = News {
