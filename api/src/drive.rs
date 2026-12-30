@@ -57,6 +57,13 @@ pub trait BodyDriver: Send + Sync {
     /// steps.
     fn members(&self, out: &mut Vec<Member>);
 
+    /// Before the drivers are asked for the pushes of a step: adds the bodies
+    /// that have to be elsewhere than the simulation has them, because
+    /// another machine says so. Every driver then finds them there.
+    fn place(&self, step: &Step, scene: &dyn StepScene, out: &mut Vec<Place>) {
+        let _ = (step, scene, out);
+    }
+
     /// Before one fixed step: adds the pushes that act during it.
     fn step(&self, step: &Step, scene: &dyn StepScene, out: &mut Vec<StepPush>);
 }
@@ -99,6 +106,13 @@ pub trait StepScene: Sync {
     fn frame_gravity(&self, object: Entity) -> Option<Vec3> {
         let _ = object;
         None
+    }
+
+    /// Whether `object`'s body goes through the world by itself: no joint
+    /// holds it to another one, and it is in no physics grid. Only of such a
+    /// body do two machines that simulate it apart agree where it is.
+    fn is_free(&self, object: Entity) -> bool {
+        self.frame_gravity(object).is_none()
     }
 
     /// The layers named in `names`, as
@@ -210,6 +224,21 @@ impl StepPush {
     pub fn waking(self, wake: bool) -> Self {
         Self { wake, ..self }
     }
+}
+
+/// Where a body is from now on, and how it moves there. One that is not
+/// [`Motion::Dynamic`] stays where it is, and so does one that is told
+/// something that is not a number.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// The object with the body: one of the driver's own members.
+    pub object: Entity,
+    /// As [`BodyState::position`] and [`BodyState::rotation`].
+    pub position: DVec3,
+    pub rotation: Quat,
+    /// As [`BodyState::linear`] and [`BodyState::angular`].
+    pub linear: Vec3,
+    pub angular: Vec3,
 }
 
 /// A driver at work, on one of the entities of the plugin that drives. An
