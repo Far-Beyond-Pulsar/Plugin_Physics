@@ -138,6 +138,8 @@ struct Around {
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
     waters: Liquids,
+    /// Where one place leads to another.
+    passages: Vec<pulsar_solids::Passage>,
     /// Snow, mud and sand that feet sink in.
     soft: SoftGrounds,
 }
@@ -171,6 +173,7 @@ struct Outbox {
     events: Vec<PhysEvent>,
     /// Never trimmed: each start is counted against its end.
     contacts: Vec<ContactChange>,
+    crossings: Vec<pulsar_solids::Crossing>,
 }
 
 #[derive(Default)]
@@ -437,6 +440,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
                 sim.soft = around.soft;
+                sim.passages = around.passages;
             }
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
@@ -514,6 +518,9 @@ fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq
     );
     outbox.events.extend(output.events);
     outbox.contacts.extend(output.contacts);
+    outbox.crossings.extend(output.crossings);
+    let excess = outbox.crossings.len().saturating_sub(MAX_PENDING_EVENTS);
+    outbox.crossings.drain(..excess);
     let excess = outbox.events.len().saturating_sub(MAX_PENDING_EVENTS);
     outbox.events.drain(..excess);
 }
@@ -664,6 +671,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         gravity,
         waters: Liquids::with_waves(world),
         soft: SoftGrounds::of(world),
+        passages: pulsar_solids::passages(world),
     };
 
     let PhysicsSession {
@@ -994,6 +1002,9 @@ fn apply(
         physics_events::publish(events, ids, event);
     }
     events.report_contacts(PRODUCER, &finished.contacts);
+    for crossing in &finished.crossings {
+        pulsar_solids::crossed(world, events, crossing);
+    }
 }
 
 /// Where the ground of each object is.
@@ -2053,6 +2064,45 @@ mod tests {
                 .get::<CharacterControllerComponent>(controller)
                 .unwrap()
                 .grounded
+        );
+    }
+
+    /// `launch` throws a standing controller into the air and along until it
+    /// lands, and `teleport` puts it somewhere else with no speed left.
+    #[test]
+    fn a_character_controller_is_launched_and_teleported() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        let hero = object(&mut world, [0.0, 1.45, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        run(&mut world, &mut state, &hub, 0.5);
+        let ask = |world: &mut World, method: &str, [x, y, z]: [f32; 3]| {
+            let cid = pulsar_scenedb::component_id::<CharacterControllerComponent>();
+            let mut args: Vec<Box<dyn std::any::Any>> = vec![Box::new(x), Box::new(y), Box::new(z)];
+            world
+                .call_component_method(controller, cid, method, &mut args)
+                .unwrap();
+        };
+        ask(&mut world, "launch", [3.0, 6.0, 0.0]);
+        run(&mut world, &mut state, &hub, 0.3);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(t[1] > 2.0 && t[0] > 0.5, "thrown up and along: {t:?}");
+        run(&mut world, &mut state, &hub, 2.0);
+        let landed = world.get::<Transform>(hero).unwrap().load().position;
+        run(&mut world, &mut state, &hub, 0.5);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(
+            (t[0] - landed[0]).abs() < 0.01,
+            "stops where it lands: {t:?}"
+        );
+
+        ask(&mut world, "teleport", [-4.0, 1.45, 2.0]);
+        run(&mut world, &mut state, &hub, 0.5);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(
+            (t[0] + 4.0).abs() < 0.05 && (t[2] - 2.0).abs() < 0.05,
+            "put there: {t:?}"
         );
     }
 

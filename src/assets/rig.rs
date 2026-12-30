@@ -17,6 +17,7 @@ pub type RigIssue = Issue<()>;
 
 impl Asset for SkeletalPhysicsAsset {
     const KIND: &'static str = "skeletal physics asset";
+    const FORMAT_VERSION: u32 = SCHEMA_VERSION;
 
     const SHARED_FIELDS: &'static [&'static str] =
         &["version", "skeletal_mesh", "bodies/**", "constraints/**"];

@@ -43,6 +43,7 @@ use crate::groups::Layers;
 use crate::holds::Holds;
 use crate::loose::Loose;
 use crate::math::{array, single, vector, At};
+use crate::passages;
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
@@ -207,6 +208,8 @@ pub struct Sim {
     pub held: HashSet<RigidBodyHandle>,
     /// The physics grids, and what is in them.
     pub grids: Grids,
+    /// Where one place leads to another, as of the last submission.
+    pub passages: Vec<pulsar_solids::Passage>,
     /// The objects without a body that something moves.
     pub carriers: Carriers,
     /// The scene's gravity, as of the last submission.
@@ -276,6 +279,7 @@ impl Default for Sim {
             held: HashSet::new(),
             space: Space::default(),
             grids: Grids::default(),
+            passages: Vec::new(),
             carriers: Carriers::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
@@ -894,6 +898,7 @@ impl Sim {
             Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
             holds.go_along(self, step_seconds);
+            let starts = passages::starts(self);
             self.pipeline.step(
                 gravity,
                 &self.params,
@@ -909,6 +914,7 @@ impl Sim {
                 &self.collector,
             );
             self.steps += 1;
+            passages::cross(self, starts, &mut out);
             if self.space.has_grids() {
                 grids::push_back(self, step_seconds);
                 grids::follow(self, 0.0);
