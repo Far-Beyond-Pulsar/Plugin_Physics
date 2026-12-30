@@ -3,8 +3,8 @@
 //! Colliders". Rebuilt when something that is drawn changes.
 //!
 //! Shapes are placed as the simulation places them: by the object's own
-//! `Transform` (its world pose while a physics grid is in the level), without
-//! its scale.
+//! `Transform` (its world pose while a physics grid is in the level), and as
+//! large as it simulates them.
 
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::{PI, TAU};
@@ -14,7 +14,7 @@ use glam::{DVec3, Quat, Vec3};
 use physics_api::collider::{ColliderShape as Placed, Description};
 use physics_api::world::Shape;
 use pulsar_scenedb::{ChangeCursor, ChangeRead, Component, ComponentChange, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::attachments::{ComponentOwner, enabled_components};
+use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::shown::is_shown;
 use pulsar_world_registry::pulsar_scene_model::{Name, Parent, Selected, Transform, Visibility};
@@ -259,7 +259,10 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
             continue;
         };
         let description: Description = collider.description();
-        let Some(placed) = description.placed() else {
+        let scale = world
+            .get::<Transform>(owner)
+            .map_or([1.0; 3], |transform| transform.load().scale);
+        let Some(placed) = description.placed(scale) else {
             continue;
         };
         let plain = if collider.is_trigger { TRIGGER } else { SOLID };
@@ -273,15 +276,10 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
             Placed::Shown { hull } => geometry
                 .get(&owner)
                 .map_or_else(Vec::new, |geometry| geometry_edges(geometry, hull)),
-            Placed::File { hull } => {
-                let scale = world
-                    .get::<Transform>(owner)
-                    .map_or([1.0; 3], |transform| transform.load().scale);
-                file_edges(&description.mesh, hull, scale, &mut lines.1)
-                    .into_iter()
-                    .map(|edge| edge.map(|p| placed.position + placed.rotation * p))
-                    .collect()
-            }
+            Placed::File { hull } => file_edges(&description.mesh, hull, scale, &mut lines.1)
+                .into_iter()
+                .map(|edge| edge.map(|p| placed.position + placed.rotation * p))
+                .collect(),
         };
         for [from, to] in shape {
             lines.segment(frame.point(from), frame.point(to), color);
@@ -492,8 +490,8 @@ pub(crate) fn new_lines(world: &World) -> Box<dyn EditorLines> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pulsar_world_registry::pulsar_scene_model::TransformValue;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
+    use pulsar_world_registry::pulsar_scene_model::TransformValue;
 
     fn object(world: &mut World, position: [f64; 3], selected: bool) -> Entity {
         let object = world.spawn();
@@ -581,6 +579,24 @@ mod tests {
         world.remove::<Selected>(chosen);
         let drawn = lines.update(&world, false).expect("deselected");
         assert!(drawn.is_empty());
+    }
+
+    /// A collider is drawn as large as it is simulated, and again when its
+    /// object is scaled.
+    #[test]
+    fn a_collider_that_scales_with_its_object_is_drawn_so() {
+        let mut world = World::new();
+        let chosen = object(&mut world, [0.0; 3], true);
+        let mut collider = ColliderComponent::default();
+        collider.scale_with_object = true;
+        attach(&mut world, chosen, collider);
+        let mut lines = PhysicsLines::new(&world);
+        let drawn = lines.update(&world, false).expect("first poll draws");
+        assert!((bounds(&drawn, SELECTED).1 - Vec3::splat(0.5)).length() < 1e-4);
+        world.get_mut::<Transform>(chosen).unwrap().get_mut().scale = [2.0, 4.0, 6.0];
+        let drawn = lines.update(&world, false).expect("its object was scaled");
+        let high = bounds(&drawn, SELECTED).1;
+        assert!((high - Vec3::new(1.0, 2.0, 3.0)).length() < 1e-4, "{high}");
     }
 
     #[test]

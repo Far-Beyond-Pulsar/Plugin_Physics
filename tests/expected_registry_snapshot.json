@@ -815,6 +815,12 @@
           "type": "[f32; 3]"
         },
         {
+          "name": "scale_with_object",
+          "display_name": "Scale With Object",
+          "category": "Shape",
+          "type": "bool"
+        },
+        {
           "name": "shape",
           "display_name": "Shape",
           "category": "Shape",
