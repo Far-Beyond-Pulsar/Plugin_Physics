@@ -43,6 +43,8 @@ mod holds;
 mod lifecycle;
 mod loose;
 mod math;
+#[cfg(test)]
+mod mesh_bench;
 mod motion;
 mod natives;
 #[cfg(feature = "gpu")]
@@ -58,8 +60,6 @@ mod settings;
 mod sim;
 pub mod solids;
 mod space;
-#[cfg(test)]
-mod mesh_bench;
 #[cfg(test)]
 mod step_bench;
 mod streaming;
