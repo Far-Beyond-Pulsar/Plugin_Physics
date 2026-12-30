@@ -1781,17 +1781,11 @@ mod tests {
         let controller = attach(&mut world, hero, CharacterControllerComponent::default());
         run(&mut world, &mut state, &hub, 0.5);
         let ask = |world: &mut World, method: &str, [x, y, z]: [f32; 3]| {
-            let mut held = world
-                .get_mut::<CharacterControllerComponent>(controller)
+            let cid = pulsar_scenedb::component_id::<CharacterControllerComponent>();
+            let mut args: Vec<Box<dyn std::any::Any>> = vec![Box::new(x), Box::new(y), Box::new(z)];
+            world
+                .call_component_method(controller, cid, method, &mut args)
                 .unwrap();
-            let args: Vec<Box<dyn std::any::Any>> = vec![Box::new(x), Box::new(y), Box::new(z)];
-            let found = pulsar_reflection::REGISTRY
-                .get_methods(crate::components::CHARACTER_CONTROLLER_CLASS_NAME)
-                .unwrap()
-                .into_iter()
-                .find(|m| m.name == method)
-                .unwrap();
-            (found.caller)(&mut *held, args);
         };
         ask(&mut world, "launch", [3.0, 6.0, 0.0]);
         run(&mut world, &mut state, &hub, 0.3);
