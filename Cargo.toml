@@ -31,7 +31,6 @@ builtin = []
 editor = [
     "gpu",
     "dep:plugin_manager",
-    "dep:ui_level_editor",
     "dep:ui",
     "dep:gpui-ce",
     "dep:ui_common",
@@ -42,8 +41,6 @@ editor = [
 ]
 
 [dependencies]
-# Its World Settings fields (`ui_level_editor::extend::WorldSettingField`, with `editor`).
-ui_level_editor = { workspace = true, optional = true }
 # The plugin's descriptor and its registrations' origin.
 pulsar_plugins = { workspace = true }
 plugin_manager = { workspace = true, optional = true }
