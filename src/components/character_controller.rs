@@ -1164,6 +1164,8 @@ struct Walk {
     carried: Vector,
     /// How fast the ground it is on goes: it was taken along already.
     ground: Vector,
+    /// How far its animation takes it besides.
+    drawn: Vector,
     seconds: f32,
     /// It pushes what it walks into.
     pushes: bool,
@@ -1242,7 +1244,7 @@ fn walk(
         t.vertical += pull.dot(up) * cfg.gravity_scale * seconds;
     }
     t.fell = t.vertical;
-    let desired = (velocity + up * t.vertical) * seconds + walk.carried;
+    let desired = (velocity + up * t.vertical) * seconds + walk.carried + walk.drawn;
     let shape = t.capsule.standing(t.feet);
     let dispatcher = Sweeps;
     let here = met_by(t, group);
@@ -1451,6 +1453,7 @@ fn stay(
         velocity: Vector::ZERO,
         carried: Vector::ZERO,
         ground: Vector::ZERO,
+        drawn: Vector::ZERO,
         seconds,
         pushes: false,
     };
@@ -1511,6 +1514,7 @@ fn take(
             std::mem::replace(carried, Vector::ZERO)
         },
         ground,
+        drawn: t.stance * Vector::from(step.drawn),
         seconds: STEP_SECONDS,
         pushes: !again,
     };
@@ -1660,6 +1664,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     velocity,
                     carried: carried - lead,
                     ground,
+                    drawn: Vector::ZERO,
                     seconds,
                     pushes: true,
                 };
@@ -1956,6 +1961,8 @@ mod tests {
         sim: Sim,
         owner: Entity,
         piloted: Piloted,
+        /// How far its animation takes it in each step.
+        drawn: [f32; 3],
         /// Where it was shown after the last run.
         shown: [f64; 3],
     }
@@ -1978,6 +1985,7 @@ mod tests {
                 sim,
                 owner,
                 piloted,
+                drawn: [0.0; 3],
                 shown: at,
             }
         }
@@ -1997,6 +2005,7 @@ mod tests {
                     crouch: ask.crouch(),
                     height: if ask.crouch() { 1.2 } else { 1.8 },
                     standing_height: 1.8,
+                    drawn: self.drawn,
                 });
             }
             let news = News {
@@ -2037,6 +2046,28 @@ mod tests {
             sprint: false,
         };
         Ask::new(direction, 0.0, 0.0, held)
+    }
+
+    #[test]
+    fn what_an_animation_takes_a_piloted_controller_is_walked_on_both_machines() {
+        let start = [0.0, 0.95, 0.0];
+        let mut here = Piloting::new(start, Piloted::ahead());
+        let mut there = Piloting::new(start, Piloted::followed());
+        (here.drawn, there.drawn) = ([0.02, 0.0, 0.0], [0.02, 0.0, 0.0]);
+        let still = Ask::new([0.0; 3], 0.0, 0.0, Held::default());
+        for tick in 0..120 {
+            here.tick(still);
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            there.tick(Ask::default());
+            if let Some((number, stand)) = there.piloted.stand() {
+                assert!(!here.piloted.answer(number, stand), "at {tick}");
+            }
+        }
+        assert!((here.shown[0] - 2.4).abs() < 0.05, "{:?}", here.shown);
+        assert_eq!(here.shown, there.shown);
     }
 
     /// The player's machine and the server's play the same steps to the same
