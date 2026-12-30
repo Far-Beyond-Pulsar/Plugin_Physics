@@ -25,7 +25,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 
 | | |
 |---|---|
-| Components | `RigidBodyComponent`, `ColliderComponent`, `JointComponent`, `CharacterControllerComponent`, `ForceFieldComponent` |
+| Components | `RigidBodyComponent`, `ColliderComponent`, `JointComponent`, `CharacterControllerComponent`, `ForceFieldComponent`, `PhysicsGridComponent`, `RagdollComponent` |
 | Asset types | Physics Material (`.physmat`), Collision Layers (`.physlayers`) |
 | Editors | A Physics Material editor and a Collision Layers editor, one per asset type |
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
@@ -187,6 +187,36 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Drag`, with `strength`, `radius` and `falloff` (`Constant`, `Linear`,
 `Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
 it names (separated by commas); empty is every body.
+
+### RagdollComponent
+
+Turns the ragdoll of the object's skeletal mesh on and off. The bodies and
+joints are the mesh's `.physasset`. A mesh a `.physasset` names is otherwise
+simulated whenever the level has physics, as the file authors it.
+
+| Property | Default | What it does |
+|---|---|---|
+| `ragdoll` | off | On, the mesh has bodies. Off, it has none and shows its animation |
+| `blend_weight` | 1 | How much of the drawn pose the simulation replaces. The bodies are simulated at every weight |
+| `full_body` | on | Also simulate the bodies the asset marks `kinematic`, so the whole character falls |
+| `get_up_seconds` | 0.4 | How long the mesh takes to blend from where it lay back to its animation. 0 snaps |
+
+Scripts and Blueprints read and write each property (`set_ragdoll`,
+`set_blend_weight`, `get_ragdoll`, ...) and have `ragdoll_position`. A ragdoll turned on starts from the pose shown then, and each
+bone keeps the speed the animation was moving it at. Because the object does not
+follow its ragdoll, move it to `ragdoll_position` before turning the ragdoll off
+to get up where it fell: the blend starts where the bones lay, wherever the
+object is by then. While off, the mesh has no bone colliders. The bones never
+collide with the other colliders of their own object, so a character's capsule
+does not push its ragdoll away, and its controller walks through it.
+
+A knockdown with a get-up, as a script on the character:
+
+1. `set_ragdoll(true)`, then `physics::radial_impulse` to throw it.
+2. After a delay, `set_position(ragdoll_position)` on the object, at its own
+   height.
+3. `set_ragdoll(false)` and play a get-up Montage (`anim_play_montage`). The
+   mesh blends into it over `get_up_seconds`.
 
 ### PhysicsGridComponent
 

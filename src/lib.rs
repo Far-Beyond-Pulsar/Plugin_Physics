@@ -240,7 +240,7 @@ mod tests {
         let defs = PhysicsPlugin::default().component_definitions();
         let factories = PhysicsPlugin::default().component_factories();
         assert_eq!(defs.len(), components::definitions().len());
-        assert_eq!(defs.len(), 8);
+        assert_eq!(defs.len(), 9);
         for def in &defs {
             assert!(
                 pulsar_world_registry::component_id_for_class(&def.id).is_some(),

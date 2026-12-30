@@ -2412,6 +2412,145 @@
       ]
     },
     {
+      "name": "RagdollComponent",
+      "properties": [
+        {
+          "name": "blend_weight",
+          "display_name": "Blend Weight",
+          "category": "Ragdoll",
+          "type": "f32"
+        },
+        {
+          "name": "full_body",
+          "display_name": "Full Body",
+          "category": "Ragdoll",
+          "type": "bool"
+        },
+        {
+          "name": "get_up_seconds",
+          "display_name": "Get Up Seconds",
+          "category": "Ragdoll",
+          "type": "f32"
+        },
+        {
+          "name": "ragdoll",
+          "display_name": "Ragdoll",
+          "category": "Ragdoll",
+          "type": "bool"
+        }
+      ],
+      "methods": [
+        {
+          "name": "get_blend_weight",
+          "display_name": "Get Blend_weight",
+          "category": "Ragdoll",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_full_body",
+          "display_name": "Get Full_body",
+          "category": "Ragdoll",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_get_up_seconds",
+          "display_name": "Get Get_up_seconds",
+          "category": "Ragdoll",
+          "params": [],
+          "return_type": "f32",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_ragdoll",
+          "display_name": "Get Ragdoll",
+          "category": "Ragdoll",
+          "params": [],
+          "return_type": "bool",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_blend_weight",
+          "display_name": "Set Blend_weight",
+          "category": "Ragdoll",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_full_body",
+          "display_name": "Set Full_body",
+          "category": "Ragdoll",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_get_up_seconds",
+          "display_name": "Set Get_up_seconds",
+          "category": "Ragdoll",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_ragdoll",
+          "display_name": "Set Ragdoll",
+          "category": "Ragdoll",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        }
+      ]
+    },
+    {
       "name": "RigidBodyComponent",
       "properties": [
         {

@@ -31,7 +31,7 @@ use rapier3d::prelude::*;
 use crate::grids::volume::Volume;
 use crate::ground::is_ground;
 use crate::math::{metres, single, At};
-use crate::sim::Sim;
+use crate::sim::{ColliderInfo, Sim};
 
 /// How far from the world's origin things are simulated where they are, m.
 pub const HOME: f64 = 8192.0;
@@ -765,13 +765,35 @@ fn shift_collider(sim: &mut Sim, handle: ColliderHandle, group: Group, by: DVec3
     }
 }
 
+/// Marks the collider of a skeletal rig's bone in its `user_data`, with the
+/// rig's object in the upper half.
+const BONE: u128 = 4;
+
+/// The `user_data` of a bone's collider of `owner`'s rig.
+pub fn bone_of(owner: Entity) -> u128 {
+    BONE | u128::from(owner.bits()) << 64
+}
+
+fn is_bone(collider: &Collider) -> bool {
+    collider.user_data & BONE != 0
+}
+
+/// Whether `collider` is a bone of `owner`'s rig.
+pub fn is_bone_of(collider: &Collider, owner: Entity) -> bool {
+    is_bone(collider) && collider.user_data >> 64 == u128::from(owner.bits())
+}
+
+/// What a collider asks [`Hooks`] about.
+pub const ASKS: ActiveHooks =
+    ActiveHooks::FILTER_CONTACT_PAIRS.union(ActiveHooks::FILTER_INTERSECTION_PAIR);
+
 /// `collider` is in `group`.
 pub fn dress(collider: &mut Collider, group: Group) {
     collider.user_data = group.tag(collider.user_data);
-    // Those at home ask nobody whom they may touch.
-    let asks = ActiveHooks::FILTER_CONTACT_PAIRS | ActiveHooks::FILTER_INTERSECTION_PAIR;
+    // Those at home ask nobody whom they may touch, but for bones.
+    let ask = group != Group::HOME || is_bone(collider);
     let mut hooks = collider.active_hooks();
-    hooks.set(asks, group != Group::HOME);
+    hooks.set(ASKS, ask);
     collider.set_active_hooks(hooks);
 }
 
@@ -783,31 +805,53 @@ pub fn is_in(collider: &Collider, group: Group) -> bool {
 /// What each character stands on, of what its weight moves.
 pub type Stands = HashMap<RigidBodyHandle, RigidBodyHandle>;
 
-/// Who touches whom: things of two groups do not, and a character does not
-/// press on what it stands on. That has its weight already, and a body that
+/// Who touches whom: things of two groups do not, a rig's bones do not touch
+/// the other colliders of their object, and a character does not press on
+/// what it stands on. That has its weight already, and a body that
 /// moves by position presses as hard as it takes to go where it goes: a raft's
 /// bow would dive under it.
-pub struct Hooks<'a>(pub &'a Stands);
+pub struct Hooks<'a>(
+    pub &'a Stands,
+    pub &'a HashMap<ColliderHandle, ColliderInfo>,
+);
 
 impl Hooks<'_> {
-    fn together(context: &PairFilterContext) -> bool {
+    fn together(&self, context: &PairFilterContext) -> bool {
         let group = |handle| {
             context
                 .colliders
                 .get(handle)
                 .map(|collider: &Collider| Group::of(collider.user_data))
         };
-        group(context.collider1) == group(context.collider2)
+        group(context.collider1) == group(context.collider2) && !self.own_bone(context)
+    }
+
+    /// A bone and another collider of the same object, such as a character's
+    /// capsule, would push each other apart.
+    fn own_bone(&self, context: &PairFilterContext) -> bool {
+        let one_side = |bone: ColliderHandle, other: ColliderHandle| {
+            let (Some(bone), Some(other_shape), Some(info)) = (
+                context.colliders.get(bone),
+                context.colliders.get(other),
+                self.1.get(&other),
+            ) else {
+                return false;
+            };
+            !is_bone(other_shape) && is_bone_of(bone, info.owner)
+        };
+        one_side(context.collider1, context.collider2)
+            || one_side(context.collider2, context.collider1)
     }
 }
 
 impl PhysicsHooks for Hooks<'_> {
     fn filter_contact_pair(&self, context: &PairFilterContext) -> Option<SolverFlags> {
-        Self::together(context).then_some(SolverFlags::COMPUTE_IMPULSES)
+        self.together(context)
+            .then_some(SolverFlags::COMPUTE_IMPULSES)
     }
 
     fn filter_intersection_pair(&self, context: &PairFilterContext) -> bool {
-        Self::together(context)
+        self.together(context)
     }
 
     /// Asked for characters only.

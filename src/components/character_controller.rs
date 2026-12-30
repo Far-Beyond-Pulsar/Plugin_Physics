@@ -32,7 +32,7 @@ use crate::ground::Ride;
 use crate::groups::DEFAULT_LAYER;
 use crate::math::{metres, single, vector, At, StableMap};
 use crate::sim::{ColliderInfo, Sim};
-use crate::space::{is_in, Group};
+use crate::space::{is_bone_of, is_in, Group};
 use crate::sweep::Sweeps;
 
 /// The class name scripts and level files use.
@@ -786,7 +786,10 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
 /// What a controller in `group` can meet there.
 fn met_by(t: &Tracked, group: Group) -> impl Fn(ColliderHandle, &Collider) -> bool {
     let passed = if t.cfg.in_crowd { CROWD } else { 0 };
-    move |_, collider| is_in(collider, group) && collider.user_data & passed == 0
+    let owner = t.owner;
+    move |_, collider| {
+        is_in(collider, group) && collider.user_data & passed == 0 && !is_bone_of(collider, owner)
+    }
 }
 
 /// What stops a controller: the solid colliders its layer collides with.
@@ -802,7 +805,11 @@ fn walls<'a>(
         .get(t.collider)
         .map_or_else(InteractionGroups::all, Collider::collision_groups);
     QueryFilter {
-        predicate: (t.cfg.in_crowd || !sim.space.is_simple()).then_some(here),
+        // Its own ragdoll's bones are not in its way.
+        predicate: (t.cfg.in_crowd
+            || !sim.space.is_simple()
+            || sim.bone_owners.contains_key(&t.owner))
+        .then_some(here),
         ..QueryFilter::default()
             .exclude_rigid_body(body)
             .exclude_sensors()

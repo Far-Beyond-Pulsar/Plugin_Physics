@@ -103,6 +103,10 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             actor: Some(ActorTable::of_world::<PhysicsGridComponent>()),
             ..ClassSpec::default()
         })
+        .class::<RagdollComponent>(ClassSpec {
+            actor: Some(ActorTable::of_world::<RagdollComponent>()),
+            ..ClassSpec::default()
+        })
         .class::<legacy::PhysicsComponent>(ClassSpec::default())
         // Levels that carry it still load; nobody adds another beside
         // `RigidBodyComponent`.
