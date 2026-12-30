@@ -64,6 +64,10 @@ const MAX_PARTS: f64 = 1024.0;
 /// How long a block's collider is kept with no body near: one that turns
 /// about, or bounces, is back at once, and a collider takes long to make.
 const KEPT_SECONDS: f32 = 1.0;
+/// Of the blocks a body waits for, only so many are asked for at a time, those
+/// it comes to first: a source makes what it was asked for, and a body that
+/// turned would wait for all that lay on its old way.
+const ASKED_AT_ONCE: usize = 256;
 
 /// How close to a body, beyond what it moves in the run, ground must be known.
 const TOUCH: f64 = 0.1;
@@ -922,12 +926,27 @@ impl Ground {
             groups,
             ..
         } = self;
+        let mut loading: HashMap<RigidBodyHandle, usize> = HashMap::new();
         asked.retain(|key| {
             let (Some(source), Some(held)) = (sources.get(&key.0), blocks.get_mut(key)) else {
                 return false;
             };
+            // One that is only kept, with no body near, waits until one comes.
+            let is_next = |body| {
+                loading
+                    .get(body)
+                    .is_none_or(|&loading| loading < ASKED_AT_ONCE)
+            };
+            if !held.bodies.iter().any(is_next) {
+                return true;
+            }
             let surface = match source.source.block(key.1) {
-                Block::Loading => return true,
+                Block::Loading => {
+                    for &body in &held.bodies {
+                        *loading.entry(body).or_default() += 1;
+                    }
+                    return true;
+                }
                 Block::Open => None,
                 Block::Surface(surface) => Some(surface),
             };
@@ -1033,6 +1052,7 @@ impl Ground {
             }
         }
         let asked = std::mem::take(&mut self.asked);
+        let mut renamed = HashMap::new();
         for (key, mut held) in std::mem::take(&mut self.blocks) {
             // Bodies that share a block are near each other.
             let to = held.bodies.iter().find_map(|body| group(sim, body));
@@ -1048,7 +1068,7 @@ impl Ground {
                 }
             }
             if asked.contains(&key) {
-                self.asked.insert(new);
+                renamed.insert(key, new);
             }
             match self.blocks.entry(new) {
                 Entry::Vacant(entry) => drop(entry.insert(held)),
@@ -1064,6 +1084,10 @@ impl Ground {
                     }
                 }
             }
+        }
+        // Still in the order the bodies come to them.
+        for new in asked.order.iter().filter_map(|key| renamed.get(key)) {
+            self.asked.insert(*new);
         }
     }
 
@@ -1903,6 +1927,46 @@ pub(crate) mod tests {
         run(&mut sim, 2.0);
         let went = at(&sim, ball).x - from;
         assert!((went - 1200.0).abs() < 12.0, "{went} m in 2 s");
+    }
+
+    /// What it comes to first is asked for first, and only so much at once, also
+    /// after the body went to another group on its way.
+    #[test]
+    fn a_fast_body_asks_for_what_it_comes_to_first() {
+        let (floor, mut sim) = scene();
+        floor.0.lock().unwrap().loading = true;
+        let ball = ColliderBuilder::ball(0.5);
+        let ball = body(&mut sim, [1.0, 1.0, 1.0], [4000.0, 0.0, 0.0], ball);
+        sim.bodies[ball].set_gravity_scale(0.0, false);
+        run(&mut sim, 0.05);
+        let order = |sim: &Sim| {
+            let blocks = sim.ground.asked.order.iter();
+            blocks.map(|key| key.1 .0[0]).collect::<Vec<_>>()
+        };
+        let before = order(&sim);
+        assert!(before.len() > 2 * ASKED_AT_ONCE, "{}", before.len());
+        assert!(before.is_sorted(), "{before:?}");
+        let tagged = Group::grid(3).tag(sim.bodies[ball].user_data);
+        sim.bodies[ball].user_data = tagged;
+        let mut ground = std::mem::take(&mut sim.ground);
+        ground.regroup(&mut sim);
+        sim.ground = ground;
+        assert_eq!(order(&sim), before);
+        floor.0.lock().unwrap().loading = false;
+        floor.0.lock().unwrap().slow = true;
+        let mut ground = std::mem::take(&mut sim.ground);
+        ground.ask(&mut sim);
+        sim.ground = ground;
+        let mut made: Vec<_> = floor
+            .0
+            .lock()
+            .unwrap()
+            .made
+            .iter()
+            .map(|at| at[0])
+            .collect();
+        made.sort_unstable();
+        assert_eq!(made, before[..ASKED_AT_ONCE]);
     }
 
     /// Who leaves a place and is back at once finds its ground as it was.

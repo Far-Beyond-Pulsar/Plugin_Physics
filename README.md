@@ -466,7 +466,8 @@ A body has the blocks along the next half second of its way, asked for in parts 
 few meters: at 300 m/s that is a thin line of 150 m, where one box around it would be
 mostly ground the body never comes near. It asks for more while a quarter of a second
 is left, so they have that long to load, and asks for those it reaches first before the
-others, in every run until it has them. A source that takes time should make them in that order.
+others, 256 at a time, in every run until it has them. A source that takes time should make
+them in that order.
 A collider stays for a second after the last body left it, for one that turns about or bounces.
 
 Blocks are in their source's own frame, and hang on a few bodies that are where
