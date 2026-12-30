@@ -23,7 +23,7 @@ use rapier3d::prelude::SharedShape;
 
 use crate::components::collider_asset;
 use crate::components::*;
-use crate::hierarchy::has_body;
+use crate::hierarchy::walks;
 use crate::math::{quat_from_euler_degrees, vector};
 
 const SOLID: [f32; 4] = [0.45, 0.9, 0.45, 1.0];
@@ -234,8 +234,8 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
     let shown: Vec<(Entity, &ColliderComponent)> = drawn::<ColliderComponent>(world, all)
         .filter(|(_, collider)| collider.enabled)
         .collect();
-    // One on a body of its own object is where that is, which knows no parents.
-    let in_world = |owner| grids || !has_body(world, owner);
+    // One on a character is where that is, which knows no parents.
+    let in_world = |owner| grids || !walks(world, owner);
     // The geometry of those made from their object's, in one pass.
     let owners: HashMap<Entity, glam::DMat4> = shown
         .iter()

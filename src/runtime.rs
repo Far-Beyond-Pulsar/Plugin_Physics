@@ -69,20 +69,18 @@ use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::{Placement, Region};
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
-    local_for_entity, world_transform_of, MAX_DEPTH,
-};
-use pulsar_world_registry::pulsar_scene_model::{
-    ComponentOwner, SceneWorldExt, Transform, TransformValue,
-};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
-use crate::behavior::{behaviors, Apart, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
-use crate::components::PhysicsGridComponent;
+use crate::apart::Places;
+use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
+use crate::components::{Followers, PhysicsGridComponent};
 use crate::floating::Floating;
 use crate::ground::{Coming, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
+use crate::hierarchy::has_rigid_body;
 use crate::math::{euler_degrees_from_quat, At, StableMap};
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
@@ -203,8 +201,13 @@ struct Streams {
     fences: HashMap<Entity, u64>,
     /// What is on ground that moves.
     rides: StableMap<Entity, Riding>,
-    /// What is under a grid's object and goes its own way.
-    apart: StableMap<Entity, Apart>,
+    /// What is under another object and goes its own way.
+    apart: Places,
+    /// Who was given another parent since the last frame.
+    reparented: Vec<Entity>,
+    /// Objects whose `Transform` changed while results were applied, and not by
+    /// them (a script that hears an event): the next frame's news.
+    unread: Vec<Entity>,
     scratch: Vec<ComponentChange>,
     /// Component writes the write-back made this frame, by behavior and
     /// instance (`WriteCtx::wrote_component`); consumed by the next
@@ -586,7 +589,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         ..
     } = session;
     let ids = hub.as_ref().map(|(_, ids)| ids);
-    let (moved, rescan_all) = {
+    let (moved, mut rescan_all) = {
         profiling::profile_scope!("Physics::Moves");
         read_moves(world, streams)
     };
@@ -600,11 +603,14 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
             apply(world, events, ids, finished, streams, &moved);
         }
         go_along(world, streams, &around.solids, &moved);
-        stay_apart(world, streams, &moved);
     }
+    let carried = {
+        profiling::profile_scope!("Physics::Carry");
+        carry(world, streams, &moved, &mut rescan_all)
+    };
     let parts = {
         profiling::profile_scope!("Physics::Read");
-        read_parts(world, streams, &moved, rescan_all)
+        read_parts(world, streams, &moved, &carried, rescan_all)
     };
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
@@ -703,6 +709,46 @@ fn holds_for_geometry(world: &World, session: &mut PhysicsSession, seconds: f32)
 // SceneDB <-> messages
 // ---------------------------------------------------------------------------
 
+/// What moved in this frame, by whoever, now that the results are applied, for
+/// what is under it. Puts the bodies that go their own way under something back
+/// to where they are.
+fn carry(
+    world: &mut World,
+    streams: &mut Streams,
+    moved: &HashSet<Entity>,
+    rescan_all: &mut bool,
+) -> Vec<Entity> {
+    for &owner in moved {
+        streams.apart.remove(owner);
+    }
+    let followers = world.extension::<Mutex<Followers>>();
+    if streams.apart.is_empty() && lock(&followers).is_empty() {
+        return Vec::new();
+    }
+    let mut carried: Vec<Entity> = moved.iter().copied().collect();
+    carried.sort_unstable_by_key(|object| object.bits());
+    carried.extend(&streams.reparented);
+    if let Some(cursor) = streams.transforms.as_mut() {
+        streams.scratch.clear();
+        match world.read_changes(cursor, &mut streams.scratch) {
+            ChangeRead::Overflowed => *rescan_all = true,
+            ChangeRead::Complete => {
+                for change in &streams.scratch {
+                    let object = change.entity;
+                    let now = world.get::<Transform>(object).map(|t| t.load());
+                    if streams.self_writes.get(&object) != now.as_ref() {
+                        streams.unread.push(object);
+                    }
+                    carried.push(object);
+                }
+            }
+        }
+    }
+    let written = &mut streams.self_writes;
+    carried.extend(streams.apart.show(world, &carried, written));
+    carried
+}
+
 /// Open the journals on first use and return the objects someone other than
 /// physics moved this frame, and whether everything must be re-read.
 fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
@@ -719,6 +765,22 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
         streams.transforms = Some(world.open_change_cursor_coalesced::<Transform>());
     }
     let mut moved = HashSet::new();
+    // What goes with its parent has another one, and a grid holds what is under
+    // it.
+    streams.reparented.clear();
+    if let Some(cursor) = streams.parents.as_mut() {
+        streams.scratch.clear();
+        match world.read_changes(cursor, &mut streams.scratch) {
+            ChangeRead::Overflowed => rescan_all = true,
+            ChangeRead::Complete => {
+                let objects = streams.scratch.iter().map(|change| change.entity);
+                streams.reparented.extend(objects);
+            }
+        }
+    }
+    // A body's `Transform` says another place under another parent.
+    let bodies = streams.reparented.iter().copied();
+    moved.extend(bodies.filter(|&object| has_rigid_body(world, object)));
     let Some(cursor) = streams.transforms.as_mut() else {
         return (moved, rescan_all);
     };
@@ -726,11 +788,13 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
     match world.read_changes(cursor, &mut streams.scratch) {
         ChangeRead::Overflowed => rescan_all = true,
         ChangeRead::Complete => {
-            for change in &streams.scratch {
-                if change.kind == ComponentChangeKind::Removed {
-                    continue;
-                }
-                let entity = change.entity;
+            let changed = streams.scratch.iter();
+            let changed = changed.filter(|change| change.kind != ComponentChangeKind::Removed);
+            let unread = std::mem::take(&mut streams.unread);
+            for entity in unread
+                .into_iter()
+                .chain(changed.map(|change| change.entity))
+            {
                 let now = world.get::<Transform>(entity).map(|t| t.load());
                 if now.is_some() && streams.self_writes.get(&entity) != now.as_ref() {
                     // A character's facing is gameplay's: turning it (the view, or the body
@@ -861,48 +925,12 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
     );
 }
 
-/// Puts what is under a grid's object and not in its grid where it is in the
-/// world, now that what is above it has gone where it goes.
-fn stay_apart(world: &mut World, streams: &mut Streams, moved: &HashSet<Entity>) {
-    if streams.apart.is_empty() {
-        return;
-    }
-    streams.apart.retain(|&owner, place| {
-        !moved.contains(&owner) && crate::components::moves(world, place.component, owner)
-    });
-    let depth = |&object: &Entity| {
-        let above = std::iter::successors(world.parent_of(object), |&at| world.parent_of(at));
-        above.take(MAX_DEPTH).count()
-    };
-    // One that is under another goes after it.
-    let mut order: Vec<Entity> = streams.apart.keys().copied().collect();
-    order.sort_by_cached_key(depth);
-    for owner in order {
-        let place = &streams.apart[&owner];
-        let at = TransformValue {
-            position: place.position,
-            rotation: place.rotation,
-            ..TransformValue::default()
-        };
-        let local = local_for_entity(world, owner, at);
-        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
-            continue;
-        };
-        let mut value = transform.load();
-        (value.position, value.rotation) = (local.position, local.rotation);
-        if value != transform.load() {
-            *transform.get_mut() = value;
-            streams.self_writes.insert(owner, value);
-        }
-    }
-}
-
 /// Put what rides on one of the grounds `these` where that ground's frame has
 /// it, and forget those that have no frame or were moved.
 fn ride_along(
     world: &mut World,
     rides: &mut StableMap<Entity, Riding>,
-    apart: &mut StableMap<Entity, Apart>,
+    apart: &mut Places,
     written: &mut HashMap<Entity, TransformValue>,
     moved: &HashSet<Entity>,
     frames: &HashMap<Entity, Placement>,
@@ -921,11 +949,7 @@ fn ride_along(
         let at = ground.then(&riding.ride.at);
         let position = at.position.to_array();
         let turn = || euler_degrees_from_quat(at.rotation.as_quat().to_array());
-        if let Some(place) = apart.get_mut(&owner) {
-            place.position = position;
-            if riding.turns {
-                place.rotation = turn();
-            }
+        if apart.take_along(owner, position, riding.turns.then(turn)) {
             return true;
         }
         let Some(mut transform) = world.get_mut::<Transform>(owner) else {
@@ -948,6 +972,7 @@ fn read_parts(
     world: &mut World,
     streams: &mut Streams,
     moved: &HashSet<Entity>,
+    carried: &[Entity],
     rescan_all: bool,
 ) -> Vec<(usize, Part)> {
     // Instances whose owner link changed, for every behavior.
@@ -961,16 +986,6 @@ fn read_parts(
         }
     }
 
-    // A collider goes with what it is under, and a grid holds that.
-    let mut reparented = Vec::new();
-    if let Some(cursor) = streams.parents.as_mut() {
-        streams.scratch.clear();
-        match world.read_changes(cursor, &mut streams.scratch) {
-            ChangeRead::Overflowed => rescan = true,
-            ChangeRead::Complete => reparented.extend(streams.scratch.iter().map(|c| c.entity)),
-        }
-    }
-
     let mut parts = Vec::new();
     for (index, behavior) in behaviors().iter().enumerate() {
         let mut touched = Touched {
@@ -978,8 +993,9 @@ fn read_parts(
             changed: Vec::new(),
             removed: Vec::new(),
             relinked: &links,
-            reparented: &reparented,
+            reparented: &streams.reparented,
             moved,
+            carried,
         };
         streams.scratch.clear();
         match world.read_changes(&mut streams.components[index], &mut streams.scratch) {
@@ -2094,7 +2110,7 @@ mod tests {
             .unwrap();
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.is_empty() && !rescan);
-        assert!(read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
+        assert!(read_parts(&mut world, &mut streams, &moved, &[], rescan).is_empty());
         // Touching one component sends exactly that component.
         world
             .get_mut::<Transform>(ground)
@@ -2103,7 +2119,7 @@ mod tests {
             .position = [1.0, 0.0, 0.0];
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.contains(&ground));
-        assert!(!read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
+        assert!(!read_parts(&mut world, &mut streams, &moved, &[], rescan).is_empty());
     }
 
     #[test]

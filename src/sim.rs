@@ -30,6 +30,7 @@ use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
+use crate::borne::{self, Borne};
 use crate::carriers::{self, Carriers};
 use crate::colliders::Colliders;
 use crate::components::character_placed;
@@ -180,6 +181,8 @@ pub struct Sim {
     pub walking: HashMap<RigidBodyHandle, Vector>,
     /// The moving body under each character that weighs on one.
     pub stands: Stands,
+    /// The bodies that go where another takes them.
+    pub borne: Borne,
     /// What other plugins say is solid, near the bodies.
     pub ground: Ground,
     /// What other plugins have that moves without an object, near the bodies.
@@ -258,6 +261,7 @@ impl Default for Sim {
             steps: 0,
             walking: HashMap::new(),
             stands: Stands::new(),
+            borne: Borne::default(),
             ground: Ground::default(),
             loose: Loose::default(),
             floating: Floating::default(),
@@ -437,6 +441,7 @@ impl Sim {
                 self.colliders.touch_body(body);
             }
             self.walking.remove(&handle);
+            self.borne.forget(handle);
             self.remove_with(handle, false);
             self.mark_dirty(owner);
         }
@@ -798,6 +803,7 @@ impl Sim {
                     settle(self);
                 }
             }
+            borne::settle(self);
             self.dirty.clear();
             self.refresh = false;
             self.settle_masses();
@@ -883,7 +889,7 @@ impl Sim {
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
-                &Hooks(&self.stands, &self.collider_info),
+                &Hooks(&self.stands, &self.collider_info, &self.borne),
                 &self.collector,
             );
             self.steps += 1;

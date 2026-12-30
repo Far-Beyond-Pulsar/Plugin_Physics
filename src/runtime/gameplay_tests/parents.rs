@@ -4,14 +4,14 @@ use super::*;
 use crate::components::PhysicsGridComponent;
 use pulsar_world_registry::pulsar_scene_model::SceneWorldExt;
 
-fn under(level: &mut Level, parent: Entity, position: [f64; 3]) -> Entity {
+pub(super) fn under(level: &mut Level, parent: Entity, position: [f64; 3]) -> Entity {
     let object = level.object(position);
     level.world.reparent(object, Some(parent)).unwrap();
     object
 }
 
 /// A slab whose top is `position[1]` over `parent`.
-fn slab(level: &mut Level, parent: Entity, position: [f64; 3]) -> Entity {
+pub(super) fn slab(level: &mut Level, parent: Entity, position: [f64; 3]) -> Entity {
     let object = under(level, parent, position);
     let mut slab = cuboid([2.0, 0.5, 2.0], "Default");
     slab.center = [0.0, -0.5, 0.0];
@@ -19,18 +19,18 @@ fn slab(level: &mut Level, parent: Entity, position: [f64; 3]) -> Entity {
     object
 }
 
-fn put(level: &mut Level, object: Entity, edit: impl FnOnce(&mut TransformValue)) {
+pub(super) fn put(level: &mut Level, object: Entity, edit: impl FnOnce(&mut TransformValue)) {
     let mut transform = level.world.get_mut::<Transform>(object).unwrap();
     edit(transform.get_mut());
 }
 
 /// How high what is at `x` and `z` is.
-fn top(level: &Level, x: f64, z: f64) -> Option<f32> {
+pub(super) fn top(level: &Level, x: f64, z: f64) -> Option<f32> {
     let hit = level.ray([x, 50.0, z], [x, -50.0, z], &Filter::default());
     hit.map(|hit| 50.0 - hit.distance)
 }
 
-fn stands(level: &Level, x: f64, z: f64, height: f32) {
+pub(super) fn stands(level: &Level, x: f64, z: f64, height: f32) {
     let found = top(level, x, z);
     assert!(
         found.is_some_and(|top| close(top, height, 0.01)),
@@ -275,6 +275,7 @@ fn a_parent_at_rest_sends_nothing() {
         relinked: &[],
         reparented: &[],
         moved,
+        carried: &[],
     };
     let mut hierarchy = hierarchy.lock().unwrap();
     let still = hierarchy.follow(&level.world, &touched(&none));

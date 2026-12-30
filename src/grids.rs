@@ -244,11 +244,6 @@ impl Grids {
         known.then_some(ship)
     }
 
-    /// Whether `owner` is under a grid's object.
-    pub fn is_under(&self, owner: Entity) -> bool {
-        self.interior.contains_key(&owner)
-    }
-
     /// `body` was put somewhere by the scene: what it has for a velocity is
     /// meant where it is now.
     pub fn unsettle(&mut self, body: RigidBodyHandle) {

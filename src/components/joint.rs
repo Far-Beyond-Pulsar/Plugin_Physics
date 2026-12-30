@@ -1212,6 +1212,7 @@ mod tests {
                     relinked: &[],
                     reparented: &[],
                     moved,
+                    carried: &[],
                 },
             )
         };
