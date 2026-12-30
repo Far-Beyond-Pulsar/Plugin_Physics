@@ -1519,7 +1519,16 @@ fn follow(
     let mut went_back = orders.back_to.is_some();
     if let Some(stand) = orders.back_to {
         let now = group_of(sim, handle);
+        // On ground that moves it stands in the ground's axes, and is where that
+        // is here.
+        let ground_at = stand.frame.and_then(|frame| sim.ground.frame_at(frame));
+        let place = match &ground_at {
+            Some(ground) => ground.to_world(stand.position.into()),
+            None => stand.position.into(),
+        };
         let frame = match stand.frame {
+            Some(_) if ground_at.is_some() && !now.is_grid() => Some(now),
+            Some(_) if ground_at.is_some() => Some(sim.space.group_at(place)),
             Some(frame) => sim.grids.group_of_frame(frame),
             None if now.is_grid() => Some(sim.space.group_at(stand.position.into())),
             None => Some(now),
@@ -1535,12 +1544,16 @@ fn follow(
                 t.platform = None;
             }
             position.translation = match stand.frame {
-                Some(_) => to.from_axes(stand.position.into()),
-                None => sim.space.local(to, stand.position.into()),
+                Some(_) if ground_at.is_none() => to.from_axes(place),
+                _ => sim.space.local(to, place),
             };
             let stance = stand
                 .stance
                 .map_or(Rotation::IDENTITY, Rotation::from_array);
+            let stance = match &ground_at {
+                Some(ground) => (ground.rotation.as_quat() * stance).normalize(),
+                None => stance,
+            };
             position.rotation = (stance * t.stance.inverse() * position.rotation).normalize();
             t.stance = stance;
             pilot.velocity = stand.velocity;
@@ -1598,15 +1611,27 @@ fn follow(
             (carried, ground) = (Vector::ZERO, Vector::ZERO);
         }
         let group = group_of(sim, handle);
-        let frame = sim.grids.frame_of(group);
-        let at = match frame {
-            Some(_) => group.in_axes(position.translation),
-            None => sim.space.world(group, position.translation),
+        let grid = sim.grids.frame_of(group);
+        let ground = match grid {
+            Some(_) => None,
+            None => sim.ground.frame_under(sim, handle),
+        };
+        let (frame, at, stance) = match (grid, ground) {
+            (Some(grid), _) => (Some(grid), group.in_axes(position.translation), t.stance),
+            (None, Some((frame, ground))) => {
+                let at = sim.space.world(group, position.translation);
+                let stance = ground.rotation.as_quat().inverse() * t.stance;
+                (Some(frame), ground.to_local(at), stance.normalize())
+            }
+            (None, None) => {
+                let at = sim.space.world(group, position.translation);
+                (None, at, t.stance)
+            }
         };
         let stand = Stand {
             frame,
             position: at.to_array(),
-            stance: (t.stance != Rotation::IDENTITY).then(|| t.stance.to_array()),
+            stance: (stance != Rotation::IDENTITY).then(|| stance.to_array()),
             velocity: pilot.velocity,
             vertical: t.vertical,
             grounded: t.grounded,
@@ -2476,6 +2501,76 @@ mod tests {
         let in_ship = DVec3::from(stand.position);
         let on_screen = pulsar_solids::Placement::from(shown_ship.at).to_world(in_ship);
         assert!(on_screen.distance(here.shown.into()) < 0.01, "{on_screen}");
+    }
+
+    /// A planet flies as fast as the Earth and turns, and the player's machine
+    /// shows it 0.1 s behind the server's. Who walks and jumps on it is where the
+    /// server says, and only a shove there sets them back, half a second later.
+    /// That, and once which way they look: at first each machine takes that from
+    /// the world, and the planet is turned otherwise there.
+    #[test]
+    fn on_a_flying_planet_the_two_machines_agree() {
+        use crate::space::tests::{show, FAR, RADIUS};
+        let planet = |tick: i32| {
+            let seconds = f64::from(tick) / 60.0;
+            pulsar_solids::Placement {
+                position: FAR + DVec3::new(20_000.0, 10_000.0, -19_700.0) * seconds,
+                rotation: glam::DQuat::from_rotation_y(0.05 * seconds),
+            }
+        };
+        const BEHIND: i32 = 6;
+        const SHOVED: i32 = 400;
+        let start = DVec3::new(0.6, 0.0, 0.8) * (f64::from(RADIUS) + 1.0);
+        let on = |tick| planet(tick).to_world(start).to_array();
+        let mut here = Piloting::new(on(-BEHIND), Piloted::ahead());
+        let mut there = Piloting::new(on(0), Piloted::followed());
+        let (mut corrections, mut farthest) = (0, 0.0_f64);
+        let mut late = std::collections::VecDeque::new();
+        for tick in 0..600 {
+            show(&mut here.sim, planet(tick - BEHIND));
+            show(&mut there.sim, planet(tick));
+            here.tick(play(tick as u32));
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            if tick == SHOVED {
+                let body = there.sim.owner_body[&there.owner];
+                let mut at = *there.sim.bodies[body].position();
+                at.translation += at.rotation * Vector::Z * 0.5;
+                there.sim.bodies[body].set_position(at, true);
+            }
+            there.tick(Ask::default());
+            late.push_back(there.piloted.stand());
+            if late.len() > 30 {
+                if let Some((number, stand)) = late.pop_front().flatten() {
+                    let corrected = here.piloted.answer(number, stand);
+                    let expected = tick < 120 || tick >= SHOVED;
+                    assert!(!corrected || expected, "set back in tick {tick}");
+                    corrections += u32::from(corrected);
+                }
+            }
+            if let (Some((n, a)), Some((m, b))) = (here.piloted.stand(), there.piloted.stand()) {
+                let together = n == m
+                    && a.frame == b.frame
+                    && tick > 120
+                    && !(SHOVED..SHOVED + 40).contains(&tick);
+                if together {
+                    let apart = DVec3::from(a.position).distance(b.position.into());
+                    farthest = farthest.max(apart);
+                }
+            }
+        }
+        assert_eq!(corrections, 2);
+        assert!(farthest < 0.05, "{farthest} m apart");
+        let (_, stand) = here.piloted.stand().expect("it walked");
+        assert_eq!(stand.frame, Some(grids::frame_id("1")));
+        let height = DVec3::from(stand.position).length() - f64::from(RADIUS);
+        assert!((0.0..3.0).contains(&height), "{height} m over the ground");
+        assert!(
+            DVec3::from(stand.position).distance(start) > 3.0,
+            "it walked"
+        );
     }
 
     /// A ship flies over a piloted character that stands: taken aboard, it

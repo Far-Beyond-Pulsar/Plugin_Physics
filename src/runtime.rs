@@ -80,6 +80,7 @@ use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::{PlacedSource, Placement};
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
+use pulsar_world_registry::pulsar_scene_model::frames::RigidFrame;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{
     ComponentOwner, SceneWorldExt as _, Transform, TransformValue,
@@ -90,7 +91,7 @@ use crate::apart::Places;
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
 use crate::components::{CharacterControllerComponent, PhysicsGridComponent, RigidBodyComponent};
 use crate::floating::Floating;
-use crate::ground::{Arrivals, Coming, Ride, Sources};
+use crate::ground::{Arrivals, Coming, GroundFrame, Ride, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
 use crate::hierarchy::{goes_with_ground, has_body, walks, Followers};
@@ -664,8 +665,19 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     show_solids(world, session);
     // In this order: what broke off the ground is told of once that is.
     let solids = pulsar_solids::sources(world);
+    let mut coming = session.coming.of(&solids);
+    let grounds = coming.grounds(&solids).into_iter();
+    let is_in_frame = |ground| {
+        let mut around = std::iter::successors(Some(ground), |&at| world.parent_of(at));
+        around.any(|at| world.get::<RigidFrame>(at).is_some())
+    };
+    let frame = |ground| GroundFrame {
+        id: crate::grids::frame_id(world.stable_id_of(ground).unwrap_or_default()),
+        is_rigid: is_in_frame(ground),
+    };
+    coming.frames = grounds.map(|ground| (ground, frame(ground))).collect();
     let around = Around {
-        coming: session.coming.of(&solids),
+        coming,
         solids,
         loose: pulsar_solids::loose::sources(world),
         gravity,

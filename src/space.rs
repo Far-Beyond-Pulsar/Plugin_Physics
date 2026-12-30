@@ -892,7 +892,7 @@ impl PhysicsHooks for Hooks<'_> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use physics_api::world::{Filter, Ray};
@@ -904,9 +904,10 @@ mod tests {
     };
 
     use super::*;
+    use crate::ground::{Arrivals, GroundFrame};
 
-    const FAR: DVec3 = DVec3::new(3.0e6, -2.0e6, 1.0e6);
-    const RADIUS: f32 = 600.0;
+    pub(crate) const FAR: DVec3 = DVec3::new(3.0e6, -2.0e6, 1.0e6);
+    pub(crate) const RADIUS: f32 = 600.0;
 
     fn run(sim: &mut Sim, seconds: f32) {
         for _ in 0..(seconds * 60.0) as usize {
@@ -1006,7 +1007,7 @@ mod tests {
     }
 
     /// The round world is at `at`, in a level without gravity of its own.
-    fn show(sim: &mut Sim, at: Placement) {
+    pub(crate) fn show(sim: &mut Sim, at: Placement) {
         show_all(sim, &[at]);
     }
 
@@ -1033,7 +1034,22 @@ mod tests {
             ("round", PlacedSource { id, of, source })
         };
         let sources = (1..).zip(worlds).map(source).collect();
-        sim.ground.show(sources, Default::default());
+        let frame = |id: u64| {
+            let is_rigid = true;
+            let id_there = crate::grids::frame_id(&id.to_string());
+            (
+                object(id),
+                GroundFrame {
+                    id: id_there,
+                    is_rigid,
+                },
+            )
+        };
+        let coming = Arrivals {
+            frames: (1..=worlds.len() as u64).map(frame).collect(),
+            ..Default::default()
+        };
+        sim.ground.show(sources, coming);
     }
 
     fn planet() -> Sim {
