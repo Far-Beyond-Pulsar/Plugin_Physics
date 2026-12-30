@@ -179,6 +179,14 @@ hinges), spring stiffness/damping/rest length and `collide_connected`.
 `break_force` removes the joint when its load exceeds it. A joint waits
 until both bodies exist and connects as soon as they do.
 
+A hinge or slider has a motor (`motor`: off, velocity or position) with a
+target and a `motor_strength`, the most it pushes with. Scripts and
+Blueprints use `drive_motor`, `move_motor`, `stop_motor`, `break_joint`,
+`reconnect_joint` and `is_broken`. Whether a joint is broken is its `broken`
+property, which is saved with the game: a broken joint stays broken after a
+load, and after its component is disabled and enabled. `reconnect_joint`,
+unsetting `broken` or editing the joint joins it again.
+
 ### CharacterControllerComponent
 
 A kinematic capsule mover built on Rapier's `KinematicCharacterController`:

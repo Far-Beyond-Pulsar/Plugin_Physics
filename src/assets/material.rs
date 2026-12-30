@@ -412,7 +412,7 @@ impl PhysicsMaterial {
             push(Issue::new(
                 Severity::Warning,
                 "version",
-                Message::new("Physics.Issue.NewerVersion", "Written by a newer version of the plugin (format %{version}); unknown fields are kept").with("version", self.version),
+                Message::new("Physics.Issue.NewerVersion", "Written by a newer version of the plugin (format %{version}); it is not saved over").with("version", self.version),
             ));
         }
         out
@@ -502,6 +502,7 @@ const KNOWN_KEYS: [&str; 8] = [
 
 impl Asset for PhysicsMaterial {
     const KIND: &'static str = "physics material";
+    const FORMAT_VERSION: u32 = SCHEMA_VERSION;
 
     const SHARED_FIELDS: &'static [&'static str] = &[
         "version",
