@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine_class_derive::{engine_class, world_component};
 use pulsar_reflection::Reflectable;
@@ -10,7 +11,9 @@ use pulsar_world_registry::pulsar_scene_model::Name;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
+use crate::behavior::{
+    read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
+};
 use crate::declare_events;
 use crate::grids;
 use crate::math::{vector, At, StableMap};
@@ -29,6 +32,14 @@ pub const JOINT_CLASS_NAME: &str = "JointComponent";
 /// and the row carries the load in every substep.
 const BREAKABLE_STOP_HZ: f32 = 60.0;
 
+/// How strongly a velocity motor holds its speed (1/s), and how a position
+/// motor pulls to its target: the spring of a critically damped motion at
+/// 4 Hz. Both are of the motion, whatever the bodies weigh; the motor's
+/// strength is what limits the force.
+const MOTOR_VELOCITY_DAMPING: f32 = 1000.0;
+const MOTOR_STIFFNESS: f32 = 632.0;
+const MOTOR_DAMPING: f32 = 50.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
 pub enum JointKind {
     /// Welds the bodies together.
@@ -44,9 +55,35 @@ pub enum JointKind {
     Spring,
 }
 
+/// What drives a hinge or a slider.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Reflectable, Default)]
+pub enum MotorMode {
+    /// Moves freely.
+    #[default]
+    Off,
+    /// Holds `motor_velocity`.
+    Velocity,
+    /// Goes to `motor_position` and holds it.
+    Position,
+}
+
+/// The newest break or reconnect asked of any joint. One count for all, so
+/// that a component put in the place of another never has a number the
+/// simulation heard from that one.
+static NEWEST_ORDER: AtomicU64 = AtomicU64::new(0);
+
+/// The last time a script broke or reconnected a joint.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct JointOrder {
+    /// Zero: never.
+    number: u64,
+    broken: bool,
+}
+
 #[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
 #[category("Joint", category_color = "#F4C542")]
 #[category("Limits", category_color = "#A78BFA")]
+#[category("Motor", category_color = "#F97316")]
 #[category("Spring", category_color = "#4ECDC4", default_collapsed = true)]
 #[serde(default)]
 pub struct JointComponent {
@@ -76,12 +113,37 @@ pub struct JointComponent {
     pub limit_min: f32,
     #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
     pub limit_max: f32,
+    /// What drives a hinge or a slider. Other kinds have no motor.
+    #[property(category = "Motor")]
+    pub motor: MotorMode,
+    /// The speed a velocity motor holds: degrees per second for a hinge,
+    /// metres per second for a slider. Signed as the limits are.
+    #[property(min = -100000.0, max = 100000.0, step = 1.0, category = "Motor")]
+    pub motor_velocity: f32,
+    /// Where a position motor goes: degrees for a hinge (-180 to 180), metres
+    /// for a slider. Measured as the limits are.
+    #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Motor")]
+    pub motor_position: f32,
+    /// The most the motor pushes with: newton metres for a hinge, newtons for
+    /// a slider.
+    #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Motor")]
+    pub motor_strength: f32,
     #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Spring")]
     pub stiffness: f32,
     #[property(min = 0.0, max = 1000000.0, step = 0.1, category = "Spring")]
     pub damping: f32,
     #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
     pub rest_length: f32,
+    /// Whether the joint is broken, by its load or by a script. Kept current
+    /// by the simulation.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub broken: bool,
+    /// What a script last asked. Public so that a joint can be written with
+    /// `..Default::default()`; only the joint uses it.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub order: JointOrder,
 }
 
 impl Default for JointComponent {
@@ -97,9 +159,15 @@ impl Default for JointComponent {
             limits_enabled: false,
             limit_min: -45.0,
             limit_max: 45.0,
+            motor: MotorMode::Off,
+            motor_velocity: 0.0,
+            motor_position: 0.0,
+            motor_strength: 1000.0,
             stiffness: 100.0,
             damping: 5.0,
             rest_length: 1.0,
+            broken: false,
+            order: JointOrder::default(),
         }
     }
 }
@@ -115,8 +183,9 @@ impl JointComponent {
         })
     }
 
-    /// Whether every setting is the same: a broken joint stays broken until
-    /// one changes.
+    /// Whether every setting of the joint itself is the same: a broken joint
+    /// stays broken until one changes. The motor's settings are not among
+    /// them, so driving a broken joint does not mend it.
     fn same_settings(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.connected_object == other.connected_object
@@ -147,6 +216,113 @@ impl JointComponent {
 
 #[world_component]
 impl JointComponent {}
+
+/// Change the joint component `entity`.
+fn edit(
+    world: &mut World,
+    entity: Entity,
+    change: impl FnOnce(&mut JointComponent),
+) -> Result<(), String> {
+    let mut joint = world
+        .get_mut::<JointComponent>(entity)
+        .ok_or("the object has no JointComponent")?;
+    change(&mut joint);
+    Ok(())
+}
+
+/// Turn on the motor of the joint component `entity`.
+fn drive(
+    world: &mut World,
+    entity: Entity,
+    mode: MotorMode,
+    target: f32,
+    strength: f32,
+) -> Result<(), String> {
+    let kind = world
+        .get::<JointComponent>(entity)
+        .ok_or("the object has no JointComponent")?
+        .kind;
+    if !matches!(kind, JointKind::Hinge | JointKind::Slider) {
+        return Err("only a hinge or a slider has a motor".into());
+    }
+    if !(target.is_finite() && strength.is_finite() && strength >= 0.0) {
+        return Err("a motor needs a finite target and a strength of zero or more".into());
+    }
+    edit(world, entity, |joint| {
+        joint.motor = mode;
+        joint.motor_strength = strength;
+        match mode {
+            MotorMode::Velocity => joint.motor_velocity = target,
+            MotorMode::Position => joint.motor_position = target,
+            MotorMode::Off => {}
+        }
+    })
+}
+
+/// Break or reconnect the joint component `entity`.
+fn order(world: &mut World, entity: Entity, broken: bool) -> Result<(), String> {
+    edit(world, entity, |joint| {
+        joint.broken = broken;
+        joint.order = JointOrder {
+            number: NEWEST_ORDER.fetch_add(1, Ordering::Relaxed) + 1,
+            broken,
+        };
+    })
+}
+
+// The properties have their own nodes (`set_motor`, `set_motor_velocity`), so
+// these are named apart from them.
+#[pulsar_scenedb::component_methods]
+impl JointComponent {
+    /// Turn the motor on at a speed: degrees per second for a hinge, metres
+    /// per second for a slider. `strength` is the most it pushes with (newton
+    /// metres, or newtons).
+    #[world_method(category = "Physics")]
+    fn drive_motor(
+        world: &mut World,
+        entity: Entity,
+        velocity: f32,
+        strength: f32,
+    ) -> Result<(), String> {
+        drive(world, entity, MotorMode::Velocity, velocity, strength)
+    }
+
+    /// Turn the motor on toward a position, and hold it there: degrees for a
+    /// hinge, metres for a slider. `strength` is the most it pushes with.
+    #[world_method(category = "Physics")]
+    fn move_motor(
+        world: &mut World,
+        entity: Entity,
+        position: f32,
+        strength: f32,
+    ) -> Result<(), String> {
+        drive(world, entity, MotorMode::Position, position, strength)
+    }
+
+    /// Turn the motor off: the joint moves freely.
+    #[world_method(category = "Physics")]
+    fn stop_motor(world: &mut World, entity: Entity) -> Result<(), String> {
+        edit(world, entity, |joint| joint.motor = MotorMode::Off)
+    }
+
+    /// Let go of the connected object until the joint is reconnected.
+    #[world_method(category = "Physics")]
+    fn break_joint(world: &mut World, entity: Entity) -> Result<(), String> {
+        order(world, entity, true)
+    }
+
+    /// Join again a joint that broke, by its load or by a script.
+    #[world_method(category = "Physics")]
+    fn reconnect_joint(world: &mut World, entity: Entity) -> Result<(), String> {
+        order(world, entity, false)
+    }
+
+    /// Whether the joint is broken.
+    #[reflect_method(side_effect_free, category = "Physics")]
+    fn is_broken(&self) -> bool {
+        self.broken
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Physics behavior
@@ -182,6 +358,59 @@ impl JointComponent {
         self.break_force > 0.0
             && self.limits_enabled
             && matches!(self.kind, JointKind::Hinge | JointKind::Slider)
+    }
+
+    /// Which motor is on, as far as the simulation has to be told.
+    fn motor_signature(&self) -> (u8, u32, u32) {
+        let target = match self.motor {
+            MotorMode::Off => return (0, 0, 0),
+            MotorMode::Velocity => self.motor_velocity,
+            MotorMode::Position => self.motor_position,
+        };
+        (
+            self.motor as u8,
+            target.to_bits(),
+            self.motor_strength.to_bits(),
+        )
+    }
+
+    /// Set the motor of `joint` as the settings say. Changing it keeps the
+    /// joint, and so what it has pushed with.
+    fn set_motor(&self, joint: &mut GenericJoint) {
+        let (axis, mask) = match self.kind {
+            JointKind::Hinge => (JointAxis::AngX, JointAxesMask::ANG_X),
+            JointKind::Slider => (JointAxis::LinX, JointAxesMask::LIN_X),
+            _ => return,
+        };
+        // Degrees for a hinge, as its limits are.
+        let unit = |v: f32| match self.kind {
+            JointKind::Hinge => v.to_radians(),
+            _ => v,
+        };
+        let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
+        match self.motor {
+            MotorMode::Off => {
+                joint.motor_axes.remove(mask);
+                joint.motors[axis as usize].impulse = 0.0;
+                return;
+            }
+            MotorMode::Velocity => {
+                joint.set_motor_velocity(
+                    axis,
+                    unit(finite(self.motor_velocity)),
+                    MOTOR_VELOCITY_DAMPING,
+                );
+            }
+            MotorMode::Position => {
+                joint.set_motor_position(
+                    axis,
+                    unit(finite(self.motor_position)),
+                    MOTOR_STIFFNESS,
+                    MOTOR_DAMPING,
+                );
+            }
+        }
+        joint.set_motor_max_force(axis, finite(self.motor_strength).max(0.0));
     }
 
     fn joint(&self) -> GenericJoint {
@@ -229,6 +458,7 @@ impl JointComponent {
                     .into()
             }
         };
+        self.set_motor(&mut joint);
         if self.breaks_against_a_stop() {
             joint.softness.natural_frequency = BREAKABLE_STOP_HZ;
         }
@@ -258,9 +488,15 @@ struct Wanted {
     row: Row<JointComponent>,
     connected: Option<Entity>,
     joint: Option<(ImpulseJointHandle, u64)>,
+    /// The motor the joint has ([`JointComponent::motor_signature`]).
+    motor: (u8, u32, u32),
     /// The fixed body a joint to the world holds on to.
     post: Option<RigidBodyHandle>,
     broken: bool,
+    /// The last break or reconnect it heard of ([`JointOrder`]).
+    heard: u64,
+    /// What the component was last told of `broken` and `heard`.
+    shown: (bool, u64),
     /// Where the joint to the world was last put.
     anchored: Option<[f32; 3]>,
     /// How the two bodies were turned relative to each other when they were
@@ -399,6 +635,7 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
         grids::seen_from(sim, body2, body1),
     );
     if wanted.broken {
+        disconnect(sim, wanted);
         return;
     }
     let signature = cfg.signature(body1, body2);
@@ -407,8 +644,15 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
         // The post stands on it.
         joint.local_frame2.translation = Vector::ZERO;
     }
+    let motor = cfg.motor_signature();
     if let Some((handle, current)) = wanted.joint {
         if current == signature && sim.impulse_joints.get(handle).is_some() {
+            if wanted.motor != motor {
+                if let Some(held) = sim.impulse_joints.get_mut(handle, true) {
+                    cfg.set_motor(&mut held.data);
+                }
+                wanted.motor = motor;
+            }
             return;
         }
         disconnect(sim, wanted);
@@ -425,6 +669,7 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
     joint.local_frame2.rotation = rest * joint.local_frame1.rotation;
     let handle = sim.impulse_joints.insert(body1, body2, joint, true);
     wanted.joint = Some((handle, signature));
+    wanted.motor = motor;
 }
 
 /// Bodies went into or out of physics grids: join again what is to hold on to
@@ -513,12 +758,23 @@ fn apply_rows(
                 row,
                 connected,
                 joint: None,
+                motor: (0, 0, 0),
                 post: None,
                 broken: false,
+                heard: 0,
+                shown: (false, 0),
                 anchored: None,
                 rest: None,
             },
         };
+        // The component may say something else than the simulation knows,
+        // after an edit mended the joint or a disable made it anew.
+        let order = wanted.row.cfg.order;
+        wanted.shown = (wanted.row.cfg.broken, order.number);
+        if order.number != 0 && order.number != wanted.heard {
+            wanted.heard = order.number;
+            wanted.broken = order.broken;
+        }
         connect(sim, &mut wanted);
         state.joints.insert(instance, wanted);
     }
@@ -790,6 +1046,46 @@ fn break_overloaded(sim: &mut Sim, out: &mut Output) {
     });
 }
 
+/// What the components are to show: `(joint, broken, heard)`.
+struct Shown(Vec<(Entity, bool, u64)>);
+
+/// Tell the components of the joints that broke or were mended.
+fn report(sim: &mut Sim, _part: f32, out: &mut Output) {
+    sim.with_state::<State, _>(|state, _| {
+        let mut changed = Vec::new();
+        for (&instance, wanted) in &mut state.joints {
+            let now = (wanted.broken, wanted.heard);
+            if wanted.shown != now {
+                wanted.shown = now;
+                changed.push((instance, now.0, now.1));
+            }
+        }
+        if !changed.is_empty() {
+            out.batches
+                .push(("joint", Box::new(Shown(changed)) as Part));
+        }
+    });
+}
+
+fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
+    let Ok(shown) = batch.downcast::<Shown>() else {
+        return;
+    };
+    for (instance, broken, heard) in shown.0 {
+        // A script asked for something since: the run had not heard it.
+        let stale = world
+            .get::<JointComponent>(instance)
+            .is_none_or(|joint| joint.order.number != heard || joint.broken == broken);
+        if stale {
+            continue;
+        }
+        if let Some(mut joint) = world.get_mut::<JointComponent>(instance) {
+            joint.broken = broken;
+            ctx.wrote_component("joint", instance);
+        }
+    }
+}
+
 /// The load of every step but a run's last is read before the next one.
 fn before_step(sim: &mut Sim, out: &mut Output) {
     break_overloaded(sim, out);
@@ -809,8 +1105,8 @@ inventory::submit! {
         settle: Some(settle),
         before_step: Some(before_step),
         after_steps: Some(after_steps),
-        every_run: None,
-        write_back: None,
+        every_run: Some(report),
+        write_back: Some(write_back),
     }
 }
 

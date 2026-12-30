@@ -30,6 +30,8 @@ mod behavior;
 mod borne;
 mod cadence;
 mod carriers;
+#[cfg(feature = "editor")]
+mod collider_mode;
 mod colliders;
 mod components;
 mod drivers;
@@ -54,6 +56,7 @@ mod natives;
 #[cfg(feature = "gpu")]
 mod ongoing;
 mod outline;
+mod passages;
 mod physics_events;
 mod problems;
 mod project_files;
