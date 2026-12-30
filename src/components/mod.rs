@@ -27,8 +27,10 @@ pub(crate) use character_controller::{
 pub use character_controller::{
     CharacterControllerComponent, AIRBORNE, CHARACTER_CONTROLLER_CLASS_NAME, GROUNDED,
 };
-pub(crate) use collider::any_uses_own_geometry as any_collider_uses_own_geometry;
 pub(crate) use collider::rehome as rehome_colliders;
+pub(crate) use collider::{
+    any_uses_own_geometry as any_collider_uses_own_geometry, is_made_of_shown,
+};
 pub use collider::{
     ColliderAxis, ColliderComponent, ColliderShape, ColliderShapeData, COLLIDER_CLASS_NAME,
     COLLISION_ENTER, COLLISION_EXIT, TRIGGER_ENTER, TRIGGER_EXIT,
