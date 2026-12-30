@@ -17,7 +17,9 @@ use pulsar_scenedb::{ChangeCursor, ChangeRead, Component, ComponentChange, Entit
 use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components, ComponentOwner};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::shown::is_shown;
-use pulsar_world_registry::pulsar_scene_model::{Name, Parent, Selected, Transform, Visibility};
+use pulsar_world_registry::pulsar_scene_model::{
+    Name, Parent, SceneWorldExt as _, Selected, Transform, Visibility,
+};
 use rapier3d::parry::transformation::try_convex_hull;
 use rapier3d::prelude::SharedShape;
 
@@ -376,7 +378,8 @@ fn joints(world: &World, all: bool, lines: &mut Lines) -> HashSet<Entity> {
         let Some(own) = Frame::of(world, owner) else {
             continue;
         };
-        let other = names.get(component.connected_object.as_str()).copied();
+        let to = component.connected_object.as_str();
+        let other = world.entity_for(to).or_else(|| names.get(to).copied());
         connected.extend(other);
         let other = other.and_then(|other| Frame::of(world, other));
         joint(own, other, component, lines);

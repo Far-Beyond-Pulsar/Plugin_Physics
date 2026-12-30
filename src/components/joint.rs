@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use engine_class_derive::{engine_class, world_component};
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::Name;
+use pulsar_world_registry::pulsar_scene_model::{Name, SceneWorldExt as _};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -52,7 +52,7 @@ pub enum JointKind {
 pub struct JointComponent {
     #[property(category = "Joint")]
     pub kind: JointKind,
-    /// Name of the object this joint connects to. Empty: the world.
+    /// The object this joint connects to, by id or name. Empty: the world.
     #[property(category = "Joint")]
     pub connected_object: String,
     /// Anchor on this object, in its space.
@@ -301,7 +301,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
                 world.remove::<Named>(row.instance);
                 continue;
             }
-            let found = names.get(name).copied();
+            let found = world.entity_for(name).or_else(|| names.get(name).copied());
             if let Some(other) = found {
                 connected.insert(row.instance, other);
             }
@@ -337,7 +337,10 @@ fn retarget(world: &mut World, moved: &HashSet<Entity>) -> Vec<(Entity, Entity)>
         let other = moved
             .iter()
             .copied()
-            .filter(|&e| world.get::<Name>(e).is_some_and(|n| n.0 == name))
+            .filter(|&e| {
+                world.get::<Name>(e).is_some_and(|n| n.0 == name)
+                    || world.stable_id_of(e) == Some(name.as_str())
+            })
             .min_by_key(|e| e.bits());
         if let Some(other) = other {
             let named = Named {
@@ -827,6 +830,57 @@ mod tests {
         j.limit_min = 30.0;
         j.limit_max = -10.0;
         assert_eq!(j.limits(), Some((-10.0, 30.0)));
+    }
+
+    /// A copy has the name of what it was copied from, but its own id. It may
+    /// also arrive after the joint.
+    #[test]
+    fn a_joint_finds_its_object_by_id_before_name() {
+        use pulsar_world_registry::pulsar_scene_model::StableId;
+
+        let mut world = World::new();
+        let frame = |world: &mut World, id: &str| {
+            let entity = world.spawn();
+            world.insert(entity, StableId(id.into()));
+            world.insert(entity, Name("Frame".into()));
+            entity
+        };
+        let joint = |world: &mut World, to: &str| {
+            let door = world.spawn();
+            let joint = JointComponent {
+                connected_object: to.into(),
+                ..Default::default()
+            };
+            pulsar_world_registry::instances::attach_value(world, door, joint).unwrap()
+        };
+        let first = frame(&mut world, "first");
+        let copy = frame(&mut world, "copy");
+        let [to_first, to_copy] = ["first", "copy"].map(|to| joint(&mut world, to));
+        let to_late = joint(&mut world, "late");
+
+        let none = HashSet::new();
+        let mut touched = Touched {
+            rescan: true,
+            changed: Vec::new(),
+            removed: Vec::new(),
+            relinked: &[],
+            reparented: &[],
+            moved: &none,
+            carried: &[],
+        };
+        let part = read(&mut world, &touched).unwrap();
+        let connected = part.downcast::<JointPart>().unwrap().connected;
+        assert_eq!(connected.get(&to_first), Some(&first));
+        assert_eq!(connected.get(&to_copy), Some(&copy));
+        assert_eq!(connected.get(&to_late), None);
+
+        let late = frame(&mut world, "late");
+        let moved = HashSet::from([late]);
+        touched.rescan = false;
+        touched.moved = &moved;
+        let part = read(&mut world, &touched).unwrap();
+        let retargets = part.downcast::<JointPart>().unwrap().retargets;
+        assert_eq!(retargets, [(to_late, late)]);
     }
 
     /// A lamp that hangs from its ship inside a physics grid hangs from the
