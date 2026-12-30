@@ -43,9 +43,31 @@ use crate::sim::{ColliderInfo, Sim};
 use crate::space::{Group, Space, NEAR};
 
 /// The seconds of its motion for which a body's blocks are asked in advance,
-/// and the metres around it beyond that.
-const AHEAD_SECONDS: f32 = 0.25;
+/// and the metres around it beyond that. They are asked for again once those
+/// it has last for no more than `RENEWED_SECONDS`: what is new then has that
+/// long to load before the body is there.
+const AHEAD_SECONDS: f32 = 0.5;
+const RENEWED_SECONDS: f32 = 0.25;
 const AROUND: f64 = 1.0;
+
+/// How long the parts are, in metres, that a way ahead is asked for in. The way
+/// of a fast body is long and thin: one box around it is mostly ground that it
+/// never comes near, and grows with the cube of its speed. A body larger than
+/// this has parts as long as itself.
+const PART: f64 = 4.0;
+/// How long they are where a way is held against those: none is then partly in
+/// one and partly in the next.
+const CHECKED: f64 = 0.5;
+/// The most parts of one way.
+const MAX_PARTS: f64 = 1024.0;
+
+/// How long a block's collider is kept with no body near: one that turns
+/// about, or bounces, is back at once, and a collider takes long to make.
+const KEPT_SECONDS: f32 = 1.0;
+/// Of the blocks a body waits for, only so many are asked for at a time, those
+/// it comes to first: a source makes what it was asked for, and a body that
+/// turned would wait for all that lay on its old way.
+const ASKED_AT_ONCE: usize = 256;
 
 /// How close to a body, beyond what it moves in the run, ground must be known.
 const TOUCH: f64 = 0.1;
@@ -124,6 +146,8 @@ struct Held {
     bodies: StableSet<RigidBodyHandle>,
     /// Its surface has been answered once since the last of them came.
     known: bool,
+    /// Seconds since a body was near.
+    left: f32,
 }
 
 /// The body a part of a source hangs on, in the middle of that part: its
@@ -136,9 +160,53 @@ struct Anchor {
 
 /// The blocks of one source around a body.
 struct Near {
-    /// Where they were asked for, in the source's frame.
-    region: Region,
+    /// Where they were asked for, in the source's frame. Nowhere: they are to
+    /// be asked for again.
+    parts: Vec<Region>,
     blocks: Vec<BlockId>,
+}
+
+/// Blocks to ask for, in that order: a source makes those first that it is
+/// asked for first.
+#[derive(Default)]
+struct Asked {
+    blocks: StableSet<Key>,
+    /// Those and some that are not to be asked for any more.
+    order: Vec<Key>,
+}
+
+impl Asked {
+    fn contains(&self, key: &Key) -> bool {
+        self.blocks.contains(key)
+    }
+
+    fn insert(&mut self, key: Key) {
+        if self.blocks.insert(key) {
+            self.order.push(key);
+        }
+    }
+
+    fn remove(&mut self, key: &Key) {
+        self.blocks.remove(key);
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &Key> {
+        self.blocks.iter()
+    }
+
+    /// Goes on with those that `asks` says are still to be asked for.
+    fn retain(&mut self, mut asks: impl FnMut(&Key) -> bool) {
+        let blocks = &mut self.blocks;
+        // One that was taken out and put in again is there twice.
+        self.order.retain(|key| blocks.remove(key) && asks(key));
+        blocks.extend(&self.order);
+    }
+
+    /// Asks for `first` before the others.
+    fn put_first(&mut self, mut first: Vec<Key>) {
+        first.append(&mut self.order);
+        self.order = first;
+    }
 }
 
 /// The ground around a session's bodies.
@@ -155,7 +223,7 @@ pub struct Ground {
     anchors: StableMap<Part, Anchor>,
     near: HashMap<(RigidBodyHandle, u32), Near>,
     /// Blocks to ask for: new ones and changed ones.
-    asked: StableSet<Key>,
+    asked: Asked,
     /// What it collides with: ground is on the default layer.
     groups: InteractionGroups,
     /// How long each body has waited for a block.
@@ -277,18 +345,54 @@ impl Mover {
         )
     }
 
-    /// Where it may be on ground that goes by `motion` within `seconds`.
-    fn reach(&self, motion: &Motion, seconds: f32) -> Region {
+    /// Its way over ground that goes by `motion` within `seconds`.
+    fn way(&self, motion: &Motion, seconds: f32) -> Way {
         let seconds = f64::from(seconds);
         let moves = self.velocity * seconds;
         let then = Region {
             min: self.bounds.min + moves,
             max: self.bounds.max + moves,
         };
-        joined(
-            motion.now().around(&self.bounds),
-            motion.after(seconds).around(&then),
-        )
+        Way {
+            from: motion.now().around(&self.bounds),
+            to: motion.after(seconds).around(&then),
+        }
+    }
+}
+
+/// The way of a body over ground, in the ground's frame.
+struct Way {
+    from: Region,
+    to: Region,
+}
+
+impl Way {
+    /// Boxes along it, one after the other, that hold it together with `around`
+    /// metres of what is beside it. Each has about `long` metres of it.
+    fn parts(&self, long: f64, around: f64) -> impl Iterator<Item = Region> + '_ {
+        let moves = [self.to.min - self.from.min, self.to.max - self.from.max];
+        let goes = moves.map(|by| by.length()).into_iter().fold(0.0, f64::max);
+        let count = (goes / long).ceil().clamp(1.0, MAX_PARTS);
+        let at = move |share: f64| Region {
+            min: self.from.min + moves[0] * share,
+            max: self.from.max + moves[1] * share,
+        };
+        (0..count as u32).map(move |n| {
+            let [starts, ends] = [n, n + 1].map(|n| at(f64::from(n) / count));
+            grown(joined(starts, ends), around)
+        })
+    }
+
+    /// The parts to ask for.
+    fn asked(&self) -> Vec<Region> {
+        let size = (self.from.max - self.from.min).max_element();
+        self.parts(PART.max(size), AROUND).collect()
+    }
+
+    /// Whether `asked` has all of it.
+    fn is_in(&self, asked: &[Region]) -> bool {
+        self.parts(CHECKED, TOUCH)
+            .all(|part| asked.iter().any(|asked| asked.holds(&part)))
     }
 }
 
@@ -581,7 +685,7 @@ impl Ground {
         self.dress(sim);
         self.hear_changes();
         self.follow(sim, seconds);
-        self.drop_unused(sim);
+        self.drop_unused(sim, long);
         self.ask(sim);
         self.anchors.retain(|_, anchor| {
             let used = anchor.blocks > 0;
@@ -641,7 +745,7 @@ impl Ground {
             // Its blocks may be elsewhere now.
             if changed.iter().any(|region| !region.min.is_finite()) {
                 for (_, near) in self.near.iter_mut().filter(|((_, of), _)| *of == at) {
-                    near.region = NOWHERE;
+                    near.parts.clear();
                 }
             }
         }
@@ -661,6 +765,7 @@ impl Ground {
             self.leave(sim, near);
         }
         let mut found = Vec::new();
+        let mut first = Vec::new();
         for (handle, body) in sim.bodies.iter() {
             if !needs_ground(sim, handle) {
                 continue;
@@ -670,7 +775,7 @@ impl Ground {
                 source.there
                     && (!body.is_sleeping()
                         || source.motion.moves()
-                        || near.is_none_or(|near| near.region == NOWHERE))
+                        || near.is_none_or(|near| near.parts.is_empty()))
             };
             let sources: Vec<u32> = self
                 .sources
@@ -689,18 +794,23 @@ impl Ground {
                     continue;
                 };
                 let source = &self.sources[&at];
-                let now = mover.reach(&source.motion, seconds);
+                let now = mover.way(&source.motion, seconds.max(RENEWED_SECONDS));
                 if self
                     .near
                     .get(&near)
-                    .is_some_and(|near| near.region.holds(&grown(now, TOUCH)))
+                    .is_some_and(|near| now.is_in(&near.parts))
                 {
                     continue;
                 }
-                let ahead = mover.reach(&source.motion, seconds.max(AHEAD_SECONDS));
-                let region = grown(ahead, AROUND);
+                let ahead = mover.way(&source.motion, seconds.max(AHEAD_SECONDS));
+                let parts = ahead.asked();
                 found.clear();
-                source.source.blocks(&region, &mut found);
+                for part in &parts {
+                    source.source.blocks(part, &mut found);
+                }
+                // One may be in several.
+                let mut kept = HashSet::with_capacity(found.len());
+                found.retain(|&(id, _)| kept.insert(id));
                 let group = Group::of(body.user_data);
                 for &(id, bounds) in &found {
                     let key = (at, id, group);
@@ -712,8 +822,12 @@ impl Ground {
                             collider: None,
                             bodies: StableSet::default(),
                             known: false,
+                            left: 0.0,
                         }
                     });
+                    if self.asked.contains(&key) {
+                        first.push(key);
+                    }
                     held.bounds = bounds;
                     // Ground that changed is not as it was for a body that
                     // comes to it: it may be what broke off there.
@@ -722,8 +836,7 @@ impl Ground {
                     }
                 }
                 let blocks: Vec<_> = found.iter().map(|&(id, _)| id).collect();
-                let kept: HashSet<_> = blocks.iter().copied().collect();
-                if let Some(old) = self.near.insert(near, Near { region, blocks }) {
+                if let Some(old) = self.near.insert(near, Near { parts, blocks }) {
                     for id in old.blocks.iter().filter(|id| !kept.contains(*id)) {
                         if let Some(held) = self.blocks.get_mut(&(at, *id, group)) {
                             held.bodies.remove(&handle);
@@ -732,6 +845,8 @@ impl Ground {
                 }
             }
         }
+        // In the order a body comes to them.
+        self.asked.put_first(first);
     }
 
     /// `handle` is near no ground any more. Before its group changes.
@@ -771,7 +886,7 @@ impl Ground {
         }
     }
 
-    fn drop_unused(&mut self, sim: &mut Sim) {
+    fn drop_unused(&mut self, sim: &mut Sim, long: f32) {
         let Self {
             sources,
             blocks,
@@ -781,8 +896,16 @@ impl Ground {
         } = self;
         blocks.retain(|key, held| {
             let source_gone = !sources.contains_key(&key.0);
-            if !source_gone && !held.bodies.is_empty() {
-                return true;
+            if !source_gone {
+                held.left = if held.bodies.is_empty() {
+                    held.left + long
+                } else {
+                    0.0
+                };
+                let kept = held.collider.is_some() && held.left < KEPT_SECONDS;
+                if kept || !held.bodies.is_empty() {
+                    return true;
+                }
             }
             asked.remove(key);
             take_off(sim, anchors, key, held);
@@ -803,12 +926,27 @@ impl Ground {
             groups,
             ..
         } = self;
+        let mut loading: HashMap<RigidBodyHandle, usize> = HashMap::new();
         asked.retain(|key| {
             let (Some(source), Some(held)) = (sources.get(&key.0), blocks.get_mut(key)) else {
                 return false;
             };
+            // One that is only kept, with no body near, waits until one comes.
+            let is_next = |body| {
+                loading
+                    .get(body)
+                    .is_none_or(|&loading| loading < ASKED_AT_ONCE)
+            };
+            if !held.bodies.iter().any(is_next) {
+                return true;
+            }
             let surface = match source.source.block(key.1) {
-                Block::Loading => return true,
+                Block::Loading => {
+                    for &body in &held.bodies {
+                        *loading.entry(body).or_default() += 1;
+                    }
+                    return true;
+                }
                 Block::Open => None,
                 Block::Surface(surface) => Some(surface),
             };
@@ -869,7 +1007,9 @@ impl Ground {
         awaiting: &HashSet<RigidBodyHandle>,
     ) -> HashSet<RigidBodyHandle> {
         let mut loading = HashSet::new();
-        for key in &self.asked {
+        // Of a body over a source: what it touches in the run.
+        let mut touched: HashMap<(RigidBodyHandle, u32), Vec<Region>> = HashMap::new();
+        for key in self.asked.iter() {
             let (Some(held), Some(source)) = (self.blocks.get(key), self.sources.get(&key.0))
             else {
                 continue;
@@ -881,8 +1021,11 @@ impl Ground {
                 if awaiting.contains(&handle) || loading.contains(&handle) {
                     continue;
                 }
-                let reach = Mover::of(sim, handle).map(|m| m.reach(&source.motion, seconds));
-                if reach.is_some_and(|reach| grown(reach, TOUCH).meets(&held.bounds)) {
+                let touched = touched.entry((handle, key.0)).or_insert_with(|| {
+                    let way = Mover::of(sim, handle).map(|m| m.way(&source.motion, seconds));
+                    way.map_or(Vec::new(), |way| way.parts(PART, TOUCH).collect())
+                });
+                if touched.iter().any(|part| part.meets(&held.bounds)) {
                     loading.insert(handle);
                 }
             }
@@ -909,6 +1052,7 @@ impl Ground {
             }
         }
         let asked = std::mem::take(&mut self.asked);
+        let mut renamed = HashMap::new();
         for (key, mut held) in std::mem::take(&mut self.blocks) {
             // Bodies that share a block are near each other.
             let to = held.bodies.iter().find_map(|body| group(sim, body));
@@ -924,7 +1068,7 @@ impl Ground {
                 }
             }
             if asked.contains(&key) {
-                self.asked.insert(new);
+                renamed.insert(key, new);
             }
             match self.blocks.entry(new) {
                 Entry::Vacant(entry) => drop(entry.insert(held)),
@@ -940,6 +1084,10 @@ impl Ground {
                     }
                 }
             }
+        }
+        // Still in the order the bodies come to them.
+        for new in asked.order.iter().filter_map(|key| renamed.get(key)) {
+            self.asked.insert(*new);
         }
     }
 
@@ -1032,12 +1180,6 @@ fn take_off(sim: &mut Sim, anchors: &mut StableMap<Part, Anchor>, key: &Key, hel
         release(anchors, &(key.0, held.cell, key.2));
     }
 }
-
-/// Where no body is.
-const NOWHERE: Region = Region {
-    min: DVec3::INFINITY,
-    max: DVec3::NEG_INFINITY,
-};
 
 /// Dynamic bodies rest on ground and characters walk on it. Other kinematic
 /// bodies go where they are told.
@@ -1759,6 +1901,99 @@ pub(crate) mod tests {
                 assert_eq!(hit.component, Some(floors_owner().component));
             }
         }
+    }
+
+    /// However fast it goes, a body has the ground along its way and no other:
+    /// a box around a slanting way of 150 m would have thousands of blocks.
+    #[test]
+    fn a_fast_body_has_the_ground_along_its_way() {
+        let (_floor, mut sim) = scene();
+        let ball = || ColliderBuilder::ball(0.5).friction(0.0);
+        body(&mut sim, [1.0, 2.0, 1.0], [212.0, 0.0, 212.0], ball());
+        run(&mut sim, 1.0 / 60.0);
+        // Its way crosses 75 rows of blocks, and is some blocks wide in each.
+        let along = (300.0 * AHEAD_SECONDS / 2.0_f32.sqrt()) as usize / SIZE as usize;
+        let made = sim.ground.colliders();
+        assert!((along..along * 7).contains(&made), "{made} blocks");
+    }
+
+    /// A body never stops for ground that takes a few runs to be made, as it did
+    /// where it only asked for more at the end of what it had.
+    #[test]
+    fn a_fast_body_does_not_wait_for_ground_that_is_made_in_time() {
+        let (floor, mut sim) = scene();
+        floor.0.lock().unwrap().slow = true;
+        let ball = ColliderBuilder::ball(0.5);
+        let ball = body(&mut sim, [1.0, 50.0, 1.0], [600.0, 0.0, 0.0], ball);
+        sim.bodies[ball].set_gravity_scale(0.0, false);
+        // It is where it starts all at once.
+        run(&mut sim, 0.1);
+        let from = at(&sim, ball).x;
+        run(&mut sim, 2.0);
+        let went = at(&sim, ball).x - from;
+        assert!((went - 1200.0).abs() < 12.0, "{went} m in 2 s");
+    }
+
+    /// What it comes to first is asked for first, and only so much at once, also
+    /// after the body went to another group on its way.
+    #[test]
+    fn a_fast_body_asks_for_what_it_comes_to_first() {
+        let (floor, mut sim) = scene();
+        floor.0.lock().unwrap().loading = true;
+        let ball = ColliderBuilder::ball(0.5);
+        let ball = body(&mut sim, [1.0, 1.0, 1.0], [4000.0, 0.0, 0.0], ball);
+        sim.bodies[ball].set_gravity_scale(0.0, false);
+        run(&mut sim, 0.05);
+        let order = |sim: &Sim| {
+            let blocks = sim.ground.asked.order.iter();
+            blocks.map(|key| key.1 .0[0]).collect::<Vec<_>>()
+        };
+        let before = order(&sim);
+        assert!(before.len() > 2 * ASKED_AT_ONCE, "{}", before.len());
+        assert!(before.is_sorted(), "{before:?}");
+        let tagged = Group::grid(3).tag(sim.bodies[ball].user_data);
+        sim.bodies[ball].user_data = tagged;
+        let mut ground = std::mem::take(&mut sim.ground);
+        ground.regroup(&mut sim);
+        sim.ground = ground;
+        assert_eq!(order(&sim), before);
+        floor.0.lock().unwrap().loading = false;
+        floor.0.lock().unwrap().slow = true;
+        let mut ground = std::mem::take(&mut sim.ground);
+        ground.ask(&mut sim);
+        sim.ground = ground;
+        let mut made: Vec<_> = floor
+            .0
+            .lock()
+            .unwrap()
+            .made
+            .iter()
+            .map(|at| at[0])
+            .collect();
+        made.sort_unstable();
+        assert_eq!(made, before[..ASKED_AT_ONCE]);
+    }
+
+    /// Who leaves a place and is back at once finds its ground as it was.
+    #[test]
+    fn a_body_that_turns_about_finds_its_ground() {
+        let (floor, mut sim) = scene();
+        let ball = ColliderBuilder::ball(0.5);
+        let ball = body(&mut sim, [1.0, 0.75, 1.0], [0.0; 3], ball);
+        sim.bodies[ball].set_gravity_scale(0.0, false);
+        let mut answered = Vec::new();
+        for turn in 0..6 {
+            let speed = if turn % 2 == 0 { 100.0 } else { -100.0 };
+            sim.bodies[ball].set_linvel(vector([speed, 0.0, 0.0]), true);
+            run(&mut sim, 0.2);
+            answered.push(floor.0.lock().unwrap().answered);
+        }
+        assert_eq!(answered[1], answered[5], "{answered:?}");
+        // And it is gone a while after.
+        sim.bodies[ball].set_translation(Vector::new(5000.0, 0.75, 1.0), true);
+        sim.bodies[ball].set_linvel(Vector::ZERO, true);
+        run(&mut sim, 1.5);
+        assert!(sim.ground.colliders() < 20, "{}", sim.ground.colliders());
     }
 
     /// Time stands still for a body while the ground it is about to touch
