@@ -52,6 +52,7 @@ mod mesh_bench;
 mod motion;
 mod natives;
 #[cfg(feature = "gpu")]
+mod ongoing;
 mod outline;
 mod physics_events;
 mod problems;
