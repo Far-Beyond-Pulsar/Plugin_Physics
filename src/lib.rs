@@ -59,6 +59,8 @@ mod sim;
 pub mod solids;
 mod space;
 #[cfg(test)]
+mod mesh_bench;
+#[cfg(test)]
 mod step_bench;
 mod streaming;
 mod surfaces;
