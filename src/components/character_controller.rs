@@ -1945,6 +1945,8 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             }
             let mut offset = Vector::ZERO;
             let mut borne = DVec3::ZERO;
+            // How up was for one in the air before its move.
+            let mut turned_from = None;
             let (mut moved, mut velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
                 let carried = (carried - lead, ground);
                 let (moved, stood) = follow(
@@ -1986,6 +1988,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 )
             } else {
                 resize(sim, t, handle, &position, t.cfg.capsule());
+                turned_from = (!was_grounded).then(|| t.up());
                 // Asked in the world's axes, and in a grid from how it was
                 // shown: the grid may have turned since.
                 let wanted = asked_way(&mut t.through, vector(t.cfg.desired_velocity));
@@ -2046,6 +2049,15 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             } else {
                 ridden.reject_from_normalized(t.up()) / seconds
             };
+            // In the air its momentum does not turn with it, as it does on the
+            // way from one body to another, where up turns right over.
+            if let Some(from) = turned_from.filter(|&from| from != t.up()) {
+                if !t.grounded && !t.swimming {
+                    let velocity = from * t.vertical + ridden / seconds;
+                    t.vertical = velocity.dot(t.up());
+                    t.drift = velocity - t.up() * t.vertical;
+                }
+            }
             t.stood = anchor(sim, group_of(sim, handle), moved.translation);
             if let Some(body) = sim.bodies.get_mut(handle) {
                 body.set_next_kinematic_position(moved);
@@ -3407,5 +3419,147 @@ mod smooth_tests {
         };
         assert!((three.at(0.0, step).x - 2.0 / 3.0).abs() < 1e-6);
         assert!((three.at(1.0, step).x - 1.0).abs() < 1e-6);
+    }
+}
+
+/// Stairs, slopes and other worlds.
+#[cfg(test)]
+mod terrain_tests {
+    use super::character_tests::Walker;
+    use super::*;
+    use pulsar_gravity::{Gravity, Well};
+
+    /// A wide floor whose top is at 0.
+    fn floored() -> Sim {
+        let mut sim = Sim::with_gravity([0.0, -9.81, 0.0]);
+        let floor = ColliderBuilder::cuboid(20.0, 0.5, 20.0).translation(Vector::Y * -0.5);
+        sim.colliders.insert(floor.build(), Group::HOME);
+        sim
+    }
+
+    /// Walk toward +x for two seconds, from over the origin, at 2 m/s; where it
+    /// rested at first and where it ended.
+    fn walk_from_rest(mut sim: Sim) -> (DVec3, DVec3) {
+        let mut world = World::new();
+        let start = DVec3::new(0.0, 0.95, 0.0);
+        let mut walker = Walker::new(&mut sim, &mut world, start);
+        for _ in 0..30 {
+            walker.go(&mut sim, Vector::ZERO);
+        }
+        let rest = walker.at;
+        for _ in 0..120 {
+            walker.go(&mut sim, Vector::new(2.0, 0.0, 0.0));
+        }
+        assert!(walker.grounded, "{}", walker.at);
+        (rest, walker.at)
+    }
+
+    /// A block from x = 1 on, `height` tall.
+    fn step(sim: &mut Sim, height: f32) {
+        let block = ColliderBuilder::cuboid(5.0, height * 0.5, 5.0).translation(Vector::new(
+            6.0,
+            height * 0.5,
+            0.0,
+        ));
+        sim.colliders.insert(block.build(), Group::HOME);
+    }
+
+    #[test]
+    fn a_step_under_step_height_is_walked_up() {
+        let mut sim = floored();
+        step(&mut sim, 0.3);
+        let (rest, end) = walk_from_rest(sim);
+        assert!(end.x > 2.0, "{end}");
+        assert!((end.y - rest.y - 0.3).abs() < 0.05, "{rest} {end}");
+    }
+
+    #[test]
+    fn a_step_over_step_height_stops_the_character() {
+        let mut sim = floored();
+        step(&mut sim, 0.5);
+        let (rest, end) = walk_from_rest(sim);
+        assert!(end.x < 1.0, "{end}");
+        assert!((end.y - rest.y).abs() < 0.05, "{rest} {end}");
+    }
+
+    #[test]
+    fn stairs_are_walked_up() {
+        let mut sim = floored();
+        for (i, height) in [0.25_f32, 0.5, 0.75].into_iter().enumerate() {
+            // Treads of 0.6 m, the last one long.
+            let from = 1.0 + 0.6 * i as f32;
+            let block = ColliderBuilder::cuboid(3.0, height * 0.5, 5.0).translation(Vector::new(
+                from + 3.0,
+                height * 0.5,
+                0.0,
+            ));
+            sim.colliders.insert(block.build(), Group::HOME);
+        }
+        let (rest, end) = walk_from_rest(sim);
+        assert!(end.x > 2.8, "{end}");
+        assert!((end.y - rest.y - 0.75).abs() < 0.05, "{rest} {end}");
+    }
+
+    #[test]
+    fn a_slope_under_the_limit_is_walked_up() {
+        let mut sim = floored();
+        // 30 degrees from the floor at x = 1 up toward +x.
+        let slope = 30.0_f32.to_radians();
+        let along = Vector::new(slope.cos(), slope.sin(), 0.0);
+        let out = Vector::new(-slope.sin(), slope.cos(), 0.0);
+        let foot = Vector::new(1.0, 0.0, 0.0);
+        let ramp = ColliderBuilder::cuboid(5.0, 0.1, 5.0).position(Pose::from_parts(
+            foot + along * 5.0 - out * 0.1,
+            Rotation::from_rotation_z(slope),
+        ));
+        sim.colliders.insert(ramp.build(), Group::HOME);
+        let (rest, end) = walk_from_rest(sim);
+        assert!(end.x > 2.5, "{end}");
+        assert!(end.y - rest.y > 0.7, "{rest} {end}");
+    }
+
+    /// Two round bodies with their own gravity, 50 m apart, and between them
+    /// nothing: jumping off the one, a character lands on the other, feet first.
+    #[test]
+    fn a_character_jumps_from_one_world_to_a_nearby_one() {
+        let mut sim = Sim::default();
+        let mut world = World::new();
+        let moon = DVec3::new(0.0, 50.0, 0.0);
+        let wells = [(DVec3::ZERO, 20.0), (moon, 10.0)]
+            .map(|(centre, radius)| Well {
+                object: world.spawn(),
+                centre,
+                radius,
+                pull: 9.81,
+                reach: 200.0,
+            })
+            .to_vec();
+        sim.pull(Gravity {
+            level: DVec3::ZERO,
+            wells,
+        });
+        for (centre, radius) in [(Vector::ZERO, 20.0), (Vector::new(0.0, 50.0, 0.0), 10.0)] {
+            let ball = ColliderBuilder::ball(radius).translation(centre);
+            sim.colliders.insert(ball.build(), Group::HOME);
+        }
+        let mut walker = Walker::new(&mut sim, &mut world, DVec3::Y * 20.95);
+        for _ in 0..60 {
+            walker.go(&mut sim, Vector::ZERO);
+        }
+        assert!(walker.grounded, "{}", walker.at);
+        // Past where the two pull alike, a third of the way from the moon.
+        walker.jump(&mut sim, 10.2);
+        for _ in 0..600 {
+            walker.go(&mut sim, Vector::ZERO);
+        }
+        assert!(walker.grounded, "{}", walker.at);
+        let from_moon = walker.at.distance(moon);
+        assert!(
+            (from_moon - 10.92).abs() < 0.1,
+            "{from_moon}, {}",
+            walker.at
+        );
+        let up = walker.stance * Vector::Y;
+        assert!(up.y < -0.99, "{up}");
     }
 }
