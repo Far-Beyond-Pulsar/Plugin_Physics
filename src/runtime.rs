@@ -975,20 +975,30 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
         &frames,
         |ground| !in_grid(ground),
     );
-    for &ship in &ships {
-        if let Some(at) = world_transform_of(world, ship) {
-            frames.insert(ship, At::of(&at).into());
+    // One in another goes along with that before what is in it does.
+    let mut places: Vec<Option<TransformValue>> = Vec::new();
+    for _ in 0..=crate::grids::DEEPEST {
+        let place = |ship: &Entity| world_transform_of(world, *ship);
+        let now: Vec<_> = ships.iter().map(place).collect();
+        if now == places {
+            break;
         }
+        for (ship, at) in ships.iter().zip(&now) {
+            if let Some(at) = at {
+                frames.insert(*ship, At::of(at).into());
+            }
+        }
+        places = now;
+        ride_along(
+            world,
+            &mut streams.rides,
+            apart,
+            written,
+            moved,
+            &frames,
+            in_grid,
+        );
     }
-    ride_along(
-        world,
-        &mut streams.rides,
-        apart,
-        written,
-        moved,
-        &frames,
-        in_grid,
-    );
 }
 
 /// Put what rides on one of the grounds `these` where that ground's frame has
@@ -1323,6 +1333,39 @@ mod tests {
         }
         // The interior is the hierarchy's to move: physics does not write it.
         assert_eq!(at(&world, floor).position, [0.0, -0.5, 0.0]);
+    }
+
+    /// Through SceneDB: what is in a rover in a flying ship is shown where it is
+    /// in the rover, and not where the rover was a frame ago.
+    #[test]
+    fn what_is_in_a_grid_in_a_grid_is_shown_there() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let body = |world: &mut World, x: f64, speed: f32| {
+            let object = placed(world, [x, 0.0, 0.0], None);
+            let mut body = RigidBodyComponent::default();
+            (body.gravity_scale, body.linear_damping) = (0.0, 0.0);
+            body.linear_velocity = [speed, 0.0, 0.0];
+            attach(world, object, body);
+            object
+        };
+        // The load is the first, so nothing puts it in the right order.
+        let load = body(&mut world, 3.5, 0.0);
+        let rover = body(&mut world, 3.0, 0.0);
+        let ship = body(&mut world, 0.0, 200.0);
+        attach(&mut world, ship, grid());
+        let mut cabin = grid();
+        cabin.half_extents = [1.0; 3];
+        attach(&mut world, rover, cabin);
+        let x = |world: &World, e| world.get::<Transform>(e).unwrap().load().position[0];
+        for frame in 0..60 {
+            run(&mut world, &mut state, &hub, 1.0 / 60.0);
+            let ship = x(&world, ship);
+            let (rover, load) = (x(&world, rover) - ship, x(&world, load) - ship);
+            assert!((rover - 3.0).abs() < 1.0e-3, "frame {frame}: {rover}");
+            assert!((load - 3.5).abs() < 1.0e-3, "frame {frame}: {load}");
+        }
+        assert!(x(&world, ship) > 190.0);
     }
 
     /// A weightless box of a kilogram under `ship`, tied to the object `to` a

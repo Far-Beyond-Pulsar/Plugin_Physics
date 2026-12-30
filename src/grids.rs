@@ -24,6 +24,7 @@
 //! Grids nest: a grid whose object is in another grid moves in that one, and
 //! what something is in is the smallest volume that holds it.
 
+pub(crate) mod aboard;
 pub mod volume;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -51,7 +52,7 @@ const TURNS: f64 = 0.05;
 /// one step to the next, which rounding and hits make rough.
 const SMOOTHING: f64 = 0.1;
 /// Grids in grids past this many are not followed further out.
-const DEEPEST: usize = 8;
+pub(crate) const DEEPEST: usize = 8;
 /// What is aboard pushes back on the hull with no more inertia than this much
 /// of the hull's own, so that the two cannot swing each other up.
 const INERTIA: f32 = 0.5;
