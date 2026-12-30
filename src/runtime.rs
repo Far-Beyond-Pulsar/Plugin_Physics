@@ -1801,7 +1801,10 @@ mod tests {
         let landed = world.get::<Transform>(hero).unwrap().load().position;
         run(&mut world, &mut state, &hub, 0.5);
         let t = world.get::<Transform>(hero).unwrap().load().position;
-        assert!((t[0] - landed[0]).abs() < 0.01, "stops where it lands: {t:?}");
+        assert!(
+            (t[0] - landed[0]).abs() < 0.01,
+            "stops where it lands: {t:?}"
+        );
 
         ask(&mut world, "teleport", [-4.0, 1.45, 2.0]);
         run(&mut world, &mut state, &hub, 0.5);
