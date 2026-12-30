@@ -10,7 +10,10 @@ use pulsar_world_registry::pulsar_scene_model::Name;
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::behavior::{read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched};
+use crate::asked::Asked;
+use crate::behavior::{
+    read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
+};
 use crate::declare_events;
 use crate::grids;
 use crate::math::{vector, At, StableMap};
@@ -70,6 +73,10 @@ pub struct JointComponent {
     /// of 1 kg at rest weighs 9.81. Zero: unbreakable.
     #[property(min = 0.0, max = 1000000.0, step = 1.0, category = "Joint")]
     pub break_force: f32,
+    /// Whether the joint broke: saved with the game, and kept current by the
+    /// simulation. Unset it, or edit the joint, to join it again.
+    #[property(category = "Joint")]
+    pub broken: bool,
     #[property(category = "Limits")]
     pub limits_enabled: bool,
     #[property(min = -100000.0, max = 100000.0, step = 0.1, category = "Limits")]
@@ -82,7 +89,16 @@ pub struct JointComponent {
     pub damping: f32,
     #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
     pub rest_length: f32,
+    /// Which `broken` the simulation has. Public so that a joint can be
+    /// written with `..Default::default()`; only the joint uses it.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub asked: AskedBroken,
 }
+
+/// The last `broken` the game and the simulation agreed on ([`Asked`]).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AskedBroken(Asked<bool>);
 
 impl Default for JointComponent {
     fn default() -> Self {
@@ -94,12 +110,14 @@ impl Default for JointComponent {
             axis: [1.0, 0.0, 0.0],
             collide_connected: false,
             break_force: 0.0,
+            broken: false,
             limits_enabled: false,
             limit_min: -45.0,
             limit_max: 45.0,
             stiffness: 100.0,
             damping: 5.0,
             rest_length: 1.0,
+            asked: AskedBroken::default(),
         }
     }
 }
@@ -261,6 +279,10 @@ struct Wanted {
     /// The fixed body a joint to the world holds on to.
     post: Option<RigidBodyHandle>,
     broken: bool,
+    /// The last `broken` it heard of ([`Asked::number`]).
+    heard: u64,
+    /// What the component was last told or said `broken` is.
+    shown: bool,
     /// Where the joint to the world was last put.
     anchored: Option<[f32; 3]>,
     /// How the two bodies were turned relative to each other when they were
@@ -274,7 +296,14 @@ struct State {
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
-    let rows = read_rows::<JointComponent>(world, touched, |_| true);
+    let mut rows = read_rows::<JointComponent>(world, touched, |_| true);
+    for row in rows.iter_mut().flat_map(|rows| &mut rows.upsert) {
+        if row.cfg.asked.0.note(row.cfg.broken) {
+            if let Some(mut held) = world.get_mut::<JointComponent>(row.instance) {
+                held.asked = row.cfg.asked;
+            }
+        }
+    }
     let mut connected = HashMap::new();
     if let Some(rows) = &rows {
         for &instance in &rows.remove {
@@ -399,6 +428,7 @@ fn connect(sim: &mut Sim, wanted: &mut Wanted) {
         grids::seen_from(sim, body2, body1),
     );
     if wanted.broken {
+        disconnect(sim, wanted);
         return;
     }
     let signature = cfg.signature(body1, body2);
@@ -515,10 +545,20 @@ fn apply_rows(
                 joint: None,
                 post: None,
                 broken: false,
+                heard: 0,
+                shown: false,
                 anchored: None,
                 rest: None,
             },
         };
+        // What the game says `broken` is goes before both, as when a save is
+        // loaded.
+        wanted.shown = wanted.row.cfg.broken;
+        let number = wanted.row.cfg.asked.0.number();
+        if number != wanted.heard {
+            wanted.heard = number;
+            wanted.broken = wanted.row.cfg.broken;
+        }
         connect(sim, &mut wanted);
         state.joints.insert(instance, wanted);
     }
@@ -790,6 +830,46 @@ fn break_overloaded(sim: &mut Sim, out: &mut Output) {
     });
 }
 
+/// What the components are to show: `(joint, broken, heard)`.
+struct Shown(Vec<(Entity, bool, u64)>);
+
+/// Tell the components of the joints that broke or were joined again.
+fn report(sim: &mut Sim, _part: f32, out: &mut Output) {
+    sim.with_state::<State, _>(|state, _| {
+        let mut changed = Vec::new();
+        for (&instance, wanted) in &mut state.joints {
+            if wanted.shown != wanted.broken {
+                wanted.shown = wanted.broken;
+                changed.push((instance, wanted.broken, wanted.heard));
+            }
+        }
+        if !changed.is_empty() {
+            out.batches
+                .push(("joint", Box::new(Shown(changed)) as Part));
+        }
+    });
+}
+
+fn write_back(world: &mut World, batch: Part, ctx: &mut WriteCtx) {
+    let Ok(shown) = batch.downcast::<Shown>() else {
+        return;
+    };
+    for (instance, result, heard) in shown.0 {
+        let Some(joint) = world.get::<JointComponent>(instance) else {
+            continue;
+        };
+        let (mut broken, mut asked) = (joint.broken, joint.asked);
+        // Not over something the game set that the run had not heard.
+        if !asked.0.show(&mut broken, result, heard) {
+            continue;
+        }
+        if let Some(mut joint) = world.get_mut::<JointComponent>(instance) {
+            (joint.broken, joint.asked) = (broken, asked);
+            ctx.wrote_component("joint", instance);
+        }
+    }
+}
+
 /// The load of every step but a run's last is read before the next one.
 fn before_step(sim: &mut Sim, out: &mut Output) {
     break_overloaded(sim, out);
@@ -809,8 +889,8 @@ inventory::submit! {
         settle: Some(settle),
         before_step: Some(before_step),
         after_steps: Some(after_steps),
-        every_run: None,
-        write_back: None,
+        every_run: Some(report),
+        write_back: Some(write_back),
     }
 }
 
@@ -1149,6 +1229,34 @@ mod tests {
         cfg.break_force = 500.0;
         add(&mut sim, instance, owner, cfg, false);
         assert!(jointed(&mut sim, instance));
+    }
+
+    /// A joint that loads with `broken` set, as from a save, holds nothing,
+    /// whether it is new to the simulation or was joined already.
+    #[test]
+    fn a_joint_that_loads_broken_is_not_joined() {
+        for joined_first in [false, true] {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let at = [0.0, 5.0, 0.0];
+            cube(&mut sim, owner, at, [0.0; 3]);
+            let mut cfg = to_world(JointKind::Fixed, at, [0.0; 3]);
+            if joined_first {
+                cfg.asked.0.note(false);
+                add(&mut sim, instance, owner, cfg.clone(), false);
+                assert!(jointed(&mut sim, instance));
+            }
+            cfg.broken = true;
+            cfg.asked.0.note(true);
+            add(&mut sim, instance, owner, cfg.clone(), false);
+            assert!(!jointed(&mut sim, instance), "{joined_first}");
+            // Unset, it is joined again.
+            cfg.broken = false;
+            cfg.asked.0.note(false);
+            add(&mut sim, instance, owner, cfg, false);
+            assert!(jointed(&mut sim, instance), "{joined_first}");
+        }
     }
 
     #[test]
