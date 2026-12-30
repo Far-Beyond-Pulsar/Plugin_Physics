@@ -77,21 +77,23 @@ use pulsar_scenedb::{
 };
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
-use pulsar_solids::Placement;
+use pulsar_solids::{PlacedSource, Placement};
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform, TransformValue};
+use pulsar_world_registry::pulsar_scene_model::{
+    ComponentOwner, SceneWorldExt as _, Transform, TransformValue,
+};
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
 use crate::apart::Places;
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
-use crate::components::PhysicsGridComponent;
+use crate::components::{CharacterControllerComponent, PhysicsGridComponent, RigidBodyComponent};
 use crate::floating::Floating;
-use crate::ground::{Arrivals, Coming, Sources};
+use crate::ground::{Arrivals, Coming, Ride, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
-use crate::hierarchy::{has_body, walks, Followers};
+use crate::hierarchy::{goes_with_ground, has_body, walks, Followers};
 use crate::math::{euler_degrees_from_quat, At, StableMap};
 use crate::ongoing::Ongoing;
 use crate::physics_events::{self, EventIds};
@@ -145,6 +147,8 @@ struct Inbox {
     parts: Vec<(usize, Part)>,
     /// `parts` hold everything there is in the level.
     whole: bool,
+    /// Who was put somewhere, and where on moving ground.
+    placed: HashMap<Entity, Option<Ride>>,
     /// Impulses and forces asked for, in order.
     pushes: Vec<Pushed>,
     /// The project's settings, when they changed: how it steps and the
@@ -194,6 +198,7 @@ impl Shared {
         &self,
         parts: Vec<(usize, Part)>,
         whole: bool,
+        placed: HashMap<Entity, Option<Ride>>,
         around: Around,
         drivers: Vec<Arc<dyn BodyDriver>>,
         dt: f32,
@@ -203,6 +208,7 @@ impl Shared {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
             inbox.whole |= whole;
+            inbox.placed.extend(placed);
             inbox.pushes.extend(pushes);
             inbox.around = Some(around);
             inbox.drivers = Some(drivers);
@@ -243,6 +249,11 @@ struct Streams {
     /// `read_parts`, which skips an instance whose journal entries are all these.
     self_component_writes: Vec<(&'static str, Entity)>,
 }
+
+/// Where the ground of these objects was in the last frame, whether anything was
+/// simulated in it or not: who was put there since may be the first body. A
+/// resource of the session's scope.
+struct GroundsBefore(HashMap<Entity, Placement>);
 
 /// A session's simulation: its thread, mailboxes, the component instances
 /// that began play and the game thread's view of the journals. A resource of
@@ -362,7 +373,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, whole, pushes, around, drivers, changed, dt, handled) = {
+        let (parts, whole, placed, pushes, around, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -383,6 +394,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             (
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.whole),
+                std::mem::take(&mut inbox.placed),
                 std::mem::take(&mut inbox.pushes),
                 inbox.around.take(),
                 inbox.drivers.take(),
@@ -413,6 +425,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             shared.settled.notify_all();
             continue;
         }
+        sim.placed = placed;
         sim.pushes = pushes;
         let started = Instant::now();
         let told = !parts.is_empty() || edited;
@@ -618,13 +631,19 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if scope.resource::<PhysicsSession>().is_none() && physics_enabled(scope) && falls(world) {
         session_of(scope);
     }
+    let before = scope.remove_resource::<GroundsBefore>();
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
+        keep_grounds(scope, frames_of(&pulsar_solids::sources(world)));
         return;
     };
     show(world, session);
     if holds_for_geometry(world, session, delta_seconds) {
         // Nothing moves yet, and what pushes meanwhile must not add up.
         session.shared.handle.take_pushes(0.0);
+        // And nothing goes along before it is over.
+        if let Some(before) = before {
+            scope.insert_resource(before);
+        }
         return;
     }
     if !session
@@ -657,6 +676,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     let ids = hub.as_ref().map(|(_, ids)| ids);
     // Read before the outbox, which has all of the lost one's by then.
     let lost = shared.lost.swap(false, Ordering::AcqRel);
+    let is_first = !streams.opened;
     let (moved, mut rescan_all) = {
         profiling::profile_scope!("Physics::Moves");
         read_moves(world, streams)
@@ -688,11 +708,39 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
+    // Once it is read where they were put.
+    let grounds = OnTheWay {
+        before: before.map(|before| before.0).unwrap_or_default(),
+        now: frames_of(&around.solids),
+    };
+    let placed = if is_first {
+        let all = bodies(world);
+        go_along_at_once(world, streams, &grounds, &around.gravity, &all)
+    } else {
+        go_along_at_once(world, streams, &grounds, &around.gravity, &moved)
+    };
     let drivers = physics_api::drive::drivers(world);
-    let seq = shared.submit(parts, rescan_all, around, drivers, delta_seconds);
+    let seq = shared.submit(parts, rescan_all, placed, around, drivers, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
+    keep_grounds(scope, grounds.now);
+}
+
+fn keep_grounds(scope: &mut SessionScope, now: HashMap<Entity, Placement>) {
+    if !now.is_empty() {
+        scope.insert_resource(GroundsBefore(now));
+    }
+}
+
+/// Every object with a body that may go with its ground.
+fn bodies(world: &World) -> HashSet<Entity> {
+    let bodies = world.query::<(&RigidBodyComponent, &ComponentOwner)>();
+    let walkers = world.query::<(&CharacterControllerComponent, &ComponentOwner)>();
+    let bodies = bodies.map(|(_, (_, link))| link.entity());
+    bodies
+        .chain(walkers.map(|(_, (_, link))| link.entity()))
+        .collect()
 }
 
 /// Whether something of another plugin falls by itself.
@@ -948,16 +996,104 @@ fn apply(
     events.report_contacts(PRODUCER, &finished.contacts);
 }
 
+/// Where the ground of each object is.
+fn frames_of(solids: &Sources) -> HashMap<Entity, Placement> {
+    let of = |placed: &PlacedSource| Some((placed.of?.object, placed.source.frame()?));
+    solids.iter().filter_map(|(_, placed)| of(placed)).collect()
+}
+
+/// Where the ground of objects was in the last frame, and is in this one.
+struct OnTheWay {
+    before: HashMap<Entity, Placement>,
+    now: HashMap<Entity, Placement>,
+}
+
+impl OnTheWay {
+    fn of(&self, object: Entity) -> Option<(&Placement, &Placement)> {
+        Some((self.before.get(&object)?, self.now.get(&object)?))
+    }
+}
+
+/// What was `moved` since the last frame was put somewhere on the ground as it
+/// was then. Where that pulls it, it goes along from now on, not only once the
+/// simulation has it: ground may go far in a frame. Returns where on the ground
+/// each was put.
+fn go_along_at_once(
+    world: &mut World,
+    streams: &mut Streams,
+    grounds: &OnTheWay,
+    gravity: &Gravity,
+    moved: &HashSet<Entity>,
+) -> HashMap<Entity, Option<Ride>> {
+    let mut pull = gravity.clone();
+    for well in &mut pull.wells {
+        if let Some((before, now)) = grounds.of(well.object) {
+            well.centre = before.to_world(now.to_local(well.centre));
+        }
+    }
+    let mut placed = HashMap::new();
+    for &owner in moved {
+        if !goes_with_ground(world, owner) {
+            continue;
+        }
+        placed.insert(owner, None);
+        if world.parent_of(owner).is_some() {
+            continue;
+        }
+        let Some(at) = world.get::<Transform>(owner).map(|t| t.load()) else {
+            continue;
+        };
+        let Some(well) = pull.puller(at.position.into()) else {
+            continue;
+        };
+        let Some((before, now)) = grounds.of(well.object).filter(|(was, is)| was != is) else {
+            continue;
+        };
+        let ride = Ride {
+            ground: well.object,
+            at: before.sees(&At::of(&at).into()),
+        };
+        placed.insert(owner, Some(ride));
+        let turns = !walks(world, owner);
+        let riding = Riding { ride, turns };
+        put_along(world, &mut streams.self_writes, owner, &riding, now);
+        streams.rides.insert(owner, riding);
+    }
+    placed
+}
+
+/// Writes where `owner` is on its ground, which is at `ground`. False if it is
+/// nowhere.
+fn put_along(
+    world: &mut World,
+    written: &mut HashMap<Entity, TransformValue>,
+    owner: Entity,
+    riding: &Riding,
+    ground: &Placement,
+) -> bool {
+    let at = ground.then(&riding.ride.at);
+    let Some(mut transform) = world.get_mut::<Transform>(owner) else {
+        return false;
+    };
+    let mut value = transform.load();
+    value.position = at.position.to_array();
+    if riding.turns {
+        value.rotation = euler_degrees_from_quat(at.rotation.as_quat().to_array());
+    }
+    if value != transform.load() {
+        *transform.get_mut() = value;
+        written.insert(owner, value);
+    }
+    true
+}
+
 /// Puts what is on moving ground where it is on it now: the simulation has
 /// both a little behind the scene.
 fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &HashSet<Entity>) {
     if streams.rides.is_empty() {
         return;
     }
-    let mut frames: HashMap<Entity, Placement> = solids
-        .iter()
-        .filter_map(|(_, placed)| Some((placed.of?.object, placed.source.frame()?)))
-        .collect();
+    let mut frames = frames_of(solids);
     let ships: Vec<Entity> = world
         .query::<(&PhysicsGridComponent, &ComponentOwner)>()
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
@@ -1028,19 +1164,7 @@ fn ride_along(
         if apart.take_along(owner, position, riding.turns.then(turn)) {
             return true;
         }
-        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
-            return false;
-        };
-        let mut value = transform.load();
-        value.position = position;
-        if riding.turns {
-            value.rotation = turn();
-        }
-        if value != transform.load() {
-            *transform.get_mut() = value;
-            written.insert(owner, value);
-        }
-        true
+        put_along(world, written, owner, riding, ground)
     });
 }
 
@@ -1230,6 +1354,45 @@ mod tests {
 
     /// Between two results of the simulation, what is on moving ground goes
     /// with it, and what someone moves is let go.
+    #[test]
+    fn what_is_put_on_moving_ground_goes_along_at_once() {
+        let mut world = World::new();
+        let ground = object(&mut world, [0.0; 3]);
+        let (near, far) = (
+            falling_box(&mut world, 12.0),
+            falling_box(&mut world, 900.0),
+        );
+        let at = |x: f64| Placement {
+            position: glam::DVec3::new(x, 0.0, 0.0),
+            ..Placement::IDENTITY
+        };
+        let grounds = OnTheWay {
+            before: HashMap::from([(ground, at(0.0))]),
+            now: HashMap::from([(ground, at(500.0))]),
+        };
+        let well = pulsar_gravity::Well {
+            object: ground,
+            centre: glam::DVec3::new(500.0, 0.0, 0.0),
+            radius: 10.0,
+            pull: 9.81,
+            reach: 20.0,
+        };
+        let gravity = Gravity {
+            level: glam::DVec3::ZERO,
+            wells: vec![well],
+        };
+        let mut streams = Streams::default();
+        let moved = HashSet::from([near, far, ground]);
+        let placed = go_along_at_once(&mut world, &mut streams, &grounds, &gravity, &moved);
+        let ride = placed[&near].expect("it is on the ground");
+        assert_eq!(ride.at.position, glam::DVec3::new(0.0, 12.0, 0.0));
+        assert!(placed[&far].is_none() && !placed.contains_key(&ground));
+        let load = |e| world.get::<Transform>(e).unwrap().load();
+        assert_eq!(load(near).position, [500.0, 12.0, 0.0]);
+        assert_eq!(load(far).position, [0.0, 900.0, 0.0]);
+        assert_eq!(streams.self_writes.get(&near), Some(&load(near)));
+    }
+
     #[test]
     fn what_rides_goes_where_its_ground_goes() {
         use pulsar_solids::{ColumnArea, Owner, PlacedSource, Region, SolidColumns, SolidSource};

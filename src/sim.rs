@@ -38,7 +38,7 @@ use crate::components::joints_regroup;
 use crate::drivers;
 use crate::floating::Floating;
 use crate::grids::{self, Grids};
-use crate::ground::{Ground, Ride};
+use crate::ground::{needs_ground, Ground, Ride};
 use crate::groups::Layers;
 use crate::holds::Holds;
 use crate::loose::Loose;
@@ -164,6 +164,8 @@ pub struct Sim {
     pub refresh: bool,
     /// What is wrong with the use of either.
     pub problems: Problems,
+    /// Who was put somewhere since the last run, and where on moving ground.
+    pub placed: HashMap<Entity, Option<Ride>>,
     /// Impulses and forces for this run.
     pub pushes: Vec<Pushed>,
     publisher: Publisher,
@@ -252,6 +254,7 @@ impl Default for Sim {
             surfaces: Surfaces::default(),
             refresh: false,
             problems: Problems::default(),
+            placed: HashMap::new(),
             pushes: Vec::new(),
             publisher: Publisher::default(),
             scene: Arc::default(),
@@ -420,6 +423,18 @@ impl Sim {
                         dress(collider, to);
                     }
                 }
+            }
+        }
+    }
+
+    /// Puts who was `placed` where that is on the ground as it is in here.
+    fn place_on_ground(&mut self) {
+        for (owner, ride) in std::mem::take(&mut self.placed) {
+            let at = ride.and_then(|ride| self.ground.place(&ride));
+            let handle = self.owner_body.get(&owner).copied();
+            let handle = handle.filter(|&handle| needs_ground(self, handle));
+            if let (Some(at), Some(handle)) = (at, handle) {
+                self.put(handle, &at);
             }
         }
     }
@@ -803,6 +818,7 @@ impl Sim {
                     settle(self);
                 }
             }
+            self.place_on_ground();
             borne::settle(self);
             self.dirty.clear();
             self.refresh = false;

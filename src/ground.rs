@@ -622,6 +622,7 @@ impl Ground {
         }
         for (&key, source) in &mut self.sources {
             if !source.motion.moves() {
+                source.motion.step(long);
                 continue;
             }
             // It came to a halt: what lies on it may sleep.
@@ -745,6 +746,15 @@ impl Ground {
     /// How moving ground takes `handle` along.
     pub fn carried(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<&Motion> {
         self.motion(self.carrier(sim, handle)?)
+    }
+
+    /// Where what is at `ride` is in the simulation, which is a little behind the
+    /// scene. Its ground moved since the last frame.
+    pub fn place(&mut self, ride: &Ride) -> Option<At> {
+        let mut sources = self.sources.values_mut();
+        let source = sources.find(|source| source.object() == Some(ride.ground))?;
+        source.motion.in_flight();
+        Some(source.motion.now().then(&ride.at).into())
     }
 
     /// Where something at `at` that goes with `handle` is on moving ground.
@@ -1283,7 +1293,7 @@ fn take_off(sim: &mut Sim, anchors: &mut StableMap<Part, Anchor>, key: &Key, hel
 
 /// Dynamic bodies rest on ground and characters walk on it. Other kinematic
 /// bodies go where they are told.
-fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
+pub(crate) fn needs_ground(sim: &Sim, handle: RigidBodyHandle) -> bool {
     sim.bodies.get(handle).is_some_and(|body| {
         body.is_enabled()
             && (body.is_dynamic() || sim.walking.contains_key(&handle))

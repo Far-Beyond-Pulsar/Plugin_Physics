@@ -18,6 +18,7 @@
 use std::collections::{HashMap, HashSet};
 
 use glam::{DMat4, DQuat, DVec3};
+use physics_api::body::BodyType;
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{local_matrix_of, MAX_DEPTH};
@@ -243,6 +244,16 @@ pub fn has_rigid_body(world: &World, object: Entity) -> bool {
         let body = world.get::<RigidBodyComponent>(instance);
         body.is_some_and(|body| body.enabled)
     })
+}
+
+/// Whether moving ground takes `object` along: a body that nothing holds, or a
+/// character.
+pub fn goes_with_ground(world: &World, object: Entity) -> bool {
+    let dynamic = on(world, object).any(|instance| {
+        let body = world.get::<RigidBodyComponent>(instance);
+        body.is_some_and(|body| body.enabled && body.body_type == BodyType::Dynamic)
+    });
+    dynamic || walks(world, object)
 }
 
 /// Whether `object` has a character controller.
