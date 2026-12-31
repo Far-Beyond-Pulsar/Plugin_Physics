@@ -155,6 +155,7 @@ fn answer(project: &Path, path: &str, mesh: Option<&str>) -> Result<Value, Strin
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{guarded, write, Guarded};
     use super::*;
 
     #[test]
@@ -180,58 +181,22 @@ mod tests {
     #[test]
     #[allow(clippy::disallowed_methods)]
     fn a_rig_is_made_from_the_skeleton_of_a_mesh() {
-        use skeletal_assets::assets::SkeletonAsset;
-        use skeletal_assets::math::{Transform, Vec3};
-        use skeletal_assets::skeleton::{Bone, Skeleton};
-
-        let project = std::env::temp_dir().join(format!("physics_generate_{}", std::process::id()));
-        std::fs::create_dir_all(&project).unwrap();
-        let index = engine_fs::open_project_file_index(&project)
-            .unwrap()
-            .expect("a local index");
-        let write = |name: &str, bytes: &[u8]| {
-            let path = project.join(name);
-            std::fs::write(&path, bytes).unwrap();
-            index.refresh_path(&path).unwrap();
-            path
-        };
-        let bone = |id: &str, parent: Option<&str>| Bone {
-            id: id.into(),
-            name: id.into(),
-            parent: parent.map(str::to_string),
-            bind_transform: Transform {
-                translation: Vec3::new(0.0, 1.0, 0.0),
-                ..Transform::IDENTITY
-            },
-        };
-        let skeleton = SkeletonAsset::new(Skeleton {
-            bones: vec![bone("root", None), bone("arm", Some("root"))],
-        });
-        let path = write("Guard.skeleton", skeleton.to_text().as_bytes());
-        index
-            .record_typed_asset_id("skeleton", skeleton.id.as_str(), &path)
-            .unwrap();
-        let mesh = SkeletalMeshAsset::new(Some(skeleton.id.clone()));
-        let path = write("Guard.skmesh", &mesh.encode());
-        index
-            .record_typed_asset_id("skmesh", mesh.id.as_str(), &path)
-            .unwrap();
-
+        let Guarded { project, mesh } = guarded("generate");
         let made = answer(&project, "Guard.physasset", Some("Guard.skmesh")).unwrap();
         assert_eq!((&made["bodies"], &made["joints"]), (&json!(2), &json!(1)));
-        assert_eq!(made["file"]["skeletal_mesh"], json!(mesh.id));
+        assert_eq!(made["file"]["skeletal_mesh"], json!(mesh));
         assert_eq!(made["file"]["bodies"][1]["bone_id"], json!("arm"));
         assert_eq!(made["problems"], json!([]));
         assert!(!project.join("Guard.physasset").exists());
 
         // The file's own mesh, and its fields this version doesn't know.
-        let held = json!({ "skeletal_mesh": mesh.id, "bodies": [], "wear": 3 });
-        write("Guard.physasset", held.to_string().as_bytes());
+        let held = json!({ "skeletal_mesh": mesh, "bodies": [], "wear": 3 });
+        write(&project, "Guard.physasset", held.to_string().as_bytes());
         let made = answer(&project, "Guard.physasset", None).unwrap();
         assert_eq!(made["bodies"], json!(2));
         assert_eq!(made["file"]["wear"], json!(3));
         // A second asset of one mesh is worth a word.
-        let made = answer(&project, "Other.physasset", Some(mesh.id.as_str())).unwrap();
+        let made = answer(&project, "Other.physasset", Some(mesh.as_str())).unwrap();
         assert_eq!(made["problems"][0]["level"], json!("warning"));
         let _ = std::fs::remove_dir_all(&project);
     }

@@ -1,6 +1,65 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use super::*;
+
+/// A project with a skeletal mesh, Guard.skmesh, whose skeleton has the bones
+/// `root` and, on it, `arm`.
+pub(super) struct Guarded {
+    pub project: PathBuf,
+    pub mesh: SkeletalMeshId,
+}
+
+#[allow(clippy::disallowed_methods)]
+pub(super) fn guarded(name: &str) -> Guarded {
+    use skeletal_assets::assets::SkeletonAsset;
+    use skeletal_assets::math::{Transform, Vec3};
+    use skeletal_assets::skeleton::Bone;
+    use skeletal_assets::skmesh::SkeletalMeshAsset;
+
+    let project = std::env::temp_dir().join(format!("physics_{name}_{}", std::process::id()));
+    std::fs::create_dir_all(&project).unwrap();
+    let bone = |id: &str, parent: Option<&str>| Bone {
+        id: id.into(),
+        name: id.into(),
+        parent: parent.map(str::to_string),
+        bind_transform: Transform {
+            translation: Vec3::new(0.0, 1.0, 0.0),
+            ..Transform::IDENTITY
+        },
+    };
+    let skeleton = SkeletonAsset::new(Skeleton {
+        bones: vec![bone("root", None), bone("arm", Some("root"))],
+    });
+    let mesh = SkeletalMeshAsset::new(Some(skeleton.id.clone()));
+    let text = skeleton.to_text();
+    let skeleton_path = write(&project, "Guard.skeleton", text.as_bytes());
+    let mesh_path = write(&project, "Guard.skmesh", &mesh.encode());
+    let index = engine_fs::open_project_file_index(&project)
+        .unwrap()
+        .expect("a local index");
+    for (kind, id, path) in [
+        ("skeleton", skeleton.id.as_str(), skeleton_path),
+        ("skmesh", mesh.id.as_str(), mesh_path),
+    ] {
+        index.record_typed_asset_id(kind, id, &path).unwrap();
+    }
+    Guarded {
+        project,
+        mesh: mesh.id,
+    }
+}
+
+/// Write a file of `project`, whose index knows it from then on.
+#[allow(clippy::disallowed_methods)]
+pub(super) fn write(project: &Path, name: &str, bytes: &[u8]) -> PathBuf {
+    let index = engine_fs::open_project_file_index(project)
+        .unwrap()
+        .expect("a local index");
+    let path = project.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    index.refresh_path(&path).unwrap();
+    path
+}
 
 fn format(extension: &str) -> AssetFormat {
     let mut formats = formats("test").into_iter();
@@ -209,4 +268,70 @@ fn a_file_of_a_newer_version_is_not_written_over() {
     assert!(!checked.works());
     assert!(checked.problems[0].message.contains("not written over"));
     let _ = std::fs::remove_dir_all(&project);
+}
+
+/// A game leaves out a body without a bone and a joint without a body, so
+/// neither is written.
+#[test]
+#[allow(clippy::disallowed_methods)]
+fn a_bone_that_is_not_there_is_refused_with_its_place() {
+    let Guarded { project, mesh } = guarded("bones");
+    let relative = "Guard.physasset".to_owned();
+    let at = AssetFile {
+        path: project.join(&relative),
+        project: project.clone(),
+        relative,
+    };
+    // Every error for bodies on `bodies` and one joint, with its place.
+    let errors = |bodies: &[&str], joint: [&str; 2]| -> Vec<(String, String)> {
+        let bodies: Vec<_> = (bodies.iter())
+            .map(|bone| serde_json::json!({ "bone_id": bone }))
+            .collect();
+        let file = serde_json::json!({
+            "skeletal_mesh": mesh,
+            "bodies": bodies,
+            "constraints": [{ "bone_id": joint[0], "connected_bone_id": joint[1] }],
+        });
+        let checked = check_rig(&at, &file.to_string()).unwrap();
+        (checked.problems.into_iter())
+            .filter(|problem| problem.level == ProblemLevel::Error)
+            .map(|problem| (problem.at, problem.message))
+            .collect()
+    };
+    let said = errors(&["root", "arm"], ["arm", "root"]);
+    assert!(said.is_empty(), "{said:?}");
+
+    let said = errors(&["root", "arm", "amr"], ["arm", "root"]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "/bodies/2/bone_id");
+    assert!(said[0].1.contains("no bone with the id \"amr\""));
+
+    // The body of a joint's end is there, but its bone is not.
+    let said = errors(&["root", "amr"], ["amr", "root"]);
+    let places: Vec<_> = said.iter().map(|(at, _)| at.as_str()).collect();
+    assert_eq!(places, ["/bodies/1/bone_id", "/constraints/0/bone_id"]);
+
+    let said = errors(&["arm"], ["arm", "root"]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "/constraints/0/connected_bone_id");
+    assert!(said[0].1.contains("has no body"));
+    let _ = std::fs::remove_dir_all(&project);
+}
+
+/// Which bodies there are is known without the skeleton; which bones are not.
+#[test]
+fn a_joint_without_a_body_is_refused_when_the_skeleton_cannot_be_read() {
+    let text = rig_with(|file| {
+        file["constraints"][0]["connected_bone_id"] = "nowhere".into();
+    });
+    let checked = check("physasset", &text).unwrap();
+    let errors: Vec<_> = (checked.problems.iter())
+        .filter(|problem| problem.level == ProblemLevel::Error)
+        .map(|problem| problem.at.as_str())
+        .collect();
+    assert_eq!(errors, ["/constraints/0/connected_bone_id"]);
+    let warned = |problem: &AssetProblem| {
+        problem.level == ProblemLevel::Warning && problem.at == "/skeletal_mesh"
+    };
+    assert!(checked.problems.iter().any(warned));
 }

@@ -16,6 +16,7 @@ use plugin_editor_api::{
 };
 use serde_json::{Map, Value};
 use skeletal_assets::ids::SkeletalMeshId;
+use skeletal_assets::skeleton::Skeleton;
 
 use crate::assets::layers::CollisionLayers;
 use crate::assets::material::PhysicsMaterial;
@@ -195,7 +196,12 @@ fn check_rig(at: &AssetFile, text: &str) -> Result<CheckedAsset, String> {
         .chain(issues(rig::validate(&asset)))
         .chain(unknown("", &asset.extra))
         .collect();
-    problems.extend(mesh_problem(at, &given, &asset.skeletal_mesh));
+    let (wrong, skeleton) = match mesh_skeleton(at, &given, &asset.skeletal_mesh) {
+        Ok(skeleton) => (shared_mesh(at, &asset.skeletal_mesh), Some(skeleton)),
+        Err(wrong) => (Some(wrong), None),
+    };
+    problems.extend(wrong);
+    problems.extend(missing_bones(&asset, skeleton.as_ref()));
     Ok(checked(at, text, &asset, problems))
 }
 
@@ -230,29 +236,82 @@ fn find_lost(given: &Value, kept: &Value, at: &str, lost: &mut Vec<String>) {
     }
 }
 
-/// What is wrong with the mesh the asset is for, as its editor checks it.
-fn mesh_problem(at: &AssetFile, given: &Value, mesh: &SkeletalMeshId) -> Option<AssetProblem> {
-    let say = |level, message: String| Some(problem(level, "/skeletal_mesh", message));
+fn mesh_problem(level: ProblemLevel, message: impl Into<String>) -> AssetProblem {
+    problem(level, "/skeletal_mesh", message)
+}
+
+/// The skeleton of the mesh the asset is for, or what is wrong with the mesh.
+fn mesh_skeleton(
+    at: &AssetFile,
+    given: &Value,
+    mesh: &SkeletalMeshId,
+) -> Result<Skeleton, AssetProblem> {
     // Without one the asset gets a random id, another each time it is read.
     if given.get("skeletal_mesh").is_none() {
         let message = "Name the skeletal mesh this is for, by its id.";
-        return say(ProblemLevel::Error, message.to_owned());
+        return Err(mesh_problem(ProblemLevel::Error, message));
     }
     if SkeletalMeshId::parse(mesh.as_str()).as_ref() != Some(mesh) {
         let message = "This is not the id of a skeletal mesh: a UUID in lower case, with hyphens.";
-        return say(ProblemLevel::Error, message.to_owned());
+        return Err(mesh_problem(ProblemLevel::Error, message));
     }
     // Looked up from the project: the file itself may not exist yet.
-    if let Err(error) = load_skeleton_for_mesh(&at.project, mesh) {
-        let message = format!("The mesh's skeleton could not be read: {error}");
-        return say(ProblemLevel::Warning, message);
+    match load_skeleton_for_mesh(&at.project, mesh) {
+        Ok((_, skeleton)) => Ok(skeleton.skeleton()),
+        Err(error) => {
+            let message = format!(
+                "The mesh's skeleton could not be read, so whether it has these bones is not \
+                 known: {error}"
+            );
+            Err(mesh_problem(ProblemLevel::Warning, message))
+        }
     }
+}
+
+/// The bodies and joints a game would leave out without a word: a body needs a
+/// bone of the skeleton, and a joint needs a body at both ends. Without a
+/// skeleton only the second is known.
+fn missing_bones(asset: &SkeletalPhysicsAsset, skeleton: Option<&Skeleton>) -> Vec<AssetProblem> {
+    let unknown = |bone: &str| skeleton.is_some_and(|skeleton| skeleton.bone(bone).is_none());
+    let no_bone = |bone: &str| format!("The mesh's skeleton has no bone with the id \"{bone}\".");
+    let mut problems = Vec::new();
+    for (index, body) in asset.bodies.iter().enumerate() {
+        // An empty id has a problem of its own (`rig::validate`).
+        let bone = body.bone_id.as_str();
+        if !bone.trim().is_empty() && unknown(bone) {
+            let message = format!("{} The game would leave this body out.", no_bone(bone));
+            let at = format!("/bodies/{index}/bone_id");
+            problems.push(problem(ProblemLevel::Error, at, message));
+        }
+    }
+    for (index, joint) in asset.constraints.iter().enumerate() {
+        for (field, bone) in [
+            ("bone_id", joint.bone_id.as_str()),
+            ("connected_bone_id", joint.connected_bone_id.as_str()),
+        ] {
+            let why = if unknown(bone) {
+                no_bone(bone)
+            } else if !asset.bodies.iter().any(|body| body.bone_id == bone) {
+                format!("The bone \"{bone}\" has no body.")
+            } else {
+                continue;
+            };
+            let message = format!("{why} The game would leave this joint out.");
+            let at = format!("/constraints/{index}/{field}");
+            problems.push(problem(ProblemLevel::Error, at, message));
+        }
+    }
+    problems
+}
+
+/// Whether another asset is for the same mesh.
+fn shared_mesh(at: &AssetFile, mesh: &SkeletalMeshId) -> Option<AssetProblem> {
     let same = DocumentId::for_path(&at.path);
     let others = match physics_assets_for_mesh(&at.project, mesh) {
         Ok(others) => others,
         Err(error) => {
             let message = format!("Could not look for other assets of this mesh: {error}");
-            return say(ProblemLevel::Warning, message);
+            return Some(mesh_problem(ProblemLevel::Warning, message));
         }
     };
     let others: Vec<String> = others
@@ -272,7 +331,7 @@ fn mesh_problem(at: &AssetFile, given: &Value, mesh: &SkeletalMeshId) -> Option<
         "Other physics assets are for the same mesh, so which one it uses is not certain: {}",
         others.join(", ")
     );
-    say(ProblemLevel::Warning, message)
+    Some(mesh_problem(ProblemLevel::Warning, message))
 }
 
 #[cfg(test)]

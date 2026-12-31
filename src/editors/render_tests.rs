@@ -458,6 +458,69 @@ fn an_assistants_write_to_an_open_file_is_one_undo_step(cx: &mut TestAppContext)
     assert!(!doc.read_with(cx, |d, _| d.can_undo()));
 }
 
+/// The tools take a file that is open and saved, and does not check as what its
+/// editor holds, for one that another program changed. A file that was repaired
+/// when it was opened is not that: the editor has something to save.
+#[gpui::test]
+fn a_repaired_file_is_not_saved_until_it_is_written(cx: &mut TestAppContext) {
+    use plugin_editor_api::{AssetFile, AssetFormat, OpenAssetState};
+
+    /// Whether the tools are told that it is saved, once that is seen to be true.
+    fn saved(format: &AssetFormat, path: &std::path::Path, cx: &mut VisualTestContext) -> bool {
+        let look = format.editor.unwrap().look;
+        let Some(OpenAssetState::Ready { text, saved, .. }) = cx.update(|_, cx| look(path, cx))
+        else {
+            panic!("{} is not ready", path.display());
+        };
+        let file = AssetFile {
+            project: path.parent().unwrap().to_path_buf(),
+            path: path.to_path_buf(),
+            relative: path.file_name().unwrap().to_string_lossy().into_owned(),
+        };
+        // What the tools compare (`ui_mcp`, `asset_tools::store::says_the_same`).
+        let on_disk = std::fs::read_to_string(path).unwrap();
+        let as_saved = |text: &str| (format.check)(&file, text).map(|checked| checked.text);
+        let held = as_saved(&text).expect("what the editor holds is sound");
+        let same = as_saved(&on_disk).is_ok_and(|on_disk| on_disk == held);
+        assert_eq!(saved, same, "{}: {on_disk}", path.display());
+        saved
+    }
+
+    cx.update(ui::init);
+    let [material, layers, _] = crate::asset_formats::formats("test");
+
+    let path = temp_file("fixed.physmat", r#"{ "friction": "oops", "density": 5 }"#);
+    let (editor, view) =
+        cx.add_window_view(|window, cx| MaterialEditor::new(path.clone(), None, window, cx));
+    draw(view);
+    let doc = editor.update(view, |e, _| e.doc.clone());
+    assert!(!saved(&material, &path, view));
+    // The person has nothing to lose, and dismissing the notice saves nothing.
+    assert!(!doc.read_with(view, |d, _| d.is_dirty()));
+    doc.update(view, |d, cx| d.dismiss_load_notes(cx));
+    assert!(!saved(&material, &path, view));
+    // Save has something to write, although nothing was edited.
+    doc.update(view, |d, cx| d.save(cx));
+    ui_common::document_io::wait_for_writes();
+    draw(view);
+    assert!(saved(&material, &path, view));
+
+    let path = temp_file(
+        "fixed.physlayers",
+        r#"{ "layers": [{ "name": "Default", "collides_with": ["Default"] }, 7] }"#,
+    );
+    let (editor, view) =
+        cx.add_window_view(|window, cx| LayersEditor::new(path.clone(), None, window, cx));
+    draw(view);
+    assert!(!saved(&layers, &path, view));
+    // Repaired by hand on disk, and read again.
+    std::fs::write(&path, r#"{ "layers": [{ "name": "Default" }] }"#).unwrap();
+    let doc = editor.update(view, |e, _| e.doc.clone());
+    doc.update(view, |d, cx| d.revert(cx));
+    draw(view);
+    assert!(saved(&layers, &path, view));
+}
+
 /// Every editor announces its file, and one that could not be read is kept.
 #[gpui::test]
 fn the_tools_find_the_file_of_every_editor(cx: &mut TestAppContext) {

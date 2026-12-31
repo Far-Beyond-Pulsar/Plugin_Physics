@@ -201,7 +201,7 @@ pub fn rig() -> String {
             "bodies": { "type": "list of bodies", "help": "At most one for each bone" },
             "constraints": {
                 "type": "list of joints",
-                "help": "Each joins two bones that have a body",
+                "help": "Each joins two bones that both have a body in this file",
             },
         },
         "body": {

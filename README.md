@@ -437,8 +437,11 @@ so there are at most 32 layers; a layer's position is its bit.
 The editor's asset file tools read, check and write the three asset types
 (`src/asset_formats/`). They use the same parsing and validation as the editors,
 with one difference: a value the editors repair with a notice is refused, and so
-is a field that a save would lose. A write to a file that is open in its editor
-is one undo step.
+is a field that a save would lose. A body on a bone that the mesh's skeleton does
+not have is refused, and so is a joint between bones without bodies, because a
+game would leave them out. A write to a file that is open in its editor is one
+undo step. An open file that its editor repaired counts as unsaved until someone
+saves it.
 
 `skeletal_physics_generate` makes the bodies and joints of a mesh's skeleton, as
 **Generate** in the skeletal physics editor does. It answers with the file and

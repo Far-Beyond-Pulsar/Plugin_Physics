@@ -156,6 +156,8 @@ pub struct Document<A: Asset> {
     history: SharedHistory<AssetEdit<A>>,
     /// Things repaired while loading, shown once.
     load_notes: Vec<String>,
+    /// What was read had to be repaired, and the file does not have it yet.
+    repaired: bool,
     /// Set when the file existed but couldn't be read as this asset. The file
     /// is left alone until the user chooses to start over.
     unreadable: Option<String>,
@@ -209,6 +211,7 @@ impl<A: Asset> Document<A> {
             asset: A::new_default(),
             history: Default::default(),
             load_notes: Vec::new(),
+            repaired: false,
             unreadable: None,
             status: None,
             loading: None,
@@ -247,6 +250,7 @@ impl<A: Asset> Document<A> {
         match read {
             FileRead::Asset(asset, notes) => {
                 self.asset = asset;
+                self.repaired = !notes.is_empty();
                 self.load_notes = notes;
                 self.unreadable = None;
             }
@@ -293,6 +297,13 @@ impl<A: Asset> Document<A> {
 
     pub fn load_notes(&self) -> &[String] {
         &self.load_notes
+    }
+
+    /// Whether the file still has what was repaired when it was read
+    /// ([`Self::load_notes`], also once they are dismissed). The person has
+    /// changed nothing, so this alone does not make the document dirty.
+    pub fn is_repaired(&self) -> bool {
+        self.repaired
     }
 
     pub fn dismiss_load_notes(&mut self, cx: &mut Context<Self>) {
@@ -469,6 +480,7 @@ impl<A: Asset> Document<A> {
     fn saved(&mut self, written: &A, result: Result<(), String>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => {
+                self.repaired = false;
                 if self.asset == *written {
                     lock(&self.history).mark_saved();
                     self.remote_dirty = false;

@@ -23,7 +23,9 @@ impl<A: Asset> EditsAsset for Document<A> {
         }
         OpenAssetState::Ready {
             text: self.asset().to_text(),
-            saved: !self.is_dirty(),
+            // The file does not hold a repair until it is saved. Called saved,
+            // the difference would be taken for another program's change.
+            saved: !self.is_dirty() && !self.is_repaired(),
             save_failed: match self.status() {
                 Some(Status::SaveFailed(error)) => Some(error.clone()),
                 _ => None,
