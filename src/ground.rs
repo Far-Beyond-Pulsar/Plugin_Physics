@@ -492,8 +492,9 @@ fn take_along(sim: &mut Sim, handle: RigidBodyHandle, aim: &Aim, motion: &Motion
         velocity -= aim.was.velocity_at(at.position);
         spin -= aim.was.spin();
     }
-    if aim.jumped {
-        let turn = motion.now().rotation * aim.was.now().rotation.inverse();
+    let turn = motion.now().rotation * aim.was.now().rotation.inverse();
+    let turn = aim.jumped.then_some(turn);
+    if let Some(turn) = turn {
         at = motion.now().then(&aim.was.now().sees(&at));
         (velocity, spin) = (turn * velocity, turn * spin);
     }
@@ -502,7 +503,13 @@ fn take_along(sim: &mut Sim, handle: RigidBodyHandle, aim: &Aim, motion: &Motion
         spin += motion.spin();
     }
     match walks {
-        Some(walks) => *walks = single(velocity),
+        Some(walks) => {
+            *walks = single(velocity);
+            if let Some(turn) = turn {
+                let turned = sim.turned_along.entry(handle).or_default();
+                *turned = (turn.as_quat() * *turned).normalize();
+            }
+        }
         None => {
             body.set_linvel(single(velocity), aim.starts);
             body.set_angvel(single(spin), aim.starts);

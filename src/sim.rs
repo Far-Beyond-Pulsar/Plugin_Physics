@@ -182,6 +182,8 @@ pub struct Sim {
     steps: u64,
     /// The velocity of each character's body, which moves by position.
     pub walking: HashMap<RigidBodyHandle, Vector>,
+    /// How ground that jumps turned the characters on it since their last step.
+    pub turned_along: HashMap<RigidBodyHandle, Rotation>,
     /// The moving body under each character that weighs on one.
     pub stands: Stands,
     /// The bodies that go where another takes them.
@@ -266,6 +268,7 @@ impl Default for Sim {
             reaches: HashMap::new(),
             steps: 0,
             walking: HashMap::new(),
+            turned_along: HashMap::new(),
             stands: Stands::new(),
             borne: Borne::default(),
             ground: Ground::default(),
@@ -460,6 +463,7 @@ impl Sim {
                 self.colliders.touch_body(body);
             }
             self.walking.remove(&handle);
+            self.turned_along.remove(&handle);
             self.borne.forget(handle);
             self.remove_with(handle, false);
             self.mark_dirty(owner);

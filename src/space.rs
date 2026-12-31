@@ -1252,6 +1252,26 @@ pub(crate) mod tests {
         }
     }
 
+    /// Whoever puts it somewhere turns its body as its object is, which stands level.
+    #[test]
+    fn a_character_put_somewhere_on_a_planet_stands_upright_there() {
+        use crate::components::character_tests::Walker;
+        let mut sim = planet();
+        let side = DVec3::new(0.6, 0.0, 0.8);
+        let start = FAR + side * (f64::from(RADIUS) + 1.0);
+        let mut world = World::new();
+        let mut walker = Walker::new(&mut sim, &mut world, start);
+        let mut stand = |sim: &mut Sim| {
+            (0..120).for_each(|_| walker.go(sim, glam::Vec3::ZERO));
+            walker.at
+        };
+        let before = stand(&mut sim);
+        let body = *sim.owner_body.values().next().expect("the walker");
+        sim.put(body, &At::upright(before));
+        let after = stand(&mut sim);
+        assert!(after.distance(before) < 0.002, "{before} {after}");
+    }
+
     /// The floor of a house on such a world, a collider under the object of its
     /// ground: who stands on it, and what lies there, stays where it is on it.
     #[test]
