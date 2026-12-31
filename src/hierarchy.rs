@@ -150,18 +150,23 @@ pub fn above(world: &World, object: Entity) -> impl Iterator<Item = Entity> + '_
     std::iter::successors(world.parent_of(object), |&at| world.parent_of(at)).take(MAX_DEPTH)
 }
 
-/// Whether the `Transform` of `object` and of all that is above it are numbers
-/// throughout. One that is not is not taken into the simulation.
+/// Whether the `Transform` of `object` and of all that is above it are finite
+/// throughout, and nothing above it has a scale of zero (or too small to divide
+/// by), which would leave no way back from the world to the object. One that is
+/// not is not taken into the simulation.
 pub fn placed_finitely(world: &World, object: Entity) -> bool {
-    std::iter::once(object)
-        .chain(above(world, object))
-        .all(|object| {
-            let held = world.get::<Transform>(object).map(|t| t.load());
-            held.is_none_or(|at| {
-                at.position.iter().all(|v| v.is_finite())
-                    && at.rotation.iter().chain(&at.scale).all(|v| v.is_finite())
-            })
+    let finite = |at: Entity| {
+        let held = world.get::<Transform>(at).map(|t| t.load());
+        held.is_none_or(|at| {
+            at.position.iter().all(|v| v.is_finite())
+                && at.rotation.iter().chain(&at.scale).all(|v| v.is_finite())
         })
+    };
+    let divisible = |at: Entity| {
+        let held = world.get::<Transform>(at).map(|t| t.load());
+        held.is_none_or(|at| at.scale.iter().all(|v| v.is_normal()))
+    };
+    finite(object) && above(world, object).all(|at| finite(at) && divisible(at))
 }
 
 /// Where a matrix puts things, and how large. An axis that `like` mirrors is

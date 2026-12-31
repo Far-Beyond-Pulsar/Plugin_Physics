@@ -195,9 +195,23 @@ impl Default for Description {
 }
 
 impl Description {
-    /// The collider on an object of this scale.
+    /// Whether the numbers its shape and place are read from are all finite.
+    /// Sizes its shape does not use do not count.
+    pub fn is_finite(&self) -> bool {
+        let all = |values: &[f32]| values.iter().all(|v| v.is_finite());
+        let sizes = match self.shape {
+            Kind::Box => all(&self.half_extents),
+            Kind::Sphere => self.radius.is_finite(),
+            Kind::Capsule | Kind::Cylinder | Kind::Cone => all(&[self.radius, self.height]),
+            Kind::ConvexHull | Kind::TriangleMesh => true,
+        };
+        sizes && all(&self.center) && all(&self.rotation)
+    }
+
+    /// The collider on an object of this scale. `None` also for one that is
+    /// not [finite](Self::is_finite).
     pub fn placed(&self, scale: [f32; 3]) -> Option<Placed> {
-        if !self.enabled {
+        if !(self.enabled && self.is_finite()) {
             return None;
         }
         let size = |v: f32| v.max(0.0);

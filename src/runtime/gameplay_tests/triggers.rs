@@ -36,3 +36,38 @@ fn a_trigger_says_who_is_in_it_until_they_leave() {
     level.run(0.2);
     assert!(inside(&mut level, trigger).is_empty());
 }
+
+/// A trigger hears only what its layer collides with, as solid colliders do.
+/// `Player` and `Enemy` meet `World` and not each other.
+#[test]
+fn a_trigger_hears_only_the_layers_it_collides_with() {
+    let mut level = Level::layered();
+    let trigger = level.object([0.0, 5.0, 0.0]);
+    let mut volume = cuboid([2.0; 3], "Enemy");
+    volume.is_trigger = true;
+    level.attach(trigger, volume);
+    let visitor = |level: &mut Level, x: f64, layer: &str| {
+        let object = level.object([x, 5.0, 0.0]);
+        let collider = level.attach(object, cuboid([0.2; 3], layer));
+        let mut still = RigidBodyComponent::default();
+        still.gravity_scale = 0.0;
+        level.attach(object, still);
+        (object, collider)
+    };
+    let (world, _) = visitor(&mut level, -1.0, "World");
+    let (player, its_collider) = visitor(&mut level, 1.0, "Player");
+    level.run(0.2);
+    assert_eq!(inside(&mut level, trigger), [world]);
+
+    let relayer = |level: &mut Level, layer: &str| {
+        let held = level.world.get_mut::<ColliderComponent>(its_collider);
+        held.unwrap().layer = layer.to_owned();
+        level.run(0.2);
+    };
+    relayer(&mut level, "World");
+    let mut both = vec![world, player];
+    both.sort_unstable_by_key(|object| object.bits());
+    assert_eq!(inside(&mut level, trigger), both);
+    relayer(&mut level, "Player");
+    assert_eq!(inside(&mut level, trigger), [world]);
+}

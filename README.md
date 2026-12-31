@@ -70,10 +70,17 @@ All five appear in the property panel's *Add component* list under
 component-instance entities attached to an object, and the object's
 `Transform` is what the simulation moves.
 
-A `Transform` or a velocity that is not a finite number is not taken into the
-simulation. An object whose `Transform`, or that of something above it, is not
-finite keeps what the simulation already had of it, and is added once it is
-moved to a place. A velocity that is not finite is replaced by the last one.
+What the simulation cannot use is not taken into it, and the log names the
+object and says why, once. That is:
+
+- a `Transform`, of the object or of something above it, that is not finite;
+- an object under one that has a scale of 0 on any axis;
+- a collider whose center, rotation or the sizes its shape uses are not finite;
+- a character controller whose `radius` or `height` is not finite.
+
+The object keeps what the simulation already had of it, and is taken in once
+the value is corrected. A velocity that is not finite is replaced by the last
+one.
 
 ### RigidBodyComponent
 
@@ -460,7 +467,8 @@ Each carries three entities, in this order:
 | `physics::ForceFieldComponent.body_entered` / `body_exited` | A body enters or leaves a field's radius |
 
 There is no "stay" event. `physics::in_trigger(object)` says which objects are in
-an object's triggers now.
+an object's triggers now. A trigger is filtered by its `layer` as a solid
+collider is: an object on a layer that does not collide with it is never in it.
 
 Subscribing from Rust:
 

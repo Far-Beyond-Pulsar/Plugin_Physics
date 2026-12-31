@@ -128,7 +128,9 @@ pub fn bodies(world: &World, out: &mut Vec<StreamingBody>) {
         out.push(StreamingBody {
             position: at.position,
             velocity: velocity.as_dvec3().to_array(),
-            radius: f64::from(character.height.max(character.radius * 2.0)),
+            radius: Some(f64::from(character.height.max(character.radius * 2.0)))
+                .filter(|size| size.is_finite())
+                .unwrap_or(UNKNOWN_SIZE),
         });
     }
     let mut falling = Vec::new();
