@@ -500,6 +500,7 @@ Scripts and Blueprints have the same under **Physics**:
 |---|---|
 | `physics::raycast(start, end, layers, ignore)` | hit, object, point, normal, distance, surface |
 | `physics::raycast_all(start, end, layers, ignore)` | every hit, nearest first: lists of objects, points, normals, distances |
+| `physics::raycast_through_openings(start, end, layers, ignore)` | as `raycast`, for a line that goes on through portals |
 | `physics::sweep_sphere(start, end, radius, layers, ignore)` | as `raycast`, for a moving sphere |
 | `physics::overlap_sphere(center, radius, layers, ignore)`, `overlap_box(center, size, ..)` | the objects in it |
 | `physics::in_trigger(object)` | the objects now in a trigger collider of `object`; Rust: `Physics::inside` |
