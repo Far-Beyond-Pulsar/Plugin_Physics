@@ -74,7 +74,6 @@ fn a_velocity_that_is_not_a_number_is_not_taken() {
     level.run(0.5);
     let held = level.world.get::<RigidBodyComponent>(body).unwrap();
     assert_eq!(held.angular_velocity, [0.0; 3]);
-    drop(held);
     assert!(
         close(level.velocity(body).x, 2.0, 1.0e-3),
         "{}",
@@ -106,7 +105,6 @@ fn a_character_told_to_walk_at_no_number_stands() {
         .unwrap();
     assert_eq!(held.desired_velocity, [0.0; 3]);
     assert!(held.vertical_velocity.is_finite());
-    drop(held);
     assert!(
         level.at(object).distance(stood) < 0.05,
         "{}",
