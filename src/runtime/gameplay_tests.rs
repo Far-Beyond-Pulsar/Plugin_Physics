@@ -239,6 +239,105 @@ fn a_broken_joint_is_still_broken_after_a_save_and_load() {
     assert!(level.at(object).y < 3.0, "{}", level.at(object));
 }
 
+// ── Fast bodies ─────────────────────────────────────────────────────────────
+
+/// A small ball at 100 m/s goes 1.7 m in a step, past a wall 4 cm thick;
+/// with `continuous_collision` it stops there.
+#[test]
+fn a_small_fast_body_stops_at_a_thin_wall_with_continuous_collision() {
+    for continuous in [false, true] {
+        let mut level = Level::new();
+        level.fixed([0.0, 0.0, 0.0], [0.02, 2.0, 2.0], "Default");
+        let object = level.object([-4.2, 0.0, 0.0]);
+        level.attach(object, cuboid([0.05; 3], "Default"));
+        let mut body = RigidBodyComponent::default();
+        body.gravity_scale = 0.0;
+        body.linear_damping = 0.0;
+        body.linear_velocity = [100.0, 0.0, 0.0];
+        body.continuous_collision = continuous;
+        level.attach(object, body);
+        level.run(0.5);
+        let x = level.at(object).x;
+        assert_eq!(x < 0.0, continuous, "continuous {continuous}: at {x}");
+    }
+}
+
+/// A kinematic body moved at 15 m/s, as a ram or a lift is, takes a crate
+/// that moves with it and never passes through.
+#[test]
+fn a_fast_kinematic_body_does_not_pass_through_a_dynamic_one() {
+    for continuous in [false, true] {
+        let mut level = Level::new();
+        let (crate_, body) = level.floating([0.0, 0.0, 0.0], 5.0);
+        level
+            .world
+            .get_mut::<RigidBodyComponent>(body)
+            .unwrap()
+            .continuous_collision = continuous;
+        let ram = level.object([-3.0, 0.0, 0.0]);
+        level.attach(ram, cuboid([0.25, 1.0, 1.0], "Default"));
+        let mut kinematic = RigidBodyComponent::default();
+        kinematic.body_type = BodyType::Kinematic;
+        level.attach(ram, kinematic);
+        level.run(0.1);
+        for step in 1..=30 {
+            let x = -3.0 + 15.0 * f64::from(step) * f64::from(FRAME);
+            let mut moved = level.world.get_mut::<Transform>(ram).unwrap();
+            moved.get_mut().position = [x, 0.0, 0.0];
+            drop(moved);
+            level.frame(FRAME);
+            // Their centres touch at 0.75 m apart.
+            let ahead = level.at(crate_).x - x;
+            assert!(ahead > 0.1, "{continuous}, step {step}: {ahead}");
+        }
+        level.run(0.1);
+        assert!(level.at(crate_).x > 5.0, "{}", level.at(crate_));
+    }
+}
+
+// ── Joints across loading ───────────────────────────────────────────────────
+
+/// The object a joint holds on to is unloaded while this one stays, and comes
+/// back: the joint lets go, and holds again.
+#[test]
+fn a_joint_holds_again_when_its_partner_is_loaded_again() {
+    use crate::components::{JointComponent, JointKind};
+    use pulsar_world_registry::pulsar_scene_model::Name;
+    fn post(level: &mut Level) -> Entity {
+        let post = level.object([0.0, 8.0, 0.0]);
+        level.attach(post, cuboid([0.5; 3], "Default"));
+        let mut still = RigidBodyComponent::default();
+        still.body_type = BodyType::Static;
+        level.attach(post, still);
+        level.world.insert(post, Name("post".to_string()));
+        post
+    }
+    let mut level = Level::new();
+    let first = post(&mut level);
+    let (hung, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = JointComponent {
+        kind: JointKind::Fixed,
+        connected_object: "post".into(),
+        anchor: [0.0, 1.5, 0.0],
+        connected_anchor: [0.0, -1.5, 0.0],
+        ..Default::default()
+    };
+    level.attach(hung, joint);
+    level.run(1.0);
+    assert!((level.at(hung).y - 5.0).abs() < 0.1, "{}", level.at(hung));
+
+    for instance in attachments::instances(&level.world, first) {
+        level.world.despawn(instance);
+    }
+    level.world.despawn(first);
+    level.run(0.4);
+    assert!(level.at(hung).y < 4.5, "let go: {}", level.at(hung));
+
+    post(&mut level);
+    level.run(2.0);
+    assert!((level.at(hung).y - 5.0).abs() < 0.1, "{}", level.at(hung));
+}
+
 // ── Large floors ────────────────────────────────────────────────────────────
 
 /// A character dropped on a floor `half` metres out to each side, walked for a
