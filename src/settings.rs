@@ -38,6 +38,9 @@ pub struct SimConfig {
     pub sleeping: bool,
     /// Seconds a body must rest before it sleeps.
     pub sleep_delay: f32,
+    /// Whether the simulation says what to draw of itself
+    /// (`crate::debug_draw`).
+    pub debug_draw: bool,
 }
 
 impl Default for SimConfig {
@@ -50,6 +53,7 @@ impl Default for SimConfig {
             ccd_substeps: rapier.max_ccd_substeps,
             sleeping: true,
             sleep_delay: RigidBodyActivation::default_time_until_sleep(),
+            debug_draw: false,
         }
     }
 }
@@ -83,9 +87,15 @@ impl SimConfig {
             sleep_delay: get("sleep_delay")
                 .and_then(|v| v.as_float().ok())
                 .map_or(defaults.sleep_delay, |v| v.max(0.0) as f32),
+            debug_draw: get(SHOW_PHYSICS_DEBUG)
+                .and_then(|v| v.as_bool().ok())
+                .unwrap_or(defaults.debug_draw),
         }
     }
 }
+
+/// The setting that draws bounds, contacts and sleep state in a running game.
+const SHOW_PHYSICS_DEBUG: &str = "show_physics_debug";
 
 /// The setting that draws every collider and joint, not the selection's only.
 const SHOW_ALL_COLLIDERS: &str = "show_all_colliders";
@@ -114,6 +124,13 @@ pub fn collision_layers(config: &ConfigManager) -> String {
 pub fn choose_collision_layers(config: &ConfigManager, path: &str) {
     let owner = config.owner_handle(NS_PROJECT, OWNER).unwrap();
     owner.set(COLLISION_LAYERS, path).unwrap();
+}
+
+/// Turn "Show Physics Debug" on or off.
+#[cfg(test)]
+pub fn choose_debug_draw(config: &ConfigManager, on: bool) {
+    let owner = config.owner_handle(NS_PROJECT, OWNER).unwrap();
+    owner.set(SHOW_PHYSICS_DEBUG, on).unwrap();
 }
 
 fn slider(
@@ -225,6 +242,17 @@ pub fn register(cfg: &'static ConfigManager) {
             false,
         )
         .label("Show All Colliders")
+        .page("Viewport")
+        .field_type(FieldType::Checkbox),
+    )
+    .setting(
+        SHOW_PHYSICS_DEBUG,
+        SchemaEntry::new(
+            "Draw the simulation over a running game: each collider's bounds (green awake, \
+                 blue asleep, grey fixed) and each contact with its normal (red)",
+            false,
+        )
+        .label("Show Physics Debug")
         .page("Viewport")
         .field_type(FieldType::Checkbox),
     )
