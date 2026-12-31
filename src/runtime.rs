@@ -386,6 +386,12 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 && inbox.dt == 0.0
                 && !inbox.shutdown
             {
+                // A frame of a paused game asks for nothing, so it is done. All
+                // before it is too: this thread took that and is through with it.
+                let submitted = shared.submitted.load(Ordering::Acquire);
+                if std::mem::replace(&mut *lock(&shared.processed), submitted) != submitted {
+                    shared.settled.notify_all();
+                }
                 inbox = shared
                     .wake
                     .wait(inbox)
@@ -2742,6 +2748,22 @@ mod tests {
             .into_iter()
             .filter(|t| t.name == "Pulsar-Physics" && t.owner == "physics_plugin")
             .count()
+    }
+
+    #[test]
+    fn a_frame_of_a_paused_game_is_waited_for_no_longer_than_it_takes() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        falling_box(&mut world, 10.0);
+        run(&mut world, &mut state, &hub, 0.2);
+        let started = Instant::now();
+        for _ in 0..10 {
+            tick_live_components(&mut world, &hub, 0.0, 1, &mut state);
+            wait_idle(&state);
+        }
+        assert!(simulation_running(&state));
+        // It gives up on a frame after ten seconds.
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[test]
