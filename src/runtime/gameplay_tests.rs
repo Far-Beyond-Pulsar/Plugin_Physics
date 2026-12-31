@@ -274,10 +274,11 @@ fn a_broken_joint_is_still_broken_after_a_save_and_load() {
 
 // ── Fast bodies ─────────────────────────────────────────────────────────────
 
-/// A small ball at 100 m/s goes 1.7 m in a step, past a wall 4 cm thick;
-/// with `continuous_collision` it stops there.
+/// A small ball at 100 m/s goes 1.7 m in a step, past a wall 4 cm thick. It
+/// does not get through, with `continuous_collision` or without: the solver
+/// sees the wall coming.
 #[test]
-fn a_small_fast_body_stops_at_a_thin_wall_with_continuous_collision() {
+fn a_small_fast_body_stops_at_a_thin_wall() {
     for continuous in [false, true] {
         let mut level = Level::new();
         level.fixed([0.0, 0.0, 0.0], [0.02, 2.0, 2.0], "Default");
@@ -291,7 +292,7 @@ fn a_small_fast_body_stops_at_a_thin_wall_with_continuous_collision() {
         level.attach(object, body);
         level.run(0.5);
         let x = level.at(object).x;
-        assert_eq!(x < 0.0, continuous, "continuous {continuous}: at {x}");
+        assert!(x < 0.0, "continuous {continuous}: at {x}");
     }
 }
 
