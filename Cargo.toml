@@ -117,6 +117,8 @@ tracing = { workspace = true }
 # Headless rendering of the editors (`gpui::TestAppContext`, `#[gpui::test]`),
 # the same set-up the UI crate's own tests use. Only test builds see it.
 gpui-ce = { workspace = true, features = ["test-support"] }
+# Reads what the debug lines log (`crate::debug_draw`).
+tracing-subscriber = { workspace = true }
 
 [lints]
 workspace = true
