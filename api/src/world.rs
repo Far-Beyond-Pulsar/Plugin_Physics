@@ -290,6 +290,11 @@ pub trait Physics: Send + Sync {
         None
     }
 
+    /// The objects that are in a trigger of `object` now, each once.
+    fn inside(&self, _object: Entity) -> Vec<Entity> {
+        Vec::new()
+    }
+
     fn push(&self, push: Push);
 
     fn blast(&self, blast: Blast);

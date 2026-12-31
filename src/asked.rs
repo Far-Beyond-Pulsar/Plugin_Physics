@@ -27,6 +27,12 @@ impl<T: Copy + PartialEq> Asked<T> {
         self.number
     }
 
+    /// What was last sent or shown, which takes the place of a value that
+    /// cannot be sent.
+    pub fn known(&self) -> Option<T> {
+        self.known
+    }
+
     /// Before the component is sent, holding `held`: whether the game set that
     /// since, which makes it a new ask.
     pub fn note(&mut self, held: T) -> bool {

@@ -150,6 +150,20 @@ pub fn above(world: &World, object: Entity) -> impl Iterator<Item = Entity> + '_
     std::iter::successors(world.parent_of(object), |&at| world.parent_of(at)).take(MAX_DEPTH)
 }
 
+/// Whether the `Transform` of `object` and of all that is above it are numbers
+/// throughout. One that is not is not taken into the simulation.
+pub fn placed_finitely(world: &World, object: Entity) -> bool {
+    std::iter::once(object)
+        .chain(above(world, object))
+        .all(|object| {
+            let held = world.get::<Transform>(object).map(|t| t.load());
+            held.is_none_or(|at| {
+                at.position.iter().all(|v| v.is_finite())
+                    && at.rotation.iter().chain(&at.scale).all(|v| v.is_finite())
+            })
+        })
+}
+
 /// Where a matrix puts things, and how large. An axis that `like` mirrors is
 /// mirrored in the scale and not turned.
 fn parts(matrix: DMat4, like: [f32; 3]) -> (Placement, DVec3) {
@@ -278,7 +292,8 @@ impl Hierarchy {
             self.reread(object, &mut moves);
         }
         for &object in touched.moved {
-            if !self.under.has(object) {
+            // What is under one that is nowhere stays where it was.
+            if !self.under.has(object) || !placed_finitely(world, object) {
                 continue;
             }
             let Some((_, scale)) = stands(world, object) else {
@@ -310,6 +325,10 @@ impl Hierarchy {
             let gone = !self.under.has(object) && !touched.rescan;
             // One that got a body, or was put on one, goes with that.
             let held = holds(world, object) || above(world, object).any(|at| holds(world, at));
+            if !gone && !held && !placed_finitely(world, object) {
+                self.carriers.insert(object);
+                continue;
+            }
             let now = (!gone && !held).then(|| stands(world, object)).flatten();
             let Some((now, _)) = now else {
                 moves.dropped.push(object);

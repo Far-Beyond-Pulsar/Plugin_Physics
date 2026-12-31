@@ -65,7 +65,8 @@ fn read_meshes(world: &mut World, touched: &Touched) -> Option<Part> {
 }
 
 fn read_from(access: &SkeletalPoseAccess, world: &mut World, touched: &Touched) -> Option<Part> {
-    let rows = read_rows_with(world, touched, (access.component)(), access.pose)?;
+    let mut rows = read_rows_with(world, touched, (access.component)(), access.pose)?;
+    rows.reject_unplaceable(world);
     let upsert = rows
         .upsert
         .into_iter()

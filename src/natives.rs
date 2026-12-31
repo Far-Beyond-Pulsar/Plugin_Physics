@@ -26,6 +26,7 @@ pub fn all() -> Vec<NativeFn> {
         sweep_sphere(),
         overlap_sphere(),
         overlap_box(),
+        in_trigger(),
         radial_impulse(),
         grid_of(),
         grid_at(),
@@ -226,6 +227,21 @@ fn overlap_box() -> NativeFn {
             }))
         },
     )
+}
+
+fn in_trigger() -> NativeFn {
+    node(
+        "physics::in_trigger",
+        "In Trigger",
+        "The objects that are in a trigger collider of `object` now, each once: \
+         those it heard `trigger_enter` of and no `trigger_exit` yet.",
+    )
+    .attr("outputs", "objects")
+    .params(["object"])
+    .side_effect_free()
+    .build(|host: &mut Host, object: Entity| {
+        world::of(host.world()).map_or_else(Vec::new, |physics| physics.inside(object))
+    })
 }
 
 fn radial_impulse() -> NativeFn {

@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::behavior::{read_rows_with, Part, PhysicsBehavior, Rows, Touched};
 use crate::declare_events;
 use crate::grids::{self, volume::Volume};
+use crate::hierarchy::placed_finitely;
 use crate::math::At;
 use crate::sim::Sim;
 
@@ -186,7 +187,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     if !any && !touched.rescan && touched.removed.is_empty() {
         return None;
     }
-    let rows = read_rows_with(
+    let mut rows = read_rows_with(
         world,
         touched,
         component_id::<PhysicsGridComponent>(),
@@ -203,6 +204,9 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             })
         },
     );
+    if let Some(rows) = &mut rows {
+        rows.reject_unplaceable(world);
+    }
     let mut ships: Vec<Entity> = world
         .query::<(&PhysicsGridComponent, &ComponentOwner)>()
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
@@ -223,6 +227,9 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     };
     // Where `object` is in the axes of `ship`, which is at `at`.
     let seen = |at: &At, object: Entity| -> Option<Pose> {
+        if !placed_finitely(world, object) {
+            return None;
+        }
         let child = world_transform_of(world, object)?;
         Some(at.sees(&At::of(&child)))
     };
