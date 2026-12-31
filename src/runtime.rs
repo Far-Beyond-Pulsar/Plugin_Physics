@@ -262,7 +262,12 @@ struct Streams {
 /// Where the ground of these objects was in the last frame, whether anything was
 /// simulated in it or not: who was put there since may be the first body. A
 /// resource of the session's scope.
-struct GroundsBefore(HashMap<Entity, Placement>);
+#[derive(Default)]
+struct GroundsBefore {
+    at: HashMap<Entity, Placement>,
+    /// Those that have moved.
+    moving: HashSet<Entity>,
+}
 
 /// A session's simulation: its thread, mailboxes, the component instances
 /// that began play and the game thread's view of the journals. A resource of
@@ -657,7 +662,8 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     }
     let before = scope.remove_resource::<GroundsBefore>();
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
-        keep_grounds(scope, frames_of(&pulsar_solids::sources(world)));
+        let now = frames_of(&pulsar_solids::sources(world));
+        keep_grounds(scope, OnTheWay::new(before, now));
         return;
     };
     show(world, session);
@@ -748,10 +754,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         lock(&shared.inbox).config = Some(self::settings());
     }
     // Once it is read where they were put.
-    let grounds = OnTheWay {
-        before: before.map(|before| before.0).unwrap_or_default(),
-        now: frames_of(&around.solids),
-    };
+    let grounds = OnTheWay::new(before, frames_of(&around.solids));
     let placed = if is_first {
         let all = bodies(world);
         go_along_at_once(world, streams, &grounds, &around.gravity, &all)
@@ -763,12 +766,13 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
-    keep_grounds(scope, grounds.now);
+    keep_grounds(scope, grounds);
 }
 
-fn keep_grounds(scope: &mut SessionScope, now: HashMap<Entity, Placement>) {
+fn keep_grounds(scope: &mut SessionScope, grounds: OnTheWay) {
+    let OnTheWay { now, moving, .. } = grounds;
     if !now.is_empty() {
-        scope.insert_resource(GroundsBefore(now));
+        scope.insert_resource(GroundsBefore { at: now, moving });
     }
 }
 
@@ -1070,9 +1074,27 @@ fn frames_of(solids: &Sources) -> HashMap<Entity, Placement> {
 struct OnTheWay {
     before: HashMap<Entity, Placement>,
     now: HashMap<Entity, Placement>,
+    /// Those that have moved, in this frame or an earlier one: the simulation may
+    /// have them behind still.
+    moving: HashSet<Entity>,
 }
 
 impl OnTheWay {
+    fn new(before: Option<GroundsBefore>, now: HashMap<Entity, Placement>) -> Self {
+        let GroundsBefore { at, mut moving } = before.unwrap_or_default();
+        moving.retain(|ground| now.contains_key(ground));
+        let moves = now.iter().filter(|(ground, now)| {
+            let before = at.get(*ground);
+            before.is_some_and(|before| before != *now)
+        });
+        moving.extend(moves.map(|(ground, _)| *ground));
+        Self {
+            before: at,
+            now,
+            moving,
+        }
+    }
+
     fn of(&self, object: Entity) -> Option<(&Placement, &Placement)> {
         Some((self.before.get(&object)?, self.now.get(&object)?))
     }
@@ -1081,7 +1103,9 @@ impl OnTheWay {
 /// What was `moved` since the last frame was put somewhere on the ground as it
 /// was then. Where that pulls it, it goes along from now on, not only once the
 /// simulation has it: ground may go far in a frame. Returns where on the ground
-/// each was put. What another machine moves is put on it as it is now.
+/// each was put, also where the ground is as it was, as in a second frame of one
+/// tick: the simulation may have it further back. What another machine moves is
+/// put on it as it is now.
 fn go_along_at_once(
     world: &mut World,
     streams: &mut Streams,
@@ -1112,9 +1136,12 @@ fn go_along_at_once(
         let Some(well) = pull.puller(at.position.into()) else {
             continue;
         };
-        let Some((before, now)) = grounds.of(well.object).filter(|(was, is)| was != is) else {
+        let Some((before, now)) = grounds.of(well.object) else {
             continue;
         };
+        if !grounds.moving.contains(&well.object) {
+            continue;
+        }
         let ground = if is_along { now } else { before };
         let ride = Ride {
             ground: well.object,
@@ -1123,7 +1150,9 @@ fn go_along_at_once(
         placed.insert(owner, Some(ride));
         let turns = !walks(world, owner);
         let riding = Riding { ride, turns };
-        put_along(world, &mut streams.self_writes, owner, &riding, now);
+        if before != now {
+            put_along(world, &mut streams.self_writes, owner, &riding, now);
+        }
         streams.rides.insert(owner, riding);
     }
     placed
@@ -1442,10 +1471,16 @@ mod tests {
             position: glam::DVec3::new(x, 0.0, 0.0),
             ..Placement::IDENTITY
         };
-        let grounds = OnTheWay {
-            before: HashMap::from([(ground, at(0.0))]),
-            now: HashMap::from([(ground, at(500.0))]),
+        let grounds = |before: Option<GroundsBefore>, x: f64| {
+            OnTheWay::new(before, HashMap::from([(ground, at(x))]))
         };
+        let kept = |grounds: OnTheWay| {
+            Some(GroundsBefore {
+                at: grounds.now,
+                moving: grounds.moving,
+            })
+        };
+        let rests = grounds(kept(grounds(None, 0.0)), 0.0);
         let well = pulsar_gravity::Well {
             object: ground,
             centre: glam::DVec3::new(500.0, 0.0, 0.0),
@@ -1459,7 +1494,18 @@ mod tests {
         };
         let mut streams = Streams::default();
         let moved = HashSet::from([near, far, ground]);
-        let placed = go_along_at_once(&mut world, &mut streams, &grounds, &gravity, &moved);
+        let still = Gravity {
+            wells: vec![pulsar_gravity::Well {
+                centre: glam::DVec3::ZERO,
+                ..gravity.wells[0]
+            }],
+            ..gravity.clone()
+        };
+        let placed = go_along_at_once(&mut world, &mut streams, &rests, &still, &moved);
+        assert!(placed[&near].is_none(), "this ground never moved");
+
+        let flies = grounds(kept(rests), 500.0);
+        let placed = go_along_at_once(&mut world, &mut streams, &flies, &gravity, &moved);
         let ride = placed[&near].expect("it is on the ground");
         assert_eq!(ride.at.position, glam::DVec3::new(0.0, 12.0, 0.0));
         assert!(placed[&far].is_none() && !placed.contains_key(&ground));
@@ -1467,6 +1513,14 @@ mod tests {
         assert_eq!(load(near).position, [500.0, 12.0, 0.0]);
         assert_eq!(load(far).position, [0.0, 900.0, 0.0]);
         assert_eq!(streams.self_writes.get(&near), Some(&load(near)));
+
+        // Put there again before the ground goes on: the simulation may have the
+        // ground where it was, so it must know where on it that is.
+        let same = grounds(kept(flies), 500.0);
+        let placed = go_along_at_once(&mut world, &mut streams, &same, &gravity, &moved);
+        let ride = placed[&near].expect("it is on ground that flies");
+        assert_eq!(ride.at.position, glam::DVec3::new(0.0, 12.0, 0.0));
+        assert_eq!(load(near).position, [500.0, 12.0, 0.0]);
     }
 
     #[test]
