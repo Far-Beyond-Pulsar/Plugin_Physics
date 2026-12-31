@@ -80,7 +80,14 @@ pub struct JointOrder {
     broken: bool,
 }
 
-#[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
+#[engine_class(
+    version = 2,
+    category = "Physics",
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 #[category("Joint", category_color = "#F4C542")]
 #[category("Limits", category_color = "#A78BFA")]
 #[category("Motor", category_color = "#F97316")]
@@ -138,6 +145,7 @@ pub struct JointComponent {
     /// game, and kept current by the simulation. Unset it, or edit the joint,
     /// to join it again.
     #[property(category = "Joint")]
+    #[added(in = 2)]
     pub broken: bool,
     /// What a script last asked. Public so that a joint can be written with
     /// `..Default::default()`; only the joint uses it.
