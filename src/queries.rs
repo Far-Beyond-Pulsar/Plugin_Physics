@@ -26,6 +26,7 @@ use physics_api::world::{Bulk, Filter, Found, Hit, LayerMask, Placed, Ray, Shape
 use pulsar_scenedb::Entity;
 use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::{Met, Owner, Region};
+use pulsar_world_registry::pulsar_scene_model::past::Shift;
 use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::partitioning::{Bvh, BvhNode, BvhWorkspace};
 use rapier3d::parry::query::details::{NormalConstraints, ShapeCastOptions};
@@ -109,7 +110,19 @@ impl Slot {
         }
     }
 
+    /// Whether `filter` lets it through where it is.
     fn passes(&self, filter: &Filter) -> bool {
+        self.is_let_through(filter) && self.shift(filter).is_none()
+    }
+
+    /// How `filter` finds it elsewhere. Ground is found where it is: its
+    /// source, which rays ask too, is nowhere else.
+    fn shift<'a>(&self, filter: &Filter<'a>) -> Option<&'a Shift> {
+        let moved = filter.moved.filter(|_| self.ground.is_none())?;
+        moved.get(&self.object?)
+    }
+
+    fn is_let_through(&self, filter: &Filter) -> bool {
         self.layers & filter.layers.0 != 0
             && (filter.triggers || !self.trigger)
             && (self.dynamic || !filter.only_dynamic)
@@ -344,6 +357,58 @@ impl Snapshot {
         })
     }
 
+    /// The colliders that `filter` finds elsewhere than they are, each with
+    /// how, and its group's place. `from` is where the query starts: it does not
+    /// meet the hull that this is in.
+    ///
+    /// Such a collider stays where it is, and the query is brought to it
+    /// instead: that is the same, and the tree and the grids need not know.
+    fn elsewhere<'a>(
+        &'a self,
+        from: DVec3,
+        filter: &'a Filter,
+    ) -> impl Iterator<Item = (&'a Slot, &'a Shift, &'a Shown)> {
+        let moved = filter.moved.into_iter().flatten();
+        moved.flat_map(move |(object, shift)| {
+            let leaves = self.objects.get(object).into_iter().flatten();
+            let slots = leaves
+                .filter_map(|leaf| self.slot(*leaf))
+                .filter(|slot| slot.ground.is_none() && slot.is_let_through(filter));
+            let is_in = |place: &Shown| {
+                let grid = place.grid.as_ref().filter(|grid| grid.object == *object);
+                grid.is_some_and(|grid| grid.holds(shift.point_now(from), false))
+            };
+            let mut slots = slots.peekable();
+            let is_hull = slots.peek().is_some() && self.places.iter().any(is_in);
+            slots.filter(move |_| !is_hull).filter_map(move |slot| {
+                let place = self.places.iter().find(|place| place.group == slot.group)?;
+                Some((slot, shift, place))
+            })
+        })
+    }
+
+    /// Where `ray` meets those.
+    fn hits_elsewhere<'a>(
+        &'a self,
+        ray: &'a Ray,
+        direction: Vec3,
+        filter: &'a Filter,
+    ) -> impl Iterator<Item = Hit> + 'a {
+        let elsewhere = self.elsewhere(ray.origin, filter);
+        elsewhere.filter_map(move |(slot, shift, place)| {
+            let turn = shift.turn().as_quat();
+            let (from, way) = (shift.point_now(ray.origin), turn.inverse() * direction);
+            let local = LocalRay::new(place.local(from), place.inward(way));
+            let hit = (slot.shape).cast_ray_and_get_normal(&slot.pose, &local, ray.length, true)?;
+            let hit = ray_hit(self, slot, (from, 0.0, way), place, &hit);
+            Some(Hit {
+                point: ray.origin + direction.as_dvec3() * f64::from(hit.distance),
+                normal: turn * hit.normal,
+                ..hit
+            })
+        })
+    }
+
     pub fn raycast(&self, ray: &Ray, filter: &Filter) -> Option<Hit> {
         let direction = direction(ray)?;
         let hulls = around(&self.places, ray.origin);
@@ -365,6 +430,7 @@ impl Snapshot {
                 let slot = self.slot(leaf)?;
                 Some(ray_hit(self, slot, (from, start, direction), place, &hit))
             })
+            .chain(self.hits_elsewhere(ray, direction, filter))
             .min_by(nearer);
         let reach = met.as_ref().map_or(ray.length, |hit| hit.distance);
         let beyond = self.sources.hits(ray, direction, reach, filter, &hulls);
@@ -400,6 +466,7 @@ impl Snapshot {
                     }),
             );
         }
+        hits.extend(self.hits_elsewhere(ray, direction, filter));
         for hit in self
             .sources
             .hits(ray, direction, ray.length, filter, &hulls)
@@ -455,7 +522,40 @@ impl Snapshot {
                     distance,
                 })
             })
-            .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            .chain(self.sweeps_elsewhere((&*shape, at), direction, length, filter))
+            .min_by(nearer)
+    }
+
+    /// Where `shape`, swept from `at`, touches what `filter` finds elsewhere.
+    fn sweeps_elsewhere<'a>(
+        &'a self,
+        (shape, at): (&'a dyn RapierShape, At),
+        direction: Vec3,
+        length: f32,
+        filter: &'a Filter,
+    ) -> impl Iterator<Item = Hit> + 'a {
+        let elsewhere = self.elsewhere(at.position, filter);
+        elsewhere.filter_map(move |(slot, shift, place)| {
+            let turn = shift.turn().as_quat();
+            let pose = posed(shift, place, &at);
+            let way = place.inward(turn.inverse() * direction);
+            let hit = Sweeps.cast_shapes(
+                &slot.pose.inv_mul(&pose),
+                slot.pose.rotation.inverse() * way,
+                &*slot.shape,
+                shape,
+                ShapeCastOptions::with_max_time_of_impact(length),
+            );
+            let hit = hit.ok().flatten()?;
+            let out = place.outward(slot.pose.rotation * hit.normal1);
+            let point = shift.point_then(place.world(slot.pose * hit.witness1));
+            Some(Hit {
+                found: slot.found(),
+                point,
+                normal: facing(turn * out, hit.time_of_impact, direction),
+                distance: hit.time_of_impact,
+            })
+        })
     }
 
     pub fn bulk(&self, object: Entity) -> Option<Bulk> {
@@ -534,8 +634,28 @@ impl Snapshot {
                     .map(Slot::found),
             );
         }
+        let elsewhere = self.elsewhere(at.position, filter);
+        found.extend(
+            elsewhere
+                .filter(|(slot, shift, place)| {
+                    let between = posed(shift, place, &at).inv_mul(&slot.pose);
+                    DefaultQueryDispatcher
+                        .intersection_test(&between, &*shape, &*slot.shape)
+                        .unwrap_or(false)
+                })
+                .map(|(slot, ..)| slot.found()),
+        );
         found
     }
+}
+
+/// `at` in the axes of `place`, for what was elsewhere: as it lay to that then.
+fn posed(shift: &Shift, place: &Shown, at: &At) -> Pose {
+    let turned = shift.turn().as_quat().inverse() * at.rotation;
+    Pose::from_parts(
+        place.local(shift.point_now(at.position)),
+        place.turned_in(turned),
+    )
 }
 
 /// How far along a line it is first in `region`; `None` when it is not.

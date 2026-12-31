@@ -30,17 +30,20 @@ use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::behavior::{behaviors, Output, Part};
+use crate::borne::{self, Borne};
+use crate::carriers::{self, Carriers};
 use crate::colliders::Colliders;
 use crate::components::character_placed;
 use crate::components::joints_regroup;
 use crate::drivers;
 use crate::floating::Floating;
 use crate::grids::{self, Grids};
-use crate::ground::{Ground, Ride};
+use crate::ground::{needs_ground, Ground, Ride};
 use crate::groups::Layers;
 use crate::holds::Holds;
 use crate::loose::Loose;
 use crate::math::{array, single, vector, At};
+use crate::passages;
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
@@ -162,6 +165,8 @@ pub struct Sim {
     pub refresh: bool,
     /// What is wrong with the use of either.
     pub problems: Problems,
+    /// Who was put somewhere since the last run, and where on moving ground.
+    pub placed: HashMap<Entity, Option<Ride>>,
     /// Impulses and forces for this run.
     pub pushes: Vec<Pushed>,
     publisher: Publisher,
@@ -179,6 +184,8 @@ pub struct Sim {
     pub walking: HashMap<RigidBodyHandle, Vector>,
     /// The moving body under each character that weighs on one.
     pub stands: Stands,
+    /// The bodies that go where another takes them.
+    pub borne: Borne,
     /// What other plugins say is solid, near the bodies.
     pub ground: Ground,
     /// What other plugins have that moves without an object, near the bodies.
@@ -201,6 +208,10 @@ pub struct Sim {
     pub held: HashSet<RigidBodyHandle>,
     /// The physics grids, and what is in them.
     pub grids: Grids,
+    /// Where one place leads to another, as of the last submission.
+    pub passages: Vec<pulsar_solids::Passage>,
+    /// The objects without a body that something moves.
+    pub carriers: Carriers,
     /// The scene's gravity, as of the last submission.
     pub told: Gravity,
     /// It, with what pulls where the simulation has that by now.
@@ -246,6 +257,7 @@ impl Default for Sim {
             surfaces: Surfaces::default(),
             refresh: false,
             problems: Problems::default(),
+            placed: HashMap::new(),
             pushes: Vec::new(),
             publisher: Publisher::default(),
             scene: Arc::default(),
@@ -255,6 +267,7 @@ impl Default for Sim {
             steps: 0,
             walking: HashMap::new(),
             stands: Stands::new(),
+            borne: Borne::default(),
             ground: Ground::default(),
             loose: Loose::default(),
             floating: Floating::default(),
@@ -266,6 +279,8 @@ impl Default for Sim {
             held: HashSet::new(),
             space: Space::default(),
             grids: Grids::default(),
+            passages: Vec::new(),
+            carriers: Carriers::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
             pushed: Vec::new(),
@@ -416,6 +431,18 @@ impl Sim {
         }
     }
 
+    /// Puts who was `placed` where that is on the ground as it is in here.
+    fn place_on_ground(&mut self) {
+        for (owner, ride) in std::mem::take(&mut self.placed) {
+            let at = ride.and_then(|ride| self.ground.place(&ride));
+            let handle = self.owner_body.get(&owner).copied();
+            let handle = handle.filter(|&handle| needs_ground(self, handle));
+            if let (Some(at), Some(handle)) = (at, handle) {
+                self.put(handle, &at);
+            }
+        }
+    }
+
     /// Insert a body for `owner` at `at` and remember it.
     pub fn insert_body(&mut self, owner: Entity, at: &At, body: RigidBody) -> RigidBodyHandle {
         let handle = self.insert_free(at, body);
@@ -433,6 +460,7 @@ impl Sim {
                 self.colliders.touch_body(body);
             }
             self.walking.remove(&handle);
+            self.borne.forget(handle);
             self.remove_with(handle, false);
             self.mark_dirty(owner);
         }
@@ -441,6 +469,11 @@ impl Sim {
     /// Remove a body that is no object's, and its colliders with it.
     pub fn remove(&mut self, handle: RigidBodyHandle) {
         self.remove_with(handle, true);
+    }
+
+    /// Remove a body that is no object's. Its colliders stay in the world.
+    pub fn remove_under(&mut self, handle: RigidBodyHandle) {
+        self.remove_with(handle, false);
     }
 
     fn remove_with(&mut self, handle: RigidBodyHandle, colliders: bool) {
@@ -789,6 +822,8 @@ impl Sim {
                     settle(self);
                 }
             }
+            self.place_on_ground();
+            borne::settle(self);
             self.dirty.clear();
             self.refresh = false;
             self.settle_masses();
@@ -817,6 +852,7 @@ impl Sim {
         let mut ground = std::mem::take(&mut self.ground);
         ground.aim(self, self.accumulator + dt, late);
         self.ground = ground;
+        carriers::aim(self, self.accumulator + dt, late);
         let mut loose = std::mem::take(&mut self.loose);
         loose.follow(self, dt);
         self.loose = loose;
@@ -853,6 +889,7 @@ impl Sim {
             ground.step(self, step_seconds);
             ground.draw_along(&self.told.wells, &mut self.gravity.wells);
             self.ground = ground;
+            carriers::step(self, step_seconds);
             // Before the drivers' blows, which what is aboard passes on too.
             if self.space.has_grids() {
                 grids::weigh(self);
@@ -861,6 +898,7 @@ impl Sim {
             Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
             holds.go_along(self, step_seconds);
+            let starts = passages::starts(self);
             self.pipeline.step(
                 gravity,
                 &self.params,
@@ -872,10 +910,11 @@ impl Sim {
                 &mut self.impulse_joints,
                 &mut self.multibody_joints,
                 &mut self.ccd,
-                &Hooks(&self.stands, &self.collider_info),
+                &Hooks(&self.stands, &self.collider_info, &self.borne),
                 &self.collector,
             );
             self.steps += 1;
+            passages::cross(self, starts, &mut out);
             if self.space.has_grids() {
                 grids::push_back(self, step_seconds);
                 grids::follow(self, 0.0);

@@ -76,7 +76,7 @@ Makes an object move under the simulation.
 
 | Property | Meaning |
 |---|---|
-| `body_type` | `Dynamic` (forces, gravity, collisions), `Kinematic` (follows the object's `Transform`, pushes dynamic bodies) or `Static` (never moves) |
+| `body_type` | `Dynamic` (forces, gravity, collisions), `Kinematic` (follows the object's `Transform`, pushes dynamic bodies) or `Static` (stays where its object is) |
 | `mass` | Total mass in kg, whatever the colliders are made of; `0` derives it from the colliders' density (their material's, else 1 kg/m³) |
 | `center_of_mass` | Where the body balances, in metres from the object's origin along its axes; used while `custom_center_of_mass` is on, else the colliders decide |
 | `inertia` | How hard it is to turn about each of the object's axes, in kg m²; `0` on an axis takes the colliders', scaled to `mass` |
@@ -87,6 +87,24 @@ Makes an object move under the simulation.
 | `linear_velocity`, `angular_velocity` | The starting velocity; the simulation keeps them current while the body moves, and writing one sets the body's ([A value both sides write](#how-it-works)) |
 
 One body per object: the first body component wins.
+
+#### Bodies under other objects
+
+A body starts where its object is in the world, under any number of parents, and
+its colliders are as large. What it does when something above it moves depends
+on its type:
+
+- a **dynamic** body stays where physics has it, awake or asleep. Its
+  `Transform` is written again for where its parent is now (`src/apart.rs`), so
+  writing it still puts the body there, relative to the parent;
+- a **kinematic** body goes along at the speed that takes it there, whether a
+  script or physics moves what it is under, and takes along what stands on it;
+- a **static** body goes along in the same way.
+
+A kinematic or static body does not touch the bodies and characters it is under
+(`src/borne.rs`), which it would push away and then follow. Dynamic bodies do.
+Giving a body another parent puts it where its `Transform` then says. Under a
+physics grid's object the grid decides ([below](#physicsgridcomponent)).
 
 ### ColliderComponent
 
@@ -136,6 +154,22 @@ shows, with everything under it, or from the `.mesh` file it names, placed by
 that name the same file at the same scale share one shape in memory
 (`src/components/collider_asset.rs`).
 
+#### Under other objects
+
+A collider is where its object is in the world, under any number of parents, and
+as large (`src/hierarchy.rs`). What takes it along is the nearest of these:
+
+- a `RigidBodyComponent` or character controller on its own object, or on one
+  above it: the collider is then a part of that body, adds to its mass unless
+  the body sets one, and never collides with the body's other colliders;
+- an object above it, without a body, that a script or the scene moves: the
+  collider hangs on a kinematic body that the simulation makes for that object
+  (`src/carriers.rs`), so what stands on it is taken along. It goes with ground
+  that moves in the same way, such as a house on a planet;
+- a physics grid's object above it: it is part of the grid's interior.
+
+One that is under nothing that moves is fixed scenery.
+
 ### JointComponent
 
 Constrains this object's body to another object's (`connected_object`, by
@@ -144,6 +178,11 @@ name) or to the world when empty. Kinds: `Fixed`, `Hinge`, `Slider`,
 hinges), spring stiffness/damping/rest length and `collide_connected`.
 `break_force` removes the joint when its load exceeds it. A joint waits
 until both bodies exist and connects as soon as they do.
+
+A hinge or slider has a motor (`motor`: off, velocity or position) with a
+target and a `motor_strength`, the most it pushes with. Scripts and
+Blueprints use `drive_motor`, `move_motor`, `stop_motor`, `break_joint`,
+`reconnect_joint` and `is_broken`.
 
 ### CharacterControllerComponent
 
@@ -178,6 +217,11 @@ its object has `pulsar_scene_model::motion::Stance`, the turn from standing
 level; `desired_velocity` stays a velocity in the world. Ground that moves takes
 it along and turns it, in the air too while that ground's pull holds it.
 
+Its object may be under another one. It starts where that puts it, and then
+stays where it stands, facing as it does, when what it is under moves
+(`apart.rs`); only what it stands on takes it along. A scale does not change its
+capsule.
+
 A controller owns its object's body; do not add a `RigidBodyComponent` to the
 same object.
 
@@ -205,6 +249,11 @@ A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Drag`, with `strength`, `radius` and `falloff` (`Constant`, `Linear`,
 `Quadratic`). `affected_layer` limits it to bodies with a collider on the layers
 it names (separated by commas); empty is every body.
+
+It is centred on its object, wherever that is in the world, and goes along with
+it and with what that is under, also when physics moves those. `direction` and
+the axis of a `Vortex` are in the object's axes. `radius` is in metres, whatever
+the scale.
 
 ### RagdollComponent
 
@@ -277,6 +326,10 @@ stood still, and goes with it however it moves.
 - **Grids in grids** (a rover in a hangar in a carrier): what something is in is
   the smallest volume that holds it, and a grid's object goes only into a grid
   with a larger volume than its own that is not inside it.
+- **Between servers**: a grid's object and all that is in it change zone
+  together, whatever its size, and who boards one of another zone goes to that
+  zone. `src/grids/aboard.rs` tells the game what is in a grid
+  (`pulsar_scene_model::aboard`).
 - **Ship forces**, off by default: `feel_motion` (0 to 1) makes the object's
   speeding up and turning felt inside, up to `feel_limit` m/s²; `push_back`
   puts the weight and blows of the dynamic bodies aboard on the object's
@@ -471,6 +524,10 @@ it before every fixed step, on its own thread:
 
 - `members`, once a frame: the bodies it drives and how far around each it looks
   for ground (at most 100 m), so that ground is solid there.
+- `place`, once a step, before `step`: bodies that have to be elsewhere than the
+  simulation has them, because another machine says so (`Place`: where, and how
+  fast). A driver that predicts what a player drives corrects it with this. What
+  joints or a physics grid hold cannot be told that way: `StepScene::is_free`.
 - `step`, once a step: it reads bodies and casts rays and shapes in the scene as
   the last step left it (`StepScene`), and answers with impulses (`StepPush`).
   They are applied together when every driver has answered, after the force
@@ -705,9 +762,14 @@ stops with the last component and with the session.
   (`pulsar_solids::SolidSource::raycast`) where they have no collider. Sweeps and
   overlaps meet them only where a body or a character is near, since only there
   they are colliders.
-- Parent transforms are ignored; bodies use the object's own `Transform`
-  (except under a physics grid's object), and colliders its own scale. So a
-  still body is not part of a planet that moves.
+- A dynamic body is not part of a planet that moves, but a kinematic or static
+  one under it is, and so is a collider without a body.
+- Each kinematic or static body under a parent that moves is told to the
+  simulation in every frame, and each dynamic one has its `Transform` written.
+  Scenery that moves in large numbers is cheaper without bodies.
+- A parent that moves is one message, however many colliders without a body are under it. The simulation
+  still takes every collider under it along, so its thread's cost grows with
+  how many there are.
 - A collider with `scale_with_object` keeps its object in the world of a level
   that streams: how far it reaches is asked without the object, so its scale is
   not known.
@@ -732,11 +794,14 @@ stops with the last component and with the session.
 | `src/asked.rs` | What the game set of a value that the simulation also writes |
 | `src/sim.rs` | The shared Rapier world and fixed-step loop |
 | `src/outline.rs` | Colliders and joints as the editor viewport draws them |
+| `src/hierarchy.rs`, `src/carriers.rs` | What each collider's object is under, and the bodies of those objects that something moves |
+| `src/apart.rs`, `src/borne.rs` | Bodies under other objects: where the dynamic ones are, and which do not touch what they are under |
 | `src/ground.rs` | Other plugins' solid ground as colliders around the bodies |
 | `src/loose.rs` | Other plugins' bodies that are no objects, near what moves |
 | `src/voxels.rs` | Contacts of a body of voxels with a mesh, which the collision library lacks |
 | `src/motion.rs` | How ground that moves goes through a run |
 | `src/grids.rs`, `grids/volume.rs` | Physics grids: their frames, their volumes, and what crosses into and out of them |
+| `src/grids/aboard.rs` | What is in a grid, for who sends a ship to another server with all that is in it |
 | `src/space.rs` | Where in the simulation each part of the world is |
 | `src/runtime.rs` | The driver: journals in, thread, results out |
 | `src/solids.rs` | The still colliders as solid ground for the rest of the engine, the moving ones as boxes and the thin ones as panels (`pulsar_solids`) |

@@ -23,10 +23,15 @@ use plugin_editor_api::*;
 #[cfg(feature = "editor")]
 rust_i18n::i18n!("locales", fallback = "en");
 
+mod apart;
 mod asked;
 pub mod assets;
 mod behavior;
+mod borne;
 mod cadence;
+mod carriers;
+#[cfg(feature = "editor")]
+mod collider_mode;
 mod colliders;
 mod components;
 mod drivers;
@@ -39,6 +44,7 @@ mod grids;
 mod ground;
 mod groups;
 mod handle;
+mod hierarchy;
 mod holds;
 mod lifecycle;
 mod loose;
@@ -48,7 +54,9 @@ mod mesh_bench;
 mod motion;
 mod natives;
 #[cfg(feature = "gpu")]
+mod ongoing;
 mod outline;
+mod passages;
 mod physics_events;
 mod problems;
 mod project_files;

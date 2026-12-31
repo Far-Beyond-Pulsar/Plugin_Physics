@@ -85,6 +85,7 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         .class::<ColliderComponent>(ClassSpec {
             actor: Some(ActorTable::of_world::<ColliderComponent>()),
             solid: Some(crate::streaming::collider_reach),
+            reach_assets: Some(crate::streaming::collider_assets),
             ..ClassSpec::default()
         })
         .class::<JointComponent>(ClassSpec {
@@ -154,6 +155,15 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         sources: crate::solids::sources,
     });
 
+    // Whoever sends a ship to another server asks what is in it.
+    p.add(
+        pulsar_world_registry::pulsar_scene_model::aboard::RoomsRegistration {
+            origin: p.origin(),
+            name: "physics.grids",
+            rooms: crate::grids::aboard::rooms,
+        },
+    );
+
     // An edited material or layer table reaches a running simulation.
     p.add(
         engine_backend::scene::game_hooks::AssetChangedRegistration {
@@ -222,7 +232,7 @@ mod editor {
     use std::sync::Arc;
 
     use crate::builtin_provider::PhysicsBuiltinProvider;
-    use ui_level_editor::extend::{WorldSettingField, WorldSettingKind};
+    use plugin_editor_api::world_settings::{WorldSettingField, WorldSettingKind};
 
     pub(super) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         // The property categories, translated where shown (`locales/`).
@@ -231,6 +241,14 @@ mod editor {
             origin: p.origin(),
             id: PhysicsBuiltinProvider::ID,
             create: || Arc::new(PhysicsBuiltinProvider),
+        });
+
+        // Drag handles that resize colliders, in the mode picker.
+        p.add(ui_level_editor::extend::ToolModeRegistration {
+            origin: p.origin(),
+            id: "physics.colliders",
+            order: 17,
+            make: || Box::new(crate::collider_mode::ColliderMode),
         });
 
         // What the running level reports (`crate::problems`), translated.

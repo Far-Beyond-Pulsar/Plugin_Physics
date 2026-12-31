@@ -23,6 +23,7 @@ use rapier3d::prelude::SharedShape;
 
 use crate::components::collider_asset;
 use crate::components::*;
+use crate::hierarchy::above;
 use crate::math::{quat_from_euler_degrees, vector};
 
 const SOLID: [f32; 4] = [0.45, 0.9, 0.45, 1.0];
@@ -41,18 +42,14 @@ const MOST_TRIANGLES: usize = 20_000;
 
 /// Where an object is, for what is drawn on it.
 #[derive(Clone, Copy)]
-struct Frame {
-    position: DVec3,
-    rotation: Quat,
+pub(crate) struct Frame {
+    pub(crate) position: DVec3,
+    pub(crate) rotation: Quat,
 }
 
 impl Frame {
-    fn of(world: &World, object: Entity, grids: bool) -> Option<Self> {
-        let at = if grids {
-            world_transform_of(world, object)?
-        } else {
-            world.get::<Transform>(object)?.load()
-        };
+    pub(crate) fn of(world: &World, object: Entity) -> Option<Self> {
+        let at = world_transform_of(world, object)?;
         let [x, y, z, w] = quat_from_euler_degrees(at.rotation);
         Some(Self {
             position: DVec3::from(at.position),
@@ -60,7 +57,7 @@ impl Frame {
         })
     }
 
-    fn point(&self, local: Vec3) -> DVec3 {
+    pub(crate) fn point(&self, local: Vec3) -> DVec3 {
         self.position + (self.rotation * local).as_dvec3()
     }
 }
@@ -229,7 +226,7 @@ fn color_of(world: &World, owner: Entity, plain: [f32; 4]) -> [f32; 4] {
     }
 }
 
-fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
+fn colliders(world: &World, all: bool, lines: &mut Lines) {
     let shown: Vec<(Entity, &ColliderComponent)> = drawn::<ColliderComponent>(world, all)
         .filter(|(_, collider)| collider.enabled)
         .collect();
@@ -243,7 +240,7 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
             ) && collider.mesh.is_empty()
         })
         .filter_map(|&(owner, _)| {
-            let frame = Frame::of(world, owner, grids)?;
+            let frame = Frame::of(world, owner)?;
             let placed =
                 glam::DMat4::from_rotation_translation(frame.rotation.as_dquat(), frame.position);
             Some((owner, placed.inverse()))
@@ -252,16 +249,19 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
     let geometry = if owners.is_empty() {
         HashMap::new()
     } else {
-        collider_geometry::gather(world, &owners)
+        let is_owner = |object| owners.contains_key(&object);
+        let gathered = collider_geometry::gather(world, &owners, is_owner);
+        let gathered = gathered.into_iter();
+        gathered
+            .map(|(owner, shown)| (owner, shown.geometry()))
+            .collect()
     };
     for (owner, collider) in shown {
-        let Some(frame) = Frame::of(world, owner, grids) else {
+        let Some(frame) = Frame::of(world, owner) else {
             continue;
         };
         let description: Description = collider.description();
-        let scale = world
-            .get::<Transform>(owner)
-            .map_or([1.0; 3], |transform| transform.load().scale);
+        let scale = world_transform_of(world, owner).map_or([1.0; 3], |at| at.scale);
         let Some(placed) = description.placed(scale) else {
             continue;
         };
@@ -287,9 +287,9 @@ fn colliders(world: &World, all: bool, grids: bool, lines: &mut Lines) {
     }
 }
 
-fn characters(world: &World, all: bool, grids: bool, lines: &mut Lines) {
+fn characters(world: &World, all: bool, lines: &mut Lines) {
     for (owner, walker) in drawn::<CharacterControllerComponent>(world, all) {
-        let Some(frame) = Frame::of(world, owner, grids) else {
+        let Some(frame) = Frame::of(world, owner) else {
             continue;
         };
         let radius = walker.radius.max(0.0);
@@ -359,7 +359,7 @@ fn joint(own: Frame, other: Option<Frame>, joint: &JointComponent, lines: &mut L
     lines.segment(middle, point(steps), LIMIT);
 }
 
-fn joints(world: &World, all: bool, grids: bool, lines: &mut Lines) -> HashSet<Entity> {
+fn joints(world: &World, all: bool, lines: &mut Lines) -> HashSet<Entity> {
     let shown: Vec<(Entity, &JointComponent)> = drawn(world, all).collect();
     // The objects they name.
     let names: HashMap<&str, Entity> = if shown.iter().any(|(_, j)| !j.connected_object.is_empty())
@@ -373,12 +373,12 @@ fn joints(world: &World, all: bool, grids: bool, lines: &mut Lines) -> HashSet<E
     };
     let mut connected = HashSet::new();
     for (owner, component) in shown {
-        let Some(own) = Frame::of(world, owner, grids) else {
+        let Some(own) = Frame::of(world, owner) else {
             continue;
         };
         let other = names.get(component.connected_object.as_str()).copied();
         connected.extend(other);
-        let other = other.and_then(|other| Frame::of(world, other, grids));
+        let other = other.and_then(|other| Frame::of(world, other));
         joint(own, other, component, lines);
     }
     connected
@@ -390,14 +390,18 @@ fn outlines(
     world: &World,
     all: bool,
 ) -> (Vec<helio::WorldVertex>, HashSet<Entity>, Vec<SharedShape>) {
-    let grids = world.query::<&PhysicsGridComponent>().next().is_some();
     let mut lines = Lines::default();
-    colliders(world, all, grids, &mut lines);
-    characters(world, all, grids, &mut lines);
-    let mut watched = joints(world, all, grids, &mut lines);
+    colliders(world, all, &mut lines);
+    characters(world, all, &mut lines);
+    let mut watched = joints(world, all, &mut lines);
     watched.extend(drawn::<ColliderComponent>(world, all).map(|(owner, _)| owner));
     watched.extend(drawn::<CharacterControllerComponent>(world, all).map(|(owner, _)| owner));
     watched.extend(drawn::<JointComponent>(world, all).map(|(owner, _)| owner));
+    // What they are under takes them along.
+    let above: Vec<Entity> = (watched.iter())
+        .flat_map(|&object| above(world, object))
+        .collect();
+    watched.extend(above);
     (lines.0, watched, lines.1)
 }
 
@@ -491,7 +495,7 @@ pub(crate) fn new_lines(world: &World) -> Box<dyn EditorLines> {
 mod tests {
     use super::*;
     use pulsar_world_registry::pulsar_scene_model::attachments::{self, NewInstance};
-    use pulsar_world_registry::pulsar_scene_model::TransformValue;
+    use pulsar_world_registry::pulsar_scene_model::{SceneWorldExt, TransformValue};
 
     fn object(world: &mut World, position: [f64; 3], selected: bool) -> Entity {
         let object = world.spawn();
@@ -583,6 +587,28 @@ mod tests {
 
     /// A collider is drawn as large as it is simulated, and again when its
     /// object is scaled.
+    #[test]
+    fn what_is_under_an_object_is_drawn_where_that_takes_it() {
+        let mut world = World::new();
+        let folder = object(&mut world, [10.0, 0.0, 0.0], false);
+        let hero = object(&mut world, [0.0, 0.0, 5.0], true);
+        world.reparent(hero, Some(folder)).unwrap();
+        attach(&mut world, hero, CharacterControllerComponent::default());
+        let mut lines = PhysicsLines::new(&world);
+        let (low, high) = bounds(&lines.update(&world, false).unwrap(), SELECTED);
+        let middle = (low + high) * 0.5;
+        assert!(
+            middle.distance(Vec3::new(10.0, 0.0, 5.0)) < 0.01,
+            "{middle}"
+        );
+        assert!(lines.update(&world, false).is_none());
+        let mut transform = world.get_mut::<Transform>(folder).unwrap();
+        transform.get_mut().position[0] = 20.0;
+        drop(transform);
+        let (low, high) = bounds(&lines.update(&world, false).unwrap(), SELECTED);
+        assert!(((low + high) * 0.5).x > 19.9);
+    }
+
     #[test]
     fn a_collider_that_scales_with_its_object_is_drawn_so() {
         let mut world = World::new();

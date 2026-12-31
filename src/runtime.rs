@@ -42,6 +42,17 @@
 //! and the simulation's results come back a frame later. Nothing on the game
 //! thread waits for the simulation.
 //!
+//! # After a panic
+//!
+//! A simulation that panicked is thrown away, whatever state it was in, and
+//! the level is where the next one comes from: the thread says that the last
+//! one is lost, the next frame ends what that one had touching and reads the
+//! whole level again, as the first read does, and until then nothing is
+//! simulated. Bodies go on from where they were last seen, at the speed they
+//! had. What only the simulation knew is gone: a joint that broke holds
+//! again. After [`MAX_PANICS`] in a row physics stands still until the next
+//! play.
+//!
 //! # The simulation thread
 //!
 //! One thread per `World`, named `Pulsar-Physics`, a service of the engine's thread registry (visible in the Tasks window). Its scopes (`Physics::*`)
@@ -50,7 +61,7 @@
 
 use editor_task_queue::{ServiceDescription, ServiceHandle, TaskContext, ThreadRole};
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -66,24 +77,25 @@ use pulsar_scenedb::{
 };
 use pulsar_settings::project::Watch;
 use pulsar_solids::loose::PlacedLoose;
-use pulsar_solids::{Placement, Region};
+use pulsar_solids::{PlacedSource, Placement};
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{
-    local_for_entity, world_transform_of, MAX_DEPTH,
-};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{
-    ComponentOwner, SceneWorldExt, Transform, TransformValue,
+    ComponentOwner, SceneWorldExt as _, Transform, TransformValue,
 };
 use pulsar_world_registry::{ComponentRuntimeState, SystemContext};
 
-use crate::behavior::{behaviors, Apart, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
-use crate::components::PhysicsGridComponent;
+use crate::apart::Places;
+use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
+use crate::components::{CharacterControllerComponent, PhysicsGridComponent, RigidBodyComponent};
 use crate::floating::Floating;
-use crate::ground::{Coming, Sources};
+use crate::ground::{Arrivals, Coming, Ride, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
+use crate::hierarchy::{goes_with_ground, has_body, walks, Followers};
 use crate::math::{euler_degrees_from_quat, At, StableMap};
+use crate::ongoing::Ongoing;
 use crate::physics_events::{self, EventIds};
 use crate::pushes::Pushed;
 use crate::queries::Snapshot;
@@ -98,6 +110,16 @@ const MAX_GEOMETRY_WAIT_SECONDS: f32 = 30.0;
 /// Events kept for a frame the game thread has not collected yet.
 const MAX_PENDING_EVENTS: usize = 10_000;
 
+/// A simulation that panics so often within [`PANICS_WITHIN`] is not started
+/// again before the next play: the level itself breaks it, and reading all of
+/// it anew every frame would only hold up the game.
+const MAX_PANICS: usize = 3;
+const PANICS_WITHIN: Duration = Duration::from_secs(10);
+
+/// The engine's `editor_task_queue::SURVIVED_PANIC`: the editor saves a report
+/// of what is logged under it and tells the person.
+const SURVIVED_PANIC: &str = "survived_panic";
+
 /// Who the contacts this simulation reports come from.
 const PRODUCER: &str = pulsar_plugins::origin!();
 
@@ -111,11 +133,13 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Around {
     solids: Sources,
     /// Where something solid is still to come.
-    coming: Arc<[Region]>,
+    coming: Arrivals,
     /// The bodies that are no objects.
     loose: Vec<PlacedLoose>,
     gravity: Gravity,
     waters: Liquids,
+    /// Where one place leads to another.
+    passages: Vec<pulsar_solids::Passage>,
     /// Snow, mud and sand that feet sink in.
     soft: SoftGrounds,
 }
@@ -123,6 +147,10 @@ struct Around {
 #[derive(Default)]
 struct Inbox {
     parts: Vec<(usize, Part)>,
+    /// `parts` hold everything there is in the level.
+    whole: bool,
+    /// Who was put somewhere, and where on moving ground.
+    placed: HashMap<Entity, Option<Ride>>,
     /// Impulses and forces asked for, in order.
     pushes: Vec<Pushed>,
     /// The project's settings, when they changed: how it steps and the
@@ -145,6 +173,7 @@ struct Outbox {
     events: Vec<PhysEvent>,
     /// Never trimmed: each start is counted against its end.
     contacts: Vec<ContactChange>,
+    crossings: Vec<pulsar_solids::Crossing>,
 }
 
 #[derive(Default)]
@@ -158,6 +187,9 @@ struct Shared {
     counts: Mutex<(usize, usize, usize)>,
     /// The solid colliders, for other plugins.
     solids: Arc<ColliderSolids>,
+    /// The simulation panicked, and the new one has nothing in it. Set once
+    /// all that the last one did is in the outbox.
+    lost: AtomicBool,
     submitted: AtomicU64,
     processed: Mutex<u64>,
     settled: Condvar,
@@ -168,6 +200,8 @@ impl Shared {
     fn submit(
         &self,
         parts: Vec<(usize, Part)>,
+        whole: bool,
+        placed: HashMap<Entity, Option<Ride>>,
         around: Around,
         drivers: Vec<Arc<dyn BodyDriver>>,
         dt: f32,
@@ -176,6 +210,8 @@ impl Shared {
         let seq = {
             let mut inbox = lock(&self.inbox);
             inbox.parts.extend(parts);
+            inbox.whole |= whole;
+            inbox.placed.extend(placed);
             inbox.pushes.extend(pushes);
             inbox.around = Some(around);
             inbox.drivers = Some(drivers);
@@ -194,7 +230,7 @@ struct Streams {
     /// One cursor per behavior, in `behaviors()` order.
     components: Vec<ChangeCursor>,
     links: Option<ChangeCursor>,
-    /// Who was given another parent: opened once there is a physics grid.
+    /// Who was given another parent.
     parents: Option<ChangeCursor>,
     transforms: Option<ChangeCursor>,
     /// The `Transform` physics last wrote per object.
@@ -203,14 +239,24 @@ struct Streams {
     fences: HashMap<Entity, u64>,
     /// What is on ground that moves.
     rides: StableMap<Entity, Riding>,
-    /// What is under a grid's object and goes its own way.
-    apart: StableMap<Entity, Apart>,
+    /// What is under another object and goes its own way.
+    apart: Places,
+    /// Who was given another parent since the last frame.
+    reparented: Vec<Entity>,
+    /// Objects whose `Transform` changed while results were applied, and not by
+    /// them (a script that hears an event): the next frame's news.
+    unread: Vec<Entity>,
     scratch: Vec<ComponentChange>,
     /// Component writes the write-back made this frame, by behavior and
     /// instance (`WriteCtx::wrote_component`); consumed by the next
     /// `read_parts`, which skips an instance whose journal entries are all these.
     self_component_writes: Vec<(&'static str, Entity)>,
 }
+
+/// Where the ground of these objects was in the last frame, whether anything was
+/// simulated in it or not: who was put there since may be the first body. A
+/// resource of the session's scope.
+struct GroundsBefore(HashMap<Entity, Placement>);
 
 /// A session's simulation: its thread, mailboxes, the component instances
 /// that began play and the game thread's view of the journals. A resource of
@@ -319,13 +365,18 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     let mut files = crate::project_files::changes();
     let mut sim = new_sim(&shared.handle, &config);
     let mut cadence = crate::cadence::Cadence::new(Instant::now());
+    let mut ongoing = Ongoing::default();
+    let mut panics: Vec<Instant> = Vec::new();
+    // The simulation is a new one after a panic: what changes in the level
+    // means nothing to it before it has all of it.
+    let mut empty = false;
     // One phase for the task's life: a step runs ~100 times a second and a
     // phase change is a task-log line, a lock and a UI wake-up each. Whether
     // the thread waits or works is `set_idle`.
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, pushes, around, drivers, changed, dt, handled) = {
+        let (parts, whole, placed, pushes, around, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -345,6 +396,8 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             let handled = shared.submitted.load(Ordering::Acquire);
             (
                 std::mem::take(&mut inbox.parts),
+                std::mem::take(&mut inbox.whole),
+                std::mem::take(&mut inbox.placed),
                 std::mem::take(&mut inbox.pushes),
                 inbox.around.take(),
                 inbox.drivers.take(),
@@ -369,6 +422,13 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             read_layers(&mut sim, &shared.handle, &config.1);
             sim.refresh = true;
         }
+        empty &= !whole;
+        if empty || panics.len() == MAX_PANICS {
+            *lock(&shared.processed) = handled;
+            shared.settled.notify_all();
+            continue;
+        }
+        sim.placed = placed;
         sim.pushes = pushes;
         let started = Instant::now();
         let told = !parts.is_empty() || edited;
@@ -380,29 +440,32 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
                 sim.soft = around.soft;
+                sim.passages = around.passages;
             }
             if let Some(drivers) = drivers {
                 sim.drivers = drivers;
             }
-            (sim.run(parts, dt), sim.snapshot())
+            let (output, snapshot) = (sim.run(parts, dt), sim.snapshot());
+            profiling::profile_scope!("Physics::Publish");
+            ongoing.note(&output.events);
+            publish(&shared, output, snapshot, handled);
+            sim.problems.publish();
+            *lock(&shared.counts) = sim.counts();
+            if told {
+                shared.solids.note(&sim);
+            }
+            shared.solids.note_movers(&sim);
         }));
-        match result {
-            Ok((output, snapshot)) => {
-                profiling::profile_scope!("Physics::Publish");
-                publish(&shared, output, snapshot, handled);
-                sim.problems.publish();
-                *lock(&shared.counts) = sim.counts();
-                if told {
-                    shared.solids.note(&sim);
-                }
-                shared.solids.note_movers(&sim);
-            }
-            Err(_) => {
-                tracing::error!(
-                    "the physics simulation panicked; it restarts from the scene on the next change"
-                );
-                sim = new_sim(&shared.handle, &config);
-            }
+        if let Err(payload) = result {
+            panics.retain(|at| at.elapsed() < PANICS_WITHIN);
+            panics.push(Instant::now());
+            report_panic(&*payload, panics.len() == MAX_PANICS);
+            // Its state may be anything: nothing of it is used again.
+            let broken = std::mem::replace(&mut sim, new_sim(&shared.handle, &config));
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(broken)));
+            empty = true;
+            lock(&shared.outbox).events.extend(ongoing.end());
+            shared.lost.store(true, Ordering::Release);
         }
         if let Some(report) = cadence.record(started, started.elapsed()) {
             tracing::info!(
@@ -419,6 +482,29 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     }
 }
 
+/// Log a panic of the simulation where the editor hears of it. The panic's own
+/// place and message are in the log before it.
+fn report_panic(payload: &(dyn std::any::Any + Send), stopped: bool) {
+    let message = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+        .and_then(|message| message.lines().next())
+        .unwrap_or("no message");
+    if stopped {
+        tracing::error!(
+            target: SURVIVED_PANIC,
+            "Physics panicked {MAX_PANICS} times in a few seconds and stands still until the next \
+             play: {message}"
+        );
+    } else {
+        tracing::error!(
+            target: SURVIVED_PANIC,
+            "Physics panicked and started again from the level: {message}"
+        );
+    }
+}
+
 fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq: u64) {
     let mut outbox = lock(&shared.outbox);
     if snapshot.is_some() {
@@ -432,6 +518,9 @@ fn publish(shared: &Shared, output: Output, snapshot: Option<Arc<Snapshot>>, seq
     );
     outbox.events.extend(output.events);
     outbox.contacts.extend(output.contacts);
+    outbox.crossings.extend(output.crossings);
+    let excess = outbox.crossings.len().saturating_sub(MAX_PENDING_EVENTS);
+    outbox.crossings.drain(..excess);
     let excess = outbox.events.len().saturating_sub(MAX_PENDING_EVENTS);
     outbox.events.drain(..excess);
 }
@@ -549,13 +638,19 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if scope.resource::<PhysicsSession>().is_none() && physics_enabled(scope) && falls(world) {
         session_of(scope);
     }
+    let before = scope.remove_resource::<GroundsBefore>();
     let Some(session) = scope.resource_mut::<PhysicsSession>() else {
+        keep_grounds(scope, frames_of(&pulsar_solids::sources(world)));
         return;
     };
     show(world, session);
     if holds_for_geometry(world, session, delta_seconds) {
         // Nothing moves yet, and what pushes meanwhile must not add up.
         session.shared.handle.take_pushes(0.0);
+        // And nothing goes along before it is over.
+        if let Some(before) = before {
+            scope.insert_resource(before);
+        }
         return;
     }
     if !session
@@ -574,8 +669,9 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         solids,
         loose: pulsar_solids::loose::sources(world),
         gravity,
-        waters: Liquids::of(world),
+        waters: Liquids::with_waves(world),
         soft: SoftGrounds::of(world),
+        passages: pulsar_solids::passages(world),
     };
 
     let PhysicsSession {
@@ -586,10 +682,14 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         ..
     } = session;
     let ids = hub.as_ref().map(|(_, ids)| ids);
-    let (moved, rescan_all) = {
+    // Read before the outbox, which has all of the lost one's by then.
+    let lost = shared.lost.swap(false, Ordering::AcqRel);
+    let is_first = !streams.opened;
+    let (moved, mut rescan_all) = {
         profiling::profile_scope!("Physics::Moves");
         read_moves(world, streams)
     };
+    rescan_all |= lost;
     {
         profiling::profile_scope!("Physics::Apply");
         let mut finished = std::mem::take(&mut *lock(&shared.outbox));
@@ -599,21 +699,56 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
         }
+        if lost {
+            // The new one finds what still overlaps, and says so again.
+            events.end_contacts(PRODUCER);
+        }
         go_along(world, streams, &around.solids, &moved);
-        stay_apart(world, streams, &moved);
     }
+    let carried = {
+        profiling::profile_scope!("Physics::Carry");
+        carry(world, streams, &moved, &mut rescan_all)
+    };
     let parts = {
         profiling::profile_scope!("Physics::Read");
-        read_parts(world, streams, &moved, rescan_all)
+        read_parts(world, streams, &moved, &carried, rescan_all)
     };
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
+    // Once it is read where they were put.
+    let grounds = OnTheWay {
+        before: before.map(|before| before.0).unwrap_or_default(),
+        now: frames_of(&around.solids),
+    };
+    let placed = if is_first {
+        let all = bodies(world);
+        go_along_at_once(world, streams, &grounds, &around.gravity, &all)
+    } else {
+        go_along_at_once(world, streams, &grounds, &around.gravity, &moved)
+    };
     let drivers = physics_api::drive::drivers(world);
-    let seq = shared.submit(parts, around, drivers, delta_seconds);
+    let seq = shared.submit(parts, rescan_all, placed, around, drivers, delta_seconds);
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }
+    keep_grounds(scope, grounds.now);
+}
+
+fn keep_grounds(scope: &mut SessionScope, now: HashMap<Entity, Placement>) {
+    if !now.is_empty() {
+        scope.insert_resource(GroundsBefore(now));
+    }
+}
+
+/// Every object with a body that may go with its ground.
+fn bodies(world: &World) -> HashSet<Entity> {
+    let bodies = world.query::<(&RigidBodyComponent, &ComponentOwner)>();
+    let walkers = world.query::<(&CharacterControllerComponent, &ComponentOwner)>();
+    let bodies = bodies.map(|(_, (_, link))| link.entity());
+    bodies
+        .chain(walkers.map(|(_, (_, link))| link.entity()))
+        .collect()
 }
 
 /// Whether something of another plugin falls by itself.
@@ -703,6 +838,46 @@ fn holds_for_geometry(world: &World, session: &mut PhysicsSession, seconds: f32)
 // SceneDB <-> messages
 // ---------------------------------------------------------------------------
 
+/// What moved in this frame, by whoever, now that the results are applied, for
+/// what is under it. Puts the bodies that go their own way under something back
+/// to where they are.
+fn carry(
+    world: &mut World,
+    streams: &mut Streams,
+    moved: &HashSet<Entity>,
+    rescan_all: &mut bool,
+) -> Vec<Entity> {
+    for &owner in moved {
+        streams.apart.remove(owner);
+    }
+    let followers = world.extension::<Mutex<Followers>>();
+    if streams.apart.is_empty() && lock(&followers).is_empty() {
+        return Vec::new();
+    }
+    let mut carried: Vec<Entity> = moved.iter().copied().collect();
+    carried.sort_unstable_by_key(|object| object.bits());
+    carried.extend(&streams.reparented);
+    if let Some(cursor) = streams.transforms.as_mut() {
+        streams.scratch.clear();
+        match world.read_changes(cursor, &mut streams.scratch) {
+            ChangeRead::Overflowed => *rescan_all = true,
+            ChangeRead::Complete => {
+                for change in &streams.scratch {
+                    let object = change.entity;
+                    let now = world.get::<Transform>(object).map(|t| t.load());
+                    if streams.self_writes.get(&object) != now.as_ref() {
+                        streams.unread.push(object);
+                    }
+                    carried.push(object);
+                }
+            }
+        }
+    }
+    let written = &mut streams.self_writes;
+    carried.extend(streams.apart.show(world, &carried, written));
+    carried
+}
+
 /// Open the journals on first use and return the objects someone other than
 /// physics moved this frame, and whether everything must be re-read.
 fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
@@ -715,9 +890,27 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
             .map(|b| world.open_change_cursor_id((b.component)()))
             .collect();
         streams.links = Some(world.open_change_cursor::<ComponentOwner>());
+        streams.parents = Some(world.open_change_cursor::<Parent>());
         streams.transforms = Some(world.open_change_cursor_coalesced::<Transform>());
     }
     let mut moved = HashSet::new();
+    // What goes with its parent has another one, and a grid holds what is under
+    // it.
+    streams.reparented.clear();
+    if let Some(cursor) = streams.parents.as_mut() {
+        streams.scratch.clear();
+        match world.read_changes(cursor, &mut streams.scratch) {
+            ChangeRead::Overflowed => rescan_all = true,
+            ChangeRead::Complete => {
+                let objects = streams.scratch.iter().map(|change| change.entity);
+                streams.reparented.extend(objects);
+            }
+        }
+    }
+    // The `Transform` of a body or a character says another place under another
+    // parent.
+    let bodies = streams.reparented.iter().copied();
+    moved.extend(bodies.filter(|&object| has_body(world, object)));
     let Some(cursor) = streams.transforms.as_mut() else {
         return (moved, rescan_all);
     };
@@ -725,11 +918,13 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
     match world.read_changes(cursor, &mut streams.scratch) {
         ChangeRead::Overflowed => rescan_all = true,
         ChangeRead::Complete => {
-            for change in &streams.scratch {
-                if change.kind == ComponentChangeKind::Removed {
-                    continue;
-                }
-                let entity = change.entity;
+            let changed = streams.scratch.iter();
+            let changed = changed.filter(|change| change.kind != ComponentChangeKind::Removed);
+            let unread = std::mem::take(&mut streams.unread);
+            for entity in unread
+                .into_iter()
+                .chain(changed.map(|change| change.entity))
+            {
                 let now = world.get::<Transform>(entity).map(|t| t.load());
                 if now.is_some() && streams.self_writes.get(&entity) != now.as_ref() {
                     // A character's facing is gameplay's: turning it (the view, or the body
@@ -742,6 +937,7 @@ fn read_moves(world: &World, streams: &mut Streams) -> (HashSet<Entity>, bool) {
                     {
                         if turned_character(world, entity, &before, &now) {
                             streams.self_writes.insert(entity, now);
+                            streams.apart.turned(world, entity);
                             continue;
                         }
                     }
@@ -761,16 +957,7 @@ fn turned_character(
     before: &TransformValue,
     now: &TransformValue,
 ) -> bool {
-    use pulsar_world_registry::pulsar_scene_model::attachments;
-    before.position == now.position
-        && before.scale == now.scale
-        && attachments::instances(world, entity)
-            .iter()
-            .any(|instance| {
-                attachments::meta(world, *instance).is_some_and(|meta| {
-                    meta.class_name == crate::components::CHARACTER_CONTROLLER_CLASS_NAME
-                })
-            })
+    before.position == now.position && before.scale == now.scale && walks(world, entity)
 }
 
 fn apply(
@@ -815,6 +1002,100 @@ fn apply(
         physics_events::publish(events, ids, event);
     }
     events.report_contacts(PRODUCER, &finished.contacts);
+    for crossing in &finished.crossings {
+        pulsar_solids::crossed(world, events, crossing);
+    }
+}
+
+/// Where the ground of each object is.
+fn frames_of(solids: &Sources) -> HashMap<Entity, Placement> {
+    let of = |placed: &PlacedSource| Some((placed.of?.object, placed.source.frame()?));
+    solids.iter().filter_map(|(_, placed)| of(placed)).collect()
+}
+
+/// Where the ground of objects was in the last frame, and is in this one.
+struct OnTheWay {
+    before: HashMap<Entity, Placement>,
+    now: HashMap<Entity, Placement>,
+}
+
+impl OnTheWay {
+    fn of(&self, object: Entity) -> Option<(&Placement, &Placement)> {
+        Some((self.before.get(&object)?, self.now.get(&object)?))
+    }
+}
+
+/// What was `moved` since the last frame was put somewhere on the ground as it
+/// was then. Where that pulls it, it goes along from now on, not only once the
+/// simulation has it: ground may go far in a frame. Returns where on the ground
+/// each was put.
+fn go_along_at_once(
+    world: &mut World,
+    streams: &mut Streams,
+    grounds: &OnTheWay,
+    gravity: &Gravity,
+    moved: &HashSet<Entity>,
+) -> HashMap<Entity, Option<Ride>> {
+    let mut pull = gravity.clone();
+    for well in &mut pull.wells {
+        if let Some((before, now)) = grounds.of(well.object) {
+            well.centre = before.to_world(now.to_local(well.centre));
+        }
+    }
+    let mut placed = HashMap::new();
+    for &owner in moved {
+        if !goes_with_ground(world, owner) {
+            continue;
+        }
+        placed.insert(owner, None);
+        if world.parent_of(owner).is_some() {
+            continue;
+        }
+        let Some(at) = world.get::<Transform>(owner).map(|t| t.load()) else {
+            continue;
+        };
+        let Some(well) = pull.puller(at.position.into()) else {
+            continue;
+        };
+        let Some((before, now)) = grounds.of(well.object).filter(|(was, is)| was != is) else {
+            continue;
+        };
+        let ride = Ride {
+            ground: well.object,
+            at: before.sees(&At::of(&at).into()),
+        };
+        placed.insert(owner, Some(ride));
+        let turns = !walks(world, owner);
+        let riding = Riding { ride, turns };
+        put_along(world, &mut streams.self_writes, owner, &riding, now);
+        streams.rides.insert(owner, riding);
+    }
+    placed
+}
+
+/// Writes where `owner` is on its ground, which is at `ground`. False if it is
+/// nowhere.
+fn put_along(
+    world: &mut World,
+    written: &mut HashMap<Entity, TransformValue>,
+    owner: Entity,
+    riding: &Riding,
+    ground: &Placement,
+) -> bool {
+    let at = ground.then(&riding.ride.at);
+    let Some(mut transform) = world.get_mut::<Transform>(owner) else {
+        return false;
+    };
+    let mut value = transform.load();
+    value.position = at.position.to_array();
+    if riding.turns {
+        value.rotation = euler_degrees_from_quat(at.rotation.as_quat().to_array());
+    }
+    if value != transform.load() {
+        *transform.get_mut() = value;
+        written.insert(owner, value);
+    }
+    true
 }
 
 /// Puts what is on moving ground where it is on it now: the simulation has
@@ -823,10 +1104,7 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
     if streams.rides.is_empty() {
         return;
     }
-    let mut frames: HashMap<Entity, Placement> = solids
-        .iter()
-        .filter_map(|(_, placed)| Some((placed.of?.object, placed.source.frame()?)))
-        .collect();
+    let mut frames = frames_of(solids);
     let ships: Vec<Entity> = world
         .query::<(&PhysicsGridComponent, &ComponentOwner)>()
         .filter(|(_, (grid, link))| grid.enabled && link.is_enabled())
@@ -844,55 +1122,29 @@ fn go_along(world: &mut World, streams: &mut Streams, solids: &Sources, moved: &
         &frames,
         |ground| !in_grid(ground),
     );
-    for &ship in &ships {
-        if let Some(at) = world_transform_of(world, ship) {
-            frames.insert(ship, At::of(&at).into());
+    // One in another goes along with that before what is in it does.
+    let mut places: Vec<Option<TransformValue>> = Vec::new();
+    for _ in 0..=crate::grids::DEEPEST {
+        let place = |ship: &Entity| world_transform_of(world, *ship);
+        let now: Vec<_> = ships.iter().map(place).collect();
+        if now == places {
+            break;
         }
-    }
-    ride_along(
-        world,
-        &mut streams.rides,
-        apart,
-        written,
-        moved,
-        &frames,
-        in_grid,
-    );
-}
-
-/// Puts what is under a grid's object and not in its grid where it is in the
-/// world, now that what is above it has gone where it goes.
-fn stay_apart(world: &mut World, streams: &mut Streams, moved: &HashSet<Entity>) {
-    if streams.apart.is_empty() {
-        return;
-    }
-    streams.apart.retain(|&owner, place| {
-        !moved.contains(&owner) && crate::components::moves(world, place.component, owner)
-    });
-    let depth = |&object: &Entity| {
-        let above = std::iter::successors(world.parent_of(object), |&at| world.parent_of(at));
-        above.take(MAX_DEPTH).count()
-    };
-    // One that is under another goes after it.
-    let mut order: Vec<Entity> = streams.apart.keys().copied().collect();
-    order.sort_by_cached_key(depth);
-    for owner in order {
-        let place = &streams.apart[&owner];
-        let at = TransformValue {
-            position: place.position,
-            rotation: place.rotation,
-            ..TransformValue::default()
-        };
-        let local = local_for_entity(world, owner, at);
-        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
-            continue;
-        };
-        let mut value = transform.load();
-        (value.position, value.rotation) = (local.position, local.rotation);
-        if value != transform.load() {
-            *transform.get_mut() = value;
-            streams.self_writes.insert(owner, value);
+        for (ship, at) in ships.iter().zip(&now) {
+            if let Some(at) = at {
+                frames.insert(*ship, At::of(at).into());
+            }
         }
+        places = now;
+        ride_along(
+            world,
+            &mut streams.rides,
+            apart,
+            written,
+            moved,
+            &frames,
+            in_grid,
+        );
     }
 }
 
@@ -901,7 +1153,7 @@ fn stay_apart(world: &mut World, streams: &mut Streams, moved: &HashSet<Entity>)
 fn ride_along(
     world: &mut World,
     rides: &mut StableMap<Entity, Riding>,
-    apart: &mut StableMap<Entity, Apart>,
+    apart: &mut Places,
     written: &mut HashMap<Entity, TransformValue>,
     moved: &HashSet<Entity>,
     frames: &HashMap<Entity, Placement>,
@@ -920,26 +1172,10 @@ fn ride_along(
         let at = ground.then(&riding.ride.at);
         let position = at.position.to_array();
         let turn = || euler_degrees_from_quat(at.rotation.as_quat().to_array());
-        if let Some(place) = apart.get_mut(&owner) {
-            place.position = position;
-            if riding.turns {
-                place.rotation = turn();
-            }
+        if apart.take_along(owner, position, riding.turns.then(turn)) {
             return true;
         }
-        let Some(mut transform) = world.get_mut::<Transform>(owner) else {
-            return false;
-        };
-        let mut value = transform.load();
-        value.position = position;
-        if riding.turns {
-            value.rotation = turn();
-        }
-        if value != transform.load() {
-            *transform.get_mut() = value;
-            written.insert(owner, value);
-        }
-        true
+        put_along(world, written, owner, riding, ground)
     });
 }
 
@@ -947,6 +1183,7 @@ fn read_parts(
     world: &mut World,
     streams: &mut Streams,
     moved: &HashSet<Entity>,
+    carried: &[Entity],
     rescan_all: bool,
 ) -> Vec<(usize, Part)> {
     // Instances whose owner link changed, for every behavior.
@@ -960,19 +1197,6 @@ fn read_parts(
         }
     }
 
-    // What a grid holds is what is under its object. A level without a grid
-    // pays nothing for this, and a grid that appears reads all there is.
-    let mut reparented = Vec::new();
-    if let Some(cursor) = streams.parents.as_mut() {
-        streams.scratch.clear();
-        match world.read_changes(cursor, &mut streams.scratch) {
-            ChangeRead::Overflowed => rescan = true,
-            ChangeRead::Complete => reparented.extend(streams.scratch.iter().map(|c| c.entity)),
-        }
-    } else if world.query::<&PhysicsGridComponent>().next().is_some() {
-        streams.parents = Some(world.open_change_cursor::<Parent>());
-    }
-
     let mut parts = Vec::new();
     for (index, behavior) in behaviors().iter().enumerate() {
         let mut touched = Touched {
@@ -980,8 +1204,9 @@ fn read_parts(
             changed: Vec::new(),
             removed: Vec::new(),
             relinked: &links,
-            reparented: &reparented,
+            reparented: &streams.reparented,
             moved,
+            carried,
         };
         streams.scratch.clear();
         match world.read_changes(&mut streams.components[index], &mut streams.scratch) {
@@ -1141,6 +1366,45 @@ mod tests {
     /// Between two results of the simulation, what is on moving ground goes
     /// with it, and what someone moves is let go.
     #[test]
+    fn what_is_put_on_moving_ground_goes_along_at_once() {
+        let mut world = World::new();
+        let ground = object(&mut world, [0.0; 3]);
+        let (near, far) = (
+            falling_box(&mut world, 12.0),
+            falling_box(&mut world, 900.0),
+        );
+        let at = |x: f64| Placement {
+            position: glam::DVec3::new(x, 0.0, 0.0),
+            ..Placement::IDENTITY
+        };
+        let grounds = OnTheWay {
+            before: HashMap::from([(ground, at(0.0))]),
+            now: HashMap::from([(ground, at(500.0))]),
+        };
+        let well = pulsar_gravity::Well {
+            object: ground,
+            centre: glam::DVec3::new(500.0, 0.0, 0.0),
+            radius: 10.0,
+            pull: 9.81,
+            reach: 20.0,
+        };
+        let gravity = Gravity {
+            level: glam::DVec3::ZERO,
+            wells: vec![well],
+        };
+        let mut streams = Streams::default();
+        let moved = HashSet::from([near, far, ground]);
+        let placed = go_along_at_once(&mut world, &mut streams, &grounds, &gravity, &moved);
+        let ride = placed[&near].expect("it is on the ground");
+        assert_eq!(ride.at.position, glam::DVec3::new(0.0, 12.0, 0.0));
+        assert!(placed[&far].is_none() && !placed.contains_key(&ground));
+        let load = |e| world.get::<Transform>(e).unwrap().load();
+        assert_eq!(load(near).position, [500.0, 12.0, 0.0]);
+        assert_eq!(load(far).position, [0.0, 900.0, 0.0]);
+        assert_eq!(streams.self_writes.get(&near), Some(&load(near)));
+    }
+
+    #[test]
     fn what_rides_goes_where_its_ground_goes() {
         use pulsar_solids::{ColumnArea, Owner, PlacedSource, Region, SolidColumns, SolidSource};
         struct Moving(Placement);
@@ -1243,6 +1507,39 @@ mod tests {
         }
         // The interior is the hierarchy's to move: physics does not write it.
         assert_eq!(at(&world, floor).position, [0.0, -0.5, 0.0]);
+    }
+
+    /// Through SceneDB: what is in a rover in a flying ship is shown where it is
+    /// in the rover, and not where the rover was a frame ago.
+    #[test]
+    fn what_is_in_a_grid_in_a_grid_is_shown_there() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        let body = |world: &mut World, x: f64, speed: f32| {
+            let object = placed(world, [x, 0.0, 0.0], None);
+            let mut body = RigidBodyComponent::default();
+            (body.gravity_scale, body.linear_damping) = (0.0, 0.0);
+            body.linear_velocity = [speed, 0.0, 0.0];
+            attach(world, object, body);
+            object
+        };
+        // The load is the first, so nothing puts it in the right order.
+        let load = body(&mut world, 3.5, 0.0);
+        let rover = body(&mut world, 3.0, 0.0);
+        let ship = body(&mut world, 0.0, 200.0);
+        attach(&mut world, ship, grid());
+        let mut cabin = grid();
+        cabin.half_extents = [1.0; 3];
+        attach(&mut world, rover, cabin);
+        let x = |world: &World, e| world.get::<Transform>(e).unwrap().load().position[0];
+        for frame in 0..60 {
+            run(&mut world, &mut state, &hub, 1.0 / 60.0);
+            let ship = x(&world, ship);
+            let (rover, load) = (x(&world, rover) - ship, x(&world, load) - ship);
+            assert!((rover - 3.0).abs() < 1.0e-3, "frame {frame}: {rover}");
+            assert!((load - 3.5).abs() < 1.0e-3, "frame {frame}: {load}");
+        }
+        assert!(x(&world, ship) > 190.0);
     }
 
     /// A weightless box of a kilogram under `ship`, tied to the object `to` a
@@ -1770,6 +2067,45 @@ mod tests {
         );
     }
 
+    /// `launch` throws a standing controller into the air and along until it
+    /// lands, and `teleport` puts it somewhere else with no speed left.
+    #[test]
+    fn a_character_controller_is_launched_and_teleported() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        let hero = object(&mut world, [0.0, 1.45, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        run(&mut world, &mut state, &hub, 0.5);
+        let ask = |world: &mut World, method: &str, [x, y, z]: [f32; 3]| {
+            let cid = pulsar_scenedb::component_id::<CharacterControllerComponent>();
+            let mut args: Vec<Box<dyn std::any::Any>> = vec![Box::new(x), Box::new(y), Box::new(z)];
+            world
+                .call_component_method(controller, cid, method, &mut args)
+                .unwrap();
+        };
+        ask(&mut world, "launch", [3.0, 6.0, 0.0]);
+        run(&mut world, &mut state, &hub, 0.3);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(t[1] > 2.0 && t[0] > 0.5, "thrown up and along: {t:?}");
+        run(&mut world, &mut state, &hub, 2.0);
+        let landed = world.get::<Transform>(hero).unwrap().load().position;
+        run(&mut world, &mut state, &hub, 0.5);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(
+            (t[0] - landed[0]).abs() < 0.01,
+            "stops where it lands: {t:?}"
+        );
+
+        ask(&mut world, "teleport", [-4.0, 1.45, 2.0]);
+        run(&mut world, &mut state, &hub, 0.5);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(
+            (t[0] + 4.0).abs() < 0.05 && (t[2] - 2.0).abs() < 0.05,
+            "put there: {t:?}"
+        );
+    }
+
     /// Both feet when it lands, then a foot for each stride it walks, on top of
     /// the ground, and none before it lands or once it stands.
     #[test]
@@ -2096,7 +2432,7 @@ mod tests {
             .unwrap();
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.is_empty() && !rescan);
-        assert!(read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
+        assert!(read_parts(&mut world, &mut streams, &moved, &[], rescan).is_empty());
         // Touching one component sends exactly that component.
         world
             .get_mut::<Transform>(ground)
@@ -2105,7 +2441,7 @@ mod tests {
             .position = [1.0, 0.0, 0.0];
         let (moved, rescan) = read_moves(&world, &mut streams);
         assert!(moved.contains(&ground));
-        assert!(!read_parts(&mut world, &mut streams, &moved, rescan).is_empty());
+        assert!(!read_parts(&mut world, &mut streams, &moved, &[], rescan).is_empty());
     }
 
     #[test]
@@ -2165,13 +2501,14 @@ mod tests {
 
     #[test]
     fn a_mesh_collider_collides_with_the_geometry_under_its_object() {
-        use pulsar_world_registry::pulsar_scene_model::components::Parent;
+        use pulsar_world_registry::pulsar_scene_model::components::{Parent, StableId};
         let mut world = World::new();
         let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
         // The collider is on a folder; the floor is a child 0.5 m above it,
         // so the ground the character finds must be at the child's height.
         let folder = object(&mut world, [0.0, 1.0, 0.0]);
         let floor = object(&mut world, [0.0, 0.5, 0.0]);
+        world.insert(floor, StableId("floor".into()));
         world.insert(floor, Parent(folder));
         world.insert(floor, TestFloor);
         let mut collider = ColliderComponent::default();
@@ -2191,6 +2528,93 @@ mod tests {
                 .unwrap()
                 .grounded
         );
+    }
+
+    /// Another kind's content: the same floor, once it is loaded.
+    #[derive(Clone, Copy)]
+    struct LateFloor {
+        is_loaded: bool,
+    }
+
+    inventory::submit! {
+        engine_backend::scene::pick::PickRegistration {
+            origin: pulsar_plugins::engine_origin!(),
+            name: "physics.late_floor",
+            shape: |_, _| None,
+            hit: None,
+            triangles: Some(|_, _, _| panic!("it is not gone through in a frame")),
+            sub_objects: None,
+        }
+    }
+
+    inventory::submit! {
+        engine_backend::scene::content::ContentRegistration {
+            origin: pulsar_plugins::engine_origin!(),
+            name: "physics.late_floor",
+            of: |world, object| {
+                use engine_backend::scene::content::{Content, Triangles};
+                let Some(floor) = world.get::<LateFloor>(object) else {
+                    return Content::There(Vec::new());
+                };
+                if !floor.is_loaded {
+                    return Content::Arriving;
+                }
+                let at = |x: f32, z: f32| glam::Vec3::new(x, 0.0, z);
+                let all: Triangles = Arc::new(move |visit| {
+                    visit([at(-10.0, -10.0), at(-10.0, 10.0), at(10.0, 10.0)]);
+                    visit([at(-10.0, -10.0), at(10.0, 10.0), at(10.0, -10.0)]);
+                });
+                Content::There(vec![all])
+            },
+        }
+    }
+
+    /// What its object shows is loaded some time after the collider is there.
+    #[test]
+    fn a_mesh_collider_is_made_once_all_its_object_shows_is_loaded() {
+        use crate::components::ColliderShape;
+        use pulsar_world_registry::pulsar_scene_model::components::{Parent, StableId};
+        for shape in [ColliderShape::TriangleMesh, ColliderShape::ConvexHull] {
+            let mut world = World::new();
+            let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+            let folder = object(&mut world, [0.0, 1.0, 0.0]);
+            let mut collider = ColliderComponent::default();
+            collider.shape = shape;
+            attach(&mut world, folder, collider);
+            // Two of them, one loaded: half of it is not made. A hull needs a
+            // volume.
+            let parts = [(0.0, true), (0.5, false)].map(|(height, is_loaded)| {
+                let part = object(&mut world, [0.0, height, 0.0]);
+                world.insert(part, StableId(format!("part at {height}")));
+                world.insert(part, Parent(folder));
+                world.insert(part, LateFloor { is_loaded });
+                part
+            });
+            run(&mut world, &mut state, &hub, 0.2);
+            assert_eq!(simulated_counts(&state).1, 0, "{shape:?}");
+            // It goes on elsewhere meanwhile.
+            world
+                .get_mut::<Transform>(folder)
+                .unwrap()
+                .get_mut()
+                .position = [0.0, 3.0, 0.0];
+            run(&mut world, &mut state, &hub, 0.1);
+
+            world.get_mut::<LateFloor>(parts[1]).unwrap().is_loaded = true;
+            run(&mut world, &mut state, &hub, 0.1);
+            assert_eq!(simulated_counts(&state).1, 1, "{shape:?}");
+            let ball = object(&mut world, [1.0, 5.0, 1.0]);
+            let mut round = ColliderComponent::default();
+            round.shape = ColliderShape::Sphere;
+            attach(&mut world, ball, round);
+            attach(&mut world, ball, RigidBodyComponent::default());
+            run(&mut world, &mut state, &hub, 2.0);
+            let height = y(&world, ball);
+            assert!(
+                (height - 4.0).abs() < 0.05,
+                "{shape:?}: it lies at {height}"
+            );
+        }
     }
 
     #[test]

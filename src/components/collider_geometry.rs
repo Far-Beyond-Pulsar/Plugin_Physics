@@ -5,18 +5,16 @@
 //! per subtree).
 //!
 //! The triangles come from the engine's content geometry
-//! (`engine_backend`'s `content_triangles`, which every kind that draws
-//! triangles registers with), so physics names no kind.
+//! (`engine_backend`'s `scene::content`, which every kind that draws
+//! triangles registers with), so physics names no kind. The simulation goes
+//! through them, not the frame that gathers them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use engine_backend::scene::pick::content_triangles;
+use engine_backend::scene::content::{triangles_of, Triangles};
+use engine_backend::scene::SceneWorldExt;
 use pulsar_scenedb::{Entity, World};
-use pulsar_world_registry::pulsar_scene_model::components::Parent;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_matrix_of;
-
-/// How deep a hierarchy is followed (as the renderer resolves it).
-const MAX_DEPTH: usize = 64;
 
 /// An indexed triangle mesh in one collider owner's simulated frame.
 #[derive(Debug, Default)]
@@ -64,56 +62,51 @@ pub(crate) fn weld(vertices: &[[f32; 3]], triangles: &[[u32; 3]], flipped: bool)
     builder.geometry
 }
 
-/// The nearest of `entity` and its ancestors that is in `wanted`.
-fn claimed_by(
-    world: &World,
-    wanted: &HashMap<Entity, glam::DMat4>,
-    entity: Entity,
-) -> Option<Entity> {
-    let mut at = entity;
-    for _ in 0..MAX_DEPTH {
-        if wanted.contains_key(&at) {
-            return Some(at);
+/// What the objects of one collider show, read where the shape is made.
+pub struct Shown(Vec<(glam::DMat4, Triangles)>);
+
+impl Shown {
+    /// All of it, in the frame of the collider. It may read files.
+    pub fn geometry(&self) -> Geometry {
+        let mut builder = Builder::default();
+        for (matrix, triangles) in &self.0 {
+            triangles(&mut |corners| {
+                builder.push(corners.map(|corner| {
+                    let point = matrix.transform_point3(corner.as_dvec3());
+                    point.as_vec3().to_array()
+                }));
+            });
         }
-        at = world.get::<Parent>(at)?.0;
+        builder.geometry
     }
-    None
 }
 
-/// The geometry of each of `owners`' subtrees, in one pass over the world's
-/// content. `owners` maps an object to the matrix taking the world into the
-/// frame its collider is placed in. A triangle belongs to the nearest owner
-/// above it. An owner whose subtree shows nothing is absent from the result.
-pub fn gather(world: &World, owners: &HashMap<Entity, glam::DMat4>) -> HashMap<Entity, Geometry> {
-    let mut builders: HashMap<Entity, Builder> = HashMap::new();
-    // The owner and the vertex transform of the object whose triangles are
-    // being visited: a mesh's triangles arrive together.
-    let mut current: Option<(Entity, Option<(Entity, glam::DMat4)>)> = None;
-    let wanted = |object| claimed_by(world, owners, object).is_some();
-    content_triangles(world, &wanted, &mut |object, corners| {
-        if current.map_or(true, |(last, _)| last != object) {
-            let placed = claimed_by(world, owners, object)
-                .and_then(|owner| Some((owner, owners[&owner] * world_matrix_of(world, object)?)));
-            current = Some((object, placed));
+/// What is shown under each of `owners`, which maps an object with a collider to
+/// the matrix taking the world into the frame that is placed in. An object
+/// belongs to the nearest one above it whose collider is made of what it shows
+/// (`is_owner`), and to nobody else.
+pub fn gather(
+    world: &World,
+    owners: &HashMap<Entity, glam::DMat4>,
+    is_owner: impl Fn(Entity) -> bool,
+) -> HashMap<Entity, Shown> {
+    let mut owner_of: HashMap<Entity, Entity> = HashMap::new();
+    for &owner in owners.keys() {
+        let mut next = vec![owner];
+        while let Some(object) = next.pop() {
+            owner_of.insert(object, owner);
+            let below = world.children_of(Some(object)).into_iter();
+            next.extend(below.filter(|&object| !is_owner(object)));
         }
-        if let Some((_, Some((owner, matrix)))) = current {
-            builders
-                .entry(owner)
-                .or_default()
-                .push(corners.map(|corner| {
-                    let point = matrix.transform_point3(glam::DVec3::new(
-                        f64::from(corner.x),
-                        f64::from(corner.y),
-                        f64::from(corner.z),
-                    ));
-                    [point.x as f32, point.y as f32, point.z as f32]
-                }));
-        }
-        true
-    });
-    builders
-        .into_iter()
-        .filter(|(_, builder)| !builder.geometry.triangles.is_empty())
-        .map(|(owner, builder)| (owner, builder.geometry))
-        .collect()
+    }
+    let mut gathered: HashMap<Entity, Shown> = HashMap::new();
+    let objects: HashSet<Entity> = owner_of.keys().copied().collect();
+    for (object, triangles) in triangles_of(world, &objects) {
+        let (owner, Some(matrix)) = (owner_of[&object], world_matrix_of(world, object)) else {
+            continue;
+        };
+        let shown = gathered.entry(owner).or_insert_with(|| Shown(Vec::new()));
+        shown.0.push((owners[&owner] * matrix, triangles));
+    }
+    gathered
 }

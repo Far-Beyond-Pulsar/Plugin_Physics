@@ -20,6 +20,10 @@
 //! simulation holds. A collider added this frame is found once the simulation
 //! has seen it, a frame or two later.
 //!
+//! A player over a network sees the others where they were a moment ago. What
+//! decides whether that player hit something asks with [`Filter::as_seen`], as
+//! the `physics::` functions of scripts do.
+//!
 //! Lengths are metres in the world's frame, +Y up. Directions need not be
 //! normalized.
 
@@ -27,6 +31,7 @@ use std::sync::Arc;
 
 pub use glam::{DVec3, Quat, Vec3};
 use pulsar_scenedb::{Entity, World};
+use pulsar_world_registry::pulsar_scene_model::past::{self, Moved};
 
 /// A set of collision layers: bit `i` is the `i`th layer of the project's
 /// `.physlayers` table.
@@ -53,6 +58,9 @@ pub struct Filter<'a> {
     pub triggers: bool,
     /// Only colliders that dynamic bodies carry.
     pub only_dynamic: bool,
+    /// Colliders of these objects are found where the objects were then
+    /// ([`Filter::as_seen`]).
+    pub moved: Option<&'a Moved>,
 }
 
 impl Default for Filter<'_> {
@@ -69,6 +77,19 @@ impl Filter<'_> {
             ignore: &[],
             triggers: false,
             only_dynamic: false,
+            moved: None,
+        }
+    }
+}
+
+impl<'a> Filter<'a> {
+    /// The same, for what a player does to what they see. While a server runs
+    /// an event that a player called, others are found where that player saw
+    /// them, and not where they went since. Anywhere else it changes nothing.
+    pub fn as_seen(self, world: &'a World) -> Self {
+        Self {
+            moved: past::moved(world),
+            ..self
         }
     }
 }

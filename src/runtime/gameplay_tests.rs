@@ -21,7 +21,11 @@ use pulsar_world_registry::{tick_live_components, ComponentRuntimeState};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+mod bodies_under;
+mod panics;
+mod parents;
 mod scale;
+mod walkers_and_fields_under;
 
 const FRAME: f32 = 1.0 / 60.0;
 
@@ -656,6 +660,81 @@ fn a_sweep_stops_where_the_shape_touches() {
         .is_none());
 }
 
+/// A slab that stood across the x axis 5 m along it lies elsewhere by now, and
+/// so does what stood behind it. Whoever saw it there finds it there.
+#[test]
+fn a_query_finds_what_moved_where_its_player_saw_it() {
+    use pulsar_world_registry::pulsar_scene_model::past::{Moved, Pose, Shift};
+    let mut level = Level::layered();
+    let half = [2.0, 0.5, 0.25];
+    let slab = level.fixed([40.0, 3.0, 40.0], half, "Enemy");
+    let wall = level.fixed([9.0, 0.0, 0.0], [0.5, 2.0, 2.0], "World");
+    level.run(0.1);
+    let quarter = glam::DQuat::from_rotation_y(std::f64::consts::FRAC_PI_2);
+    let now = Pose {
+        position: DVec3::new(40.0, 3.0, 40.0),
+        rotation: glam::DQuat::IDENTITY,
+    };
+    let then = Pose {
+        position: DVec3::new(5.0, 0.0, 0.0),
+        rotation: quarter,
+    };
+    let moved = Moved::from([(slab, Shift { now, then })]);
+    let seen = Filter {
+        moved: Some(&moved),
+        ..Filter::default()
+    };
+    let physics = level.physics();
+
+    // Turned, it is 0.25 m thick along x and reaches 2 m to each side.
+    let (from, to) = ([0.0, 0.2, 1.5], [20.0, 0.2, 1.5]);
+    let hit = level.ray(from, to, &seen).unwrap();
+    assert_eq!(hit.object, Some(slab));
+    assert!(close(hit.distance, 4.75, 1e-3), "{hit:?}");
+    assert!((hit.point - DVec3::new(4.75, 0.2, 1.5)).length() < 1e-3);
+    assert!((hit.normal - Vec3::NEG_X).length() < 1e-3, "{hit:?}");
+    let now_hit = level.ray(from, to, &Filter::default()).unwrap();
+    assert_eq!(now_hit.object, Some(wall), "it is not there any more");
+    let all = physics.raycast_all(&between(from, to), &seen);
+    let objects: Vec<_> = all.iter().filter_map(|hit| hit.object).collect();
+    assert_eq!(objects, [slab, wall]);
+
+    // Nor is it where it is now.
+    let (above, below) = ([40.0, 9.0, 40.0], [40.0, 0.0, 40.0]);
+    assert!(level.ray(above, below, &seen).is_none());
+    assert!(level.ray(above, below, &Filter::default()).is_some());
+
+    // The rest of the filter holds.
+    let ignoring = Filter {
+        ignore: &[slab],
+        ..seen
+    };
+    let others = Filter {
+        layers: physics.layers("World"),
+        ..seen
+    };
+    for filter in [ignoring, others] {
+        let found = level.ray(from, to, &filter).and_then(|hit| hit.object);
+        assert_eq!(found, Some(wall));
+    }
+
+    let start = DVec3::from(from);
+    let ball = Placed::at(Shape::Sphere { radius: 0.5 }, start);
+    let hit = physics.sweep(&ball, Vec3::X, 20.0, &seen).unwrap();
+    assert_eq!(hit.object, Some(slab));
+    assert!(close(hit.distance, 4.25, 0.01), "{hit:?}");
+    assert!((hit.point.x - 4.75).abs() < 0.01, "{hit:?}");
+    assert!((hit.normal - Vec3::NEG_X).length() < 0.01, "{hit:?}");
+
+    let finds = |x: f64, z: f64, filter: &Filter| {
+        let ball = Placed::at(Shape::Sphere { radius: 0.5 }, DVec3::new(x, 0.0, z));
+        let found = physics.overlaps(&ball, filter);
+        found.iter().any(|found| found.object == Some(slab))
+    };
+    assert!(finds(5.0, 2.2, &seen) && !finds(5.0, 2.2, &Filter::default()));
+    assert!(!finds(7.0, 0.0, &seen), "it was turned");
+}
+
 #[test]
 fn an_overlap_finds_what_the_shape_touches() {
     let mut level = Level::layered();
@@ -855,6 +934,147 @@ fn a_blast_pushes_what_is_near_away_and_less_with_distance() {
     assert!((x(near) - Vec3::X * 8.0).length() < 1e-2, "{}", x(near));
     assert!((x(mid) - Vec3::NEG_X * 5.0).length() < 1e-2, "{}", x(mid));
     assert_eq!((x(out), x(shooter)), (Vec3::ZERO, Vec3::ZERO));
+}
+
+/// Run a joint's script method on `object`.
+fn joint_call(level: &mut Level, object: Entity, name: &str, args: &[f32]) -> Value {
+    let to = value(level, "JointComponent::of", &mut [object.into_value()]);
+    let mut all = vec![to];
+    all.extend(args.iter().map(|&v| f64::from(v).into_value()));
+    value(level, &format!("JointComponent::{name}"), &mut all)
+}
+
+fn broken(level: &mut Level, object: Entity) -> bool {
+    bool::from_value(&joint_call(level, object, "is_broken", &[])).unwrap()
+}
+
+/// A crate that nothing pulls down, on a joint of `kind` to the world.
+fn motored(level: &mut Level, kind: crate::components::JointKind) -> (Entity, Entity) {
+    let (object, _) = level.floating([0.0, 5.0, 0.0], 1.0);
+    let joint = crate::components::JointComponent {
+        kind,
+        connected_anchor: [0.0, 5.0, 0.0],
+        axis: [0.0, 1.0, 0.0],
+        ..Default::default()
+    };
+    let instance = level.attach(object, joint);
+    level.run(0.1);
+    (object, instance)
+}
+
+#[test]
+fn a_motor_drives_a_slider_to_its_target_and_at_its_speed() {
+    let mut level = Level::new();
+    let (object, _) = motored(&mut level, crate::components::JointKind::Slider);
+    // Measured as the limits are: the world's end is 2 m along the axis from
+    // the object, so the object is 2 m below it.
+    joint_call(&mut level, object, "move_motor", &[2.0, 1000.0]);
+    level.run(2.0);
+    assert!(
+        (level.at(object).y - 3.0).abs() < 0.05,
+        "{}",
+        level.at(object)
+    );
+
+    joint_call(&mut level, object, "drive_motor", &[-1.0, 1000.0]);
+    level.run(1.0);
+    assert!(
+        (level.at(object).y - 4.0).abs() < 0.1,
+        "{}",
+        level.at(object)
+    );
+
+    joint_call(&mut level, object, "stop_motor", &[]);
+    let now = level.at(object).y;
+    level.run(0.5);
+    // It coasts.
+    assert!(level.at(object).y > now + 0.3, "{}", level.at(object));
+}
+
+#[test]
+fn a_motor_pushes_no_harder_than_its_strength() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        kind: crate::components::JointKind::Slider,
+        connected_anchor: [0.0, 5.0, 0.0],
+        axis: [0.0, 1.0, 0.0],
+        motor: crate::components::MotorMode::Position,
+        // A kilogram and more weighs over 9 N.
+        motor_strength: 1.0,
+        ..Default::default()
+    };
+    level.attach(object, joint);
+    level.run(1.0);
+    assert!(level.at(object).y < 4.0, "{}", level.at(object));
+}
+
+#[test]
+fn a_motor_turns_a_hinge() {
+    let mut level = Level::new();
+    let (object, _) = motored(&mut level, crate::components::JointKind::Hinge);
+    joint_call(&mut level, object, "move_motor", &[90.0, 1000.0]);
+    level.run(2.0);
+    let turned = |level: &Level| {
+        let value = level.world.get::<Transform>(object).unwrap().load();
+        value.rotation[1]
+    };
+    assert!(
+        (turned(&level).abs() - 90.0).abs() < 2.0,
+        "{}",
+        turned(&level)
+    );
+}
+
+#[test]
+fn a_script_breaks_and_reconnects_a_joint() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        connected_anchor: [0.0, 5.0, 0.0],
+        ..Default::default()
+    };
+    level.attach(object, joint);
+    level.run(0.5);
+    assert!((level.at(object).y - 5.0).abs() < 0.05);
+    assert!(!broken(&mut level, object));
+
+    joint_call(&mut level, object, "break_joint", &[]);
+    assert!(broken(&mut level, object));
+    level.run(0.5);
+    assert!(level.at(object).y < 4.0, "{}", level.at(object));
+
+    joint_call(&mut level, object, "reconnect_joint", &[]);
+    level.run(2.0);
+    assert!(!broken(&mut level, object));
+    assert!(
+        (level.at(object).y - 5.0).abs() < 0.1,
+        "{}",
+        level.at(object)
+    );
+}
+
+#[test]
+fn a_joint_broken_by_its_load_says_so_and_can_be_reconnected() {
+    let mut level = Level::new();
+    let (object, _) = level.crate_([0.0, 5.0, 0.0], "Default");
+    let joint = crate::components::JointComponent {
+        connected_anchor: [0.0, 5.0, 0.0],
+        // Less than the crate weighs.
+        break_force: 1.0,
+        ..Default::default()
+    };
+    let instance = level.attach(object, joint);
+    level.run(0.5);
+    assert!(broken(&mut level, object));
+
+    level
+        .world
+        .get_mut::<crate::components::JointComponent>(instance)
+        .unwrap()
+        .break_force = 0.0;
+    level.run(0.1);
+    assert!(!broken(&mut level, object), "an edit mends it");
 }
 
 // ── Scripts ─────────────────────────────────────────────────────────────────

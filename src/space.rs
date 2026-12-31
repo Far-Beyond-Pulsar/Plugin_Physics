@@ -28,6 +28,7 @@ use pulsar_scenedb::Entity;
 use pulsar_solids::{Placement, Region};
 use rapier3d::prelude::*;
 
+use crate::borne::Borne;
 use crate::grids::volume::Volume;
 use crate::ground::is_ground;
 use crate::math::{metres, single, At};
@@ -783,6 +784,19 @@ pub fn is_bone_of(collider: &Collider, owner: Entity) -> bool {
     is_bone(collider) && collider.user_data >> 64 == u128::from(owner.bits())
 }
 
+/// Marks the colliders of a body that another one bears ([`crate::borne`]).
+const BORNE: u128 = 16;
+
+pub fn is_borne(collider: &Collider) -> bool {
+    collider.user_data & BORNE != 0
+}
+
+/// `collider` is on a body that another one bears.
+pub fn bear(collider: &mut Collider) {
+    collider.user_data |= BORNE;
+    dress(collider, Group::of(collider.user_data));
+}
+
 /// What a collider asks [`Hooks`] about.
 pub const ASKS: ActiveHooks =
     ActiveHooks::FILTER_CONTACT_PAIRS.union(ActiveHooks::FILTER_INTERSECTION_PAIR);
@@ -790,8 +804,9 @@ pub const ASKS: ActiveHooks =
 /// `collider` is in `group`.
 pub fn dress(collider: &mut Collider, group: Group) {
     collider.user_data = group.tag(collider.user_data);
-    // Those at home ask nobody whom they may touch, but for bones.
-    let ask = group != Group::HOME || is_bone(collider);
+    // Those at home ask nobody whom they may touch, but for bones and what is
+    // borne.
+    let ask = group != Group::HOME || is_bone(collider) || is_borne(collider);
     let mut hooks = collider.active_hooks();
     hooks.set(ASKS, ask);
     collider.set_active_hooks(hooks);
@@ -806,13 +821,14 @@ pub fn is_in(collider: &Collider, group: Group) -> bool {
 pub type Stands = HashMap<RigidBodyHandle, RigidBodyHandle>;
 
 /// Who touches whom: things of two groups do not, a rig's bones do not touch
-/// the other colliders of their object, and a character does not press on
+/// the other colliders of their object, a body does not touch what bears it, and a character does not press on
 /// what it stands on. That has its weight already, and a body that
 /// moves by position presses as hard as it takes to go where it goes: a raft's
 /// bow would dive under it.
 pub struct Hooks<'a>(
     pub &'a Stands,
     pub &'a HashMap<ColliderHandle, ColliderInfo>,
+    pub &'a Borne,
 );
 
 impl Hooks<'_> {
@@ -823,7 +839,17 @@ impl Hooks<'_> {
                 .get(handle)
                 .map(|collider: &Collider| Group::of(collider.user_data))
         };
-        group(context.collider1) == group(context.collider2) && !self.own_bone(context)
+        group(context.collider1) == group(context.collider2)
+            && !self.own_bone(context)
+            && !self.borne(context)
+    }
+
+    /// One bears the other.
+    fn borne(&self, context: &PairFilterContext) -> bool {
+        let (Some(one), Some(other)) = (context.rigid_body1, context.rigid_body2) else {
+            return false;
+        };
+        self.2.goes_with(one, other) || self.2.goes_with(other, one)
     }
 
     /// A bone and another collider of the same object, such as a character's
@@ -1007,7 +1033,7 @@ mod tests {
             ("round", PlacedSource { id, of, source })
         };
         let sources = (1..).zip(worlds).map(source).collect();
-        sim.ground.show(sources, Arc::default());
+        sim.ground.show(sources, Default::default());
     }
 
     fn planet() -> Sim {
@@ -1207,6 +1233,60 @@ mod tests {
         for (step, (still, moving)) in ways[0].iter().zip(&ways[1]).enumerate() {
             let apart = still.distance(*moving);
             assert!(apart < 0.1, "step {step}: {apart} m, {still} {moving}");
+        }
+    }
+
+    /// The floor of a house on such a world, a collider under the object of its
+    /// ground: who stands on it, and what lies there, stays where it is on it.
+    #[test]
+    fn a_house_goes_with_a_moving_planet_and_what_is_in_it_too() {
+        use crate::components::character_tests::Walker;
+        use crate::hierarchy::Above;
+        let mut sim = planet();
+        let side = DVec3::Y;
+        let height = f64::from(RADIUS) + 20.0;
+        let ground = Entity::from_bits(1);
+        let floor = Above {
+            object: ground,
+            seen: Placement {
+                position: side * height,
+                ..Placement::IDENTITY
+            },
+        };
+        crate::carriers::show(&mut sim, vec![(ground, travel(0.0))], Vec::new());
+        let house = Entity::from_bits(2);
+        let (body, at) = crate::carriers::holder(&mut sim, house, &[floor]).unwrap();
+        let slab = ColliderBuilder::cuboid(8.0, 0.5, 8.0).position(at);
+        sim.colliders
+            .insert_with_parent(slab.build(), body, &mut sim.bodies);
+        let mut world = World::new();
+        let mut walker = Walker::new(&mut sim, &mut world, FAR + side * (height + 2.0));
+        let lies = FAR + side * (height + 0.75) + DVec3::X * 3.0;
+        let lies = put(&mut sim, lies, RigidBodyBuilder::dynamic(), cube());
+        let mut from = None;
+        for step in 0..600 {
+            let at = travel(f64::from(step) / 60.0);
+            show(&mut sim, at);
+            crate::carriers::show(&mut sim, vec![(ground, at)], Vec::new());
+            walker.go(&mut sim, glam::Vec3::ZERO);
+            if step < 120 {
+                continue;
+            }
+            let on = |sim: &Sim| {
+                let at = sim.at(&sim.bodies[lies]);
+                sim.ground
+                    .ride(sim, lies, at)
+                    .expect("it rides")
+                    .at
+                    .position
+            };
+            let stands = walker.ride.expect("it goes along").at.position;
+            let now = (stands, on(&sim));
+            assert!(walker.grounded, "step {step}");
+            let (stood, lay) = *from.get_or_insert(now);
+            let (walked, slid) = (now.0.distance(stood), now.1.distance(lay));
+            assert!(walked < 0.1 && slid < 0.1, "step {step}: {walked} {slid}");
+            assert!((stood.length() - height - 1.4).abs() < 0.2, "{stood}");
         }
     }
 

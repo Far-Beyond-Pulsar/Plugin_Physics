@@ -21,12 +21,16 @@ pub(crate) mod skeletal_rig;
 
 #[cfg(test)]
 pub(crate) use character_controller::character_tests;
-pub(crate) use character_controller::{crossed as character_crossed, placed as character_placed};
+pub(crate) use character_controller::{
+    crossed as character_crossed, moves as character_moves, placed as character_placed,
+};
 pub use character_controller::{
     CharacterControllerComponent, AIRBORNE, CHARACTER_CONTROLLER_CLASS_NAME, GROUNDED,
 };
-pub(crate) use collider::any_uses_own_geometry as any_collider_uses_own_geometry;
 pub(crate) use collider::rehome as rehome_colliders;
+pub(crate) use collider::{
+    any_uses_own_geometry as any_collider_uses_own_geometry, is_made_of_shown,
+};
 pub use collider::{
     ColliderAxis, ColliderComponent, ColliderShape, ColliderShapeData, COLLIDER_CLASS_NAME,
     COLLISION_ENTER, COLLISION_EXIT, TRIGGER_ENTER, TRIGGER_EXIT,
@@ -36,15 +40,18 @@ pub use force_field::{
     FORCE_FIELD_CLASS_NAME,
 };
 pub(crate) use joint::regroup as joints_regroup;
-pub use joint::{JointComponent, JointKind, JOINT_BROKEN, JOINT_CLASS_NAME};
+pub use joint::{JointComponent, JointKind, JointOrder, MotorMode, JOINT_BROKEN, JOINT_CLASS_NAME};
 pub(crate) use physics_grid::{frame_of_object, grid_at, grid_of};
 pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
 pub use ragdoll::{RagdollComponent, RAGDOLL_CLASS_NAME};
-pub(crate) use rigid_body::moves;
+pub(crate) use rigid_body::crossed as rigid_body_crossed;
+pub(crate) use rigid_body::moves as body_moves;
 #[cfg(test)]
-pub(crate) use rigid_body::{bench_batch, BENCH_NAME as RIGID_BODY_BENCH_NAME};
+pub(crate) use rigid_body::{
+    bench_batch, told_of as bodies_told_of, BENCH_NAME as RIGID_BODY_BENCH_NAME,
+};
 pub use rigid_body::{BodyType, RigidBodyComponent, RIGID_BODY_CLASS_NAME, SLEEP, WAKE};
 
 #[cfg(feature = "editor")]

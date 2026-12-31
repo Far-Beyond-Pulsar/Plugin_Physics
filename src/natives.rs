@@ -6,6 +6,9 @@
 //! commas; empty is every layer. `ignore` is an object to pass through,
 //! usually the one that asks; none ignores nothing. Pushing one object is on
 //! its `RigidBodyComponent`.
+//!
+//! In an event that a player called on the server, rays, sweeps and overlaps
+//! find others where that player saw them ([`Filter::as_seen`]).
 
 use glam::Vec3;
 use physics_api::world::{self, Blast, Filter, Found, Hit, Physics, Placed, Ray, Shape};
@@ -49,7 +52,7 @@ fn find<T: Default>(
     let ignore = [ignore];
     let filter = Filter {
         ignore: &ignore,
-        ..Filter::on(physics.layers(layers))
+        ..Filter::on(physics.layers(layers)).as_seen(host.world())
     };
     ask(physics, &filter)
 }

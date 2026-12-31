@@ -634,6 +634,7 @@ impl CollisionLayers {
 
 impl Asset for CollisionLayers {
     const KIND: &'static str = "collision layers";
+    const FORMAT_VERSION: u32 = SCHEMA_VERSION;
 
     const SHARED_FIELDS: &'static [&'static str] = &["version", "layers/**"];
 

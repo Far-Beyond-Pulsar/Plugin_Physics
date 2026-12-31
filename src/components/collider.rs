@@ -7,14 +7,16 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
+use engine_backend::scene::content::is_arriving;
 use engine_class_derive::{engine_class, world_component};
 use physics_api::collider::{Axis, ColliderShape as Placed, Description, Kind};
 use physics_api::world::Shape;
 use pulsar_reflection::Reflectable;
 use pulsar_scenedb::{component_id, Entity, World};
-use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_solids::Placement;
+use pulsar_world_registry::pulsar_scene_model::attachments::{enabled_components_of, owner_of};
 use rapier3d::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -22,11 +24,12 @@ use crate::assets::material::SurfaceType;
 use crate::behavior::{
     read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
+use crate::carriers::{self, holder};
 use crate::components::collider_asset;
-use crate::components::collider_geometry::{self, Geometry};
-use crate::components::PhysicsGridComponent;
+use crate::components::collider_geometry::{self, Shown};
 use crate::declare_events;
-use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap};
+use crate::hierarchy::{place_of, Above, Hierarchy};
+use crate::math::{array, quat_from_euler_degrees, vector, At, StableMap, StableSet};
 use crate::sim::{ColliderInfo, Sim, SimContact};
 use crate::space::Group;
 use crate::surfaces::Surface;
@@ -353,7 +356,7 @@ impl ColliderComponent {
     }
 
     /// Whether the shape is made from the geometry of the object itself.
-    fn uses_own_geometry(&self) -> bool {
+    pub(crate) fn uses_own_geometry(&self) -> bool {
         !self.is_simple() && self.mesh.is_empty()
     }
 
@@ -363,7 +366,7 @@ impl ColliderComponent {
     /// `None` when there is nothing to simulate.
     fn builder(
         &self,
-        geometry: Option<&Geometry>,
+        geometry: Option<&Shown>,
         scale: [f32; 3],
     ) -> Option<(ColliderBuilder, Pose)> {
         let placed = self.description().placed(scale)?;
@@ -390,7 +393,12 @@ impl ColliderComponent {
                 ColliderBuilder::new(collider_asset::shape(&self.mesh.0, hull, scale)?)
             }
             Placed::Shown { hull: true } => {
-                let points: Vec<_> = geometry?.vertices.iter().map(|&v| vector(v)).collect();
+                let points: Vec<_> = geometry?
+                    .geometry()
+                    .vertices
+                    .iter()
+                    .map(|&v| vector(v))
+                    .collect();
                 let Some(hull) = ColliderBuilder::convex_hull(&points) else {
                     tracing::warn!("convex hull collider: the geometry encloses no volume");
                     return None;
@@ -398,9 +406,13 @@ impl ColliderComponent {
                 hull
             }
             Placed::Shown { hull: false } => {
-                let geometry = geometry?;
-                let vertices = geometry.vertices.iter().map(|&v| vector(v)).collect();
                 let started = std::time::Instant::now();
+                let geometry = geometry?.geometry();
+                if geometry.triangles.is_empty() {
+                    tracing::warn!("triangle mesh collider: what the object shows has no surface");
+                    return None;
+                }
+                let vertices = geometry.vertices.iter().map(|&v| vector(v)).collect();
                 // Neighbouring triangles are told apart from real edges, so a
                 // character does not catch on the seam between two of them.
                 match ColliderBuilder::trimesh_with_flags(
@@ -451,6 +463,11 @@ struct Tracked {
     parent: Option<RigidBodyHandle>,
     /// The collider's pose in its owner's space.
     local: Pose,
+    /// Where its owner is on `parent`: elsewhere when that is the body of
+    /// something above it.
+    seat: Pose,
+    /// What its owner is under, the nearest first.
+    above: Vec<Above>,
     /// Its object while the collider is not attached to a body.
     at: At,
     /// The layer and the material it names.
@@ -476,16 +493,84 @@ pub fn any_uses_own_geometry(world: &World) -> bool {
         .any(|(_, collider)| collider.enabled && collider.uses_own_geometry())
 }
 
+/// Whether `object` has an enabled collider made from its own geometry.
+pub fn is_made_of_shown(world: &World, object: Entity) -> bool {
+    enabled_components_of::<ColliderComponent>(world, object)
+        .iter()
+        .any(|(_, collider)| collider.enabled && collider.uses_own_geometry())
+}
+
 /// What the simulation is told about one collider.
 #[derive(Clone)]
 struct Input {
     cfg: ColliderComponent,
-    /// The object's own geometry, when the shape uses it and the row was
-    /// read because the collider itself changed.
-    geometry: Option<Arc<Geometry>>,
+    /// The object's own geometry, when the shape uses it, the row was read
+    /// because the collider itself changed and all of it is loaded.
+    geometry: Option<Arc<Shown>>,
+    /// What its object is under, the nearest first.
+    above: Vec<Above>,
+}
+
+/// What the simulation is told of the colliders in a frame.
+struct News {
+    rows: Option<Rows<Input>>,
+    /// The objects above colliders that something moves, and those that carry
+    /// none any more ([`crate::carriers::show`]).
+    carriers: Vec<(Entity, Placement)>,
+    dropped: Vec<Entity>,
+}
+
+/// The colliders that are to be made of what their objects show, while that is
+/// still loading.
+#[derive(Default)]
+struct Arriving(Mutex<StableSet<Entity>>);
+
+/// Those of a world that can be made by now.
+fn arrived(world: &World) -> Vec<Entity> {
+    let arriving = world.extension::<Arriving>();
+    let mut arriving = arriving.0.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut arrived = Vec::new();
+    arriving.retain(|&instance| {
+        let Some(owner) = owner_of(world, instance) else {
+            return false;
+        };
+        let waits = is_arriving(world, owner);
+        if !waits {
+            arrived.push(instance);
+        }
+        waits
+    });
+    arrived
 }
 
 fn read(world: &mut World, touched: &Touched) -> Option<Part> {
+    let hierarchy = world.extension::<Mutex<Hierarchy>>();
+    let mut hierarchy = hierarchy.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut moves = hierarchy.follow(world, touched);
+    moves.reread.extend(touched.moved);
+    let touched = Touched {
+        changed: [touched.changed.as_slice(), &arrived(world)].concat(),
+        removed: touched.removed.clone(),
+        moved: &moves.reread,
+        ..*touched
+    };
+    let rows = read_rows(world, &touched, &mut hierarchy);
+    let (carriers, dropped) = (moves.carriers, moves.dropped);
+    if rows.is_none() && carriers.is_empty() && dropped.is_empty() {
+        return None;
+    }
+    Some(Box::new(News {
+        rows,
+        carriers,
+        dropped,
+    }))
+}
+
+fn read_rows(
+    world: &mut World,
+    touched: &Touched,
+    hierarchy: &mut Hierarchy,
+) -> Option<Rows<Input>> {
     let mut rows = read_rows_with(
         world,
         touched,
@@ -495,28 +580,37 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             cfg.enabled.then(|| Input {
                 cfg: cfg.clone(),
                 geometry: None,
+                above: Vec::new(),
             })
         },
     )?;
-    // Gathering reads every triangle under the object, so only for a collider
-    // that is new or edited: a moved one keeps the shape it has.
-    let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
-    // Under a grid's object a collider's object has a parent, and its geometry
-    // is gathered in the world as its pose there is.
-    if world.query::<&PhysicsGridComponent>().next().is_some() {
-        for row in &mut rows.upsert {
-            if let Some(at) = world_transform_of(world, row.owner) {
-                if row.cfg.cfg.uses_own_geometry() {
-                    row.transform = at;
-                }
-            }
-        }
+    for &instance in &rows.remove {
+        hierarchy.forget(instance);
     }
+    for row in &mut rows.upsert {
+        if let Some((place, above)) = place_of(world, row.owner) {
+            row.transform = place;
+            row.cfg.above = above;
+        }
+        hierarchy.note(row.instance, row.owner, &row.cfg.above);
+    }
+    // Only for a collider that is new or edited: a moved one keeps the shape it
+    // has.
+    let changed: HashSet<Entity> = touched.changed.iter().copied().collect();
+    let arriving = world.extension::<Arriving>();
+    let mut arriving = arriving.0.lock().unwrap_or_else(PoisonError::into_inner);
     let owners: HashMap<Entity, glam::DMat4> = rows
         .upsert
         .iter()
         .filter(|row| row.cfg.cfg.uses_own_geometry())
         .filter(|row| rows.replace || changed.contains(&row.instance))
+        .filter(|row| {
+            let waits = is_arriving(world, row.owner);
+            if waits {
+                arriving.insert(row.instance);
+            }
+            !waits
+        })
         .map(|row| {
             // The inverse of the pose the simulation places the collider with.
             let [x, y, z, w] = quat_from_euler_degrees(row.transform.rotation).map(f64::from);
@@ -529,14 +623,14 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         .collect();
     if !owners.is_empty() {
         profiling::profile_scope!("Physics::ColliderGeometry");
-        let mut gathered: HashMap<Entity, Arc<Geometry>> =
-            collider_geometry::gather(world, &owners)
+        let gathered: HashMap<Entity, Arc<Shown>> =
+            collider_geometry::gather(world, &owners, |object| is_made_of_shown(world, object))
                 .into_iter()
-                .map(|(owner, geometry)| (owner, Arc::new(geometry)))
+                .map(|(owner, shown)| (owner, Arc::new(shown)))
                 .collect();
         for row in &mut rows.upsert {
             if owners.contains_key(&row.owner) && row.cfg.cfg.uses_own_geometry() {
-                row.cfg.geometry = gathered.remove(&row.owner);
+                row.cfg.geometry = gathered.get(&row.owner).cloned();
                 if row.cfg.geometry.is_none() {
                     tracing::warn!(
                         "mesh collider: the object and the objects under it show no geometry"
@@ -545,7 +639,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             }
         }
     }
-    Some(Box::new(rows) as Part)
+    Some(rows)
 }
 
 fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
@@ -559,10 +653,10 @@ fn forget(state: &mut State, sim: &mut Sim, instance: Entity) {
 fn place(sim: &mut Sim, t: &Tracked) {
     if let Some(collider) = sim.colliders.get_mut(t.handle) {
         if let Some(parent) = t.parent {
-            collider.set_position_wrt_parent(t.local);
+            collider.set_position_wrt_parent(t.seat * t.local);
             // At once: ground is asked for where it is before the next step.
             if let Some(body) = sim.bodies.get(parent) {
-                collider.set_position(*body.position() * t.local);
+                collider.set_position(*body.position() * t.seat * t.local);
             }
         } else {
             let (group, at) = match sim.grids.seat(t.owner) {
@@ -589,6 +683,7 @@ fn place(sim: &mut Sim, t: &Tracked) {
 pub(crate) fn rehome(sim: &mut Sim) {
     sim.with_state::<State, _>(|state, sim| {
         for t in state.colliders.values_mut() {
+            hang(sim, t, false);
             if t.parent.is_some() {
                 continue;
             }
@@ -604,6 +699,27 @@ pub(crate) fn rehome(sim: &mut Sim) {
             }
         }
     });
+}
+
+/// Give the collider to the body that takes it along now, if that is another
+/// one than before. It stays where it is in the world; `told`: it goes where
+/// its object was said to be.
+fn hang(sim: &mut Sim, t: &mut Tracked, told: bool) {
+    let holder = holder(sim, t.owner, &t.above);
+    let (parent, seat) = holder.map_or((None, Pose::IDENTITY), |(body, seat)| (Some(body), seat));
+    if parent == t.parent {
+        t.seat = seat;
+        return;
+    }
+    if parent.is_none() && !told {
+        if let Some(c) = sim.colliders.get(t.handle) {
+            let at = sim.space.at(Group::of(c.user_data), c.position());
+            t.at = at.then(&t.local.inverse());
+        }
+    }
+    sim.colliders.set_parent(t.handle, parent, &mut sim.bodies);
+    (t.parent, t.seat) = (parent, seat);
+    place(sim, t);
 }
 
 /// Put the collider on its layer and make it of its material.
@@ -626,7 +742,11 @@ fn dress(sim: &mut Sim, t: &Tracked) {
 }
 
 fn apply(sim: &mut Sim, part: Part) {
-    let Ok(rows) = part.downcast::<Rows<Input>>() else {
+    let Ok(news) = part.downcast::<News>() else {
+        return;
+    };
+    carriers::show(sim, news.carriers, news.dropped);
+    let Some(rows) = news.rows else {
         return;
     };
     sim.with_state::<State, _>(|state, sim| {
@@ -652,8 +772,11 @@ fn apply(sim: &mut Sim, part: Part) {
 }
 
 fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
-    let Input { cfg, geometry } = &row.cfg;
-    let parent = sim.owner_body.get(&row.owner).copied();
+    let Input {
+        cfg,
+        geometry,
+        above,
+    } = &row.cfg;
     let signature = cfg.signature(row.transform.scale);
     let at = At::of(&row.transform);
     if let Some(t) = state.colliders.get_mut(&row.instance) {
@@ -661,6 +784,8 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
         if t.signature == signature {
             if row.moved {
                 t.at = at;
+                t.above.clone_from(above);
+                hang(sim, t, true);
                 place(sim, t);
             }
             if t.layer != cfg.layer || t.material != cfg.physics_material.0 {
@@ -676,11 +801,14 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     let Some((builder, local)) = cfg.builder(geometry.as_deref(), scale) else {
         return;
     };
+    let holder = holder(sim, row.owner, above);
+    let (parent, seat) = holder.map_or((None, Pose::IDENTITY), |(body, seat)| (Some(body), seat));
     let handle = match parent {
-        Some(body) => {
-            sim.colliders
-                .insert_with_parent(builder.position(local).build(), body, &mut sim.bodies)
-        }
+        Some(body) => sim.colliders.insert_with_parent(
+            builder.position(seat * local).build(),
+            body,
+            &mut sim.bodies,
+        ),
         None => {
             let (group, at) = match sim.grids.seat(row.owner) {
                 Some((group, base)) => (group, base.then(&local)),
@@ -708,6 +836,8 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
         signature,
         parent,
         local,
+        seat,
+        above: above.clone(),
         at,
         layer: cfg.layer.clone(),
         material: cfg.physics_material.0.clone(),
@@ -717,8 +847,8 @@ fn upsert(state: &mut State, sim: &mut Sim, row: Row<Input>) {
     state.colliders.insert(row.instance, tracked);
 }
 
-/// Colliders follow their object's body: when it appears or goes away,
-/// attach to it or stand free where it left them. When the project's layers
+/// Colliders follow their object's body, or that of what it is under: when one
+/// appears or goes away, attach to it or stand free where it left them. When the project's layers
 /// or materials were read again, they all take them again.
 fn settle(sim: &mut Sim) {
     if sim.refresh {
@@ -731,23 +861,13 @@ fn settle(sim: &mut Sim) {
     }
     sim.with_state::<State, _>(|state, sim| {
         for t in state.colliders.values_mut() {
-            if !sim.dirty.contains(&t.owner) {
-                continue;
+            let above = t.above.iter().map(|one| one.object);
+            if std::iter::once(t.owner)
+                .chain(above)
+                .any(|object| sim.dirty.contains(&object))
+            {
+                hang(sim, t, false);
             }
-            let parent = sim.owner_body.get(&t.owner).copied();
-            if parent == t.parent {
-                continue;
-            }
-            // Keep the world pose across the switch.
-            if parent.is_none() {
-                if let Some(c) = sim.colliders.get(t.handle) {
-                    let at = sim.space.at(Group::of(c.user_data), c.position());
-                    t.at = at.then(&t.local.inverse());
-                }
-            }
-            sim.colliders.set_parent(t.handle, parent, &mut sim.bodies);
-            t.parent = parent;
-            place(sim, t);
         }
     });
 }
@@ -982,6 +1102,8 @@ mod tests {
                     owner,
                     signature: 0,
                     parent: Some(body),
+                    seat: Pose::IDENTITY,
+                    above: Vec::new(),
                     local,
                     at: At::of(&Default::default()),
                     layer: String::new(),

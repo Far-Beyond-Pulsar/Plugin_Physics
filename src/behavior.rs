@@ -34,10 +34,12 @@ use std::collections::{HashMap, HashSet};
 
 use pulsar_events::contacts::ContactChange;
 use pulsar_scenedb::{component_id, Component, ComponentId, Entity, World};
+use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{
-    attachments, ComponentOwner, Transform, TransformValue,
+    attachments, ComponentOwner, SceneWorldExt, Transform, TransformValue,
 };
 
+use crate::apart::{Apart, Places};
 use crate::ground::Ride;
 use crate::math::StableMap;
 use crate::physics_events::EventSpec;
@@ -54,11 +56,13 @@ pub struct Output {
     pub events: Vec<PhysEvent>,
     /// What started and stopped touching, for the engine's contact events.
     pub contacts: Vec<ContactChange>,
+    /// What went through a passage, for who is told of that.
+    pub crossings: Vec<pulsar_solids::Crossing>,
 }
 
 /// One physics event: `owner` is the object whose component raised it,
 /// `component` that component's entity, `other` the other party if any.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PhysEvent {
     pub spec: EventSpec,
     pub owner: Entity,
@@ -112,16 +116,6 @@ pub struct Riding {
     pub turns: bool,
 }
 
-/// Something under a physics grid's object in the hierarchy that is not
-/// simulated in that grid.
-pub struct Apart {
-    /// The component whose body moves it.
-    pub component: Entity,
-    /// Where it is in the world.
-    pub position: [f64; 3],
-    pub rotation: [f32; 3],
-}
-
 /// What a `write_back` may touch: results for an object that someone else
 /// moved since the run began are stale and must be skipped.
 pub struct WriteCtx<'a> {
@@ -129,8 +123,8 @@ pub struct WriteCtx<'a> {
     pub(crate) written: &'a mut HashMap<Entity, TransformValue>,
     /// What is on ground that moves, and where on it.
     pub(crate) rides: &'a mut StableMap<Entity, Riding>,
-    /// What does not go with the grid's object it is under.
-    pub(crate) apart: &'a mut StableMap<Entity, Apart>,
+    /// What does not go with the objects it is under.
+    pub(crate) apart: &'a mut Places,
     /// Component writes made this frame by behavior and instance (see
     /// [`WriteCtx::wrote_component`]).
     pub(crate) component_writes: &'a mut Vec<(&'static str, Entity)>,
@@ -155,20 +149,44 @@ impl WriteCtx<'_> {
         let value = transform.get_mut();
         edit(value);
         self.written.insert(owner, *value);
-        self.apart.remove(&owner);
+        self.apart.remove(owner);
         true
     }
 
     /// Say where `owner` is in the world, unless the result is stale. Its
-    /// object is under one that moves without it, so its `Transform` is
-    /// written in every frame until the next result, once what is above it
-    /// has been. Returns whether it was taken.
+    /// object is under another, which may move without it, so its `Transform`
+    /// is written once what is above it has been ([`crate::apart`]). Returns whether it was taken.
     pub fn place_apart(&mut self, owner: Entity, place: Apart) -> bool {
         if (self.stale)(owner) {
             return false;
         }
         self.apart.insert(owner, place);
         true
+    }
+
+    /// Put `owner`, which `component` moves and nothing turns, at `position` in
+    /// the world, unless the result is stale. Returns whether it was taken.
+    pub fn place_unturned(
+        &mut self,
+        world: &mut World,
+        owner: Entity,
+        component: Entity,
+        position: [f64; 3],
+    ) -> bool {
+        if world.parent_of(owner).is_none() {
+            return self.write_transform(world, owner, |t| t.position = position);
+        }
+        let known = self.apart.rotation(owner);
+        let turn = || Some(world_transform_of(world, owner)?.rotation);
+        let Some(rotation) = known.or_else(turn) else {
+            return false;
+        };
+        let place = Apart {
+            component,
+            position,
+            rotation,
+        };
+        self.place_apart(owner, place)
     }
 
     /// `owner`, whose `Transform` was just written, is on ground that moves,
@@ -201,11 +219,14 @@ pub struct Touched<'a> {
     pub removed: Vec<Entity>,
     /// Entities whose `ComponentOwner` changed (enabled, disabled, moved).
     pub relinked: &'a [Entity],
-    /// Objects given another parent. Watched only in a world with a physics
-    /// grid.
+    /// Objects given another parent.
     pub reparented: &'a [Entity],
     /// Objects whose `Transform` something other than physics changed.
     pub moved: &'a HashSet<Entity>,
+    /// Every object whose `Transform` or parent anything changed since the
+    /// last frame, physics too: what is under it is elsewhere. Some may be in
+    /// it twice.
+    pub carried: &'a [Entity],
 }
 
 impl Touched<'_> {
