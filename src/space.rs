@@ -775,7 +775,7 @@ pub fn bone_of(owner: Entity) -> u128 {
     BONE | u128::from(owner.bits()) << 64
 }
 
-fn is_bone(collider: &Collider) -> bool {
+pub(crate) fn is_bone(collider: &Collider) -> bool {
     collider.user_data & BONE != 0
 }
 
