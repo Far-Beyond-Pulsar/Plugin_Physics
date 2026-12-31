@@ -152,7 +152,6 @@ Physics.Matrix.NoLayersHint: Ajoutez des couches pour remplir la matrice de coll
 Physics.Matrix.TipCollide: "%{a} et %{b} entrent en collision. Cliquez pour basculer."
 Physics.Matrix.TipIgnore: "%{a} et %{b} s'ignorent. Cliquez pour basculer."
 Physics.Matrix.TipOneSided: "%{a} et %{b} ne sont déclarées que d'un côté (pas de collision). Cliquez pour basculer."
-Physics.Matrix.PanelTitle: Matrice de collision
 Physics.Presets.Title: Préréglages
 Physics.Presets.LayerCount: "%{count} couches"
 Physics.Presets.Replaces: Remplace toutes les couches. Annuler (Ctrl+Z) restaure les vôtres.

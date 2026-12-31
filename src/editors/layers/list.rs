@@ -11,12 +11,11 @@ use ui::input::{InputEvent, InputState, TextInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::layers::MAX_LAYERS;
 use crate::assets::Severity;
-use crate::editors::common::chrome::{
-    color_of, empty_message, panel_header, severity_color, severity_icon, swatch, MONO,
-};
+use crate::editors::common::parts::{color_of, swatch};
 use ui_asset_editor::panel::dock_panel;
 
 use super::state::{add_layer, duplicate_layer, move_layer, remove_layer, Doc, Sel};
@@ -172,8 +171,8 @@ impl Render for LayersList {
                     .child(
                         div()
                             .w(px(22.0))
-                            .text_size(px(10.5))
-                            .font_family(MONO)
+                            .text_xs()
+                            .font_family(tokens::MONO)
                             .text_color(theme.muted_foreground)
                             .child(format!("{i}")),
                     )
@@ -197,9 +196,9 @@ impl Render for LayersList {
                             }),
                     )
                     .children(worst.filter(|w| *w >= Severity::Warning).map(|w| {
-                        Icon::new(severity_icon(w))
-                            .size(px(12.0))
-                            .text_color(severity_color(w, cx))
+                        Icon::new(chrome::Severity::from(w).icon())
+                            .size(tokens::ICON_ROW)
+                            .text_color(chrome::Severity::from(w).color(cx))
                     }))
                     .child(
                         h_flex()
@@ -253,7 +252,7 @@ impl Render for LayersList {
                             .w(px(24.0))
                             .text_right()
                             .text_xs()
-                            .font_family(MONO)
+                            .font_family(tokens::MONO)
                             .text_color(theme.muted_foreground)
                             .tooltip({
                                 move |window, cx| {
@@ -291,7 +290,7 @@ impl Render for LayersList {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(empty_message(IconName::List, title, hint, cx))
+                .child(chrome::empty_state(IconName::List, title, hint, cx))
                 .into_any_element()
         } else {
             v_flex()
@@ -310,23 +309,22 @@ impl Render for LayersList {
             .bg(theme.sidebar)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| this.on_key_down(e, cx)))
-            .child(panel_header(
-                IconName::List,
-                rust_i18n::t!("Physics.List.Title").to_string(),
-                Some(
-                    if at_limit {
-                        Tag::warning()
-                            .small()
-                            .child(format!("{len} / {MAX_LAYERS}"))
-                    } else {
-                        Tag::secondary()
-                            .small()
-                            .child(format!("{len} / {MAX_LAYERS}"))
-                    }
-                    .into_any_element(),
-                ),
-                cx,
-            ))
+            .child(
+                chrome::titled_header(
+                    IconName::List,
+                    rust_i18n::t!("Physics.List.Title").to_string(),
+                    cx,
+                )
+                .child(if at_limit {
+                    Tag::warning()
+                        .small()
+                        .child(format!("{len} / {MAX_LAYERS}"))
+                } else {
+                    Tag::secondary()
+                        .small()
+                        .child(format!("{len} / {MAX_LAYERS}"))
+                }),
+            )
             .child(
                 h_flex()
                     .w_full()

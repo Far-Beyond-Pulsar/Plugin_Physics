@@ -7,10 +7,11 @@ use ui::input::{InputEvent, InputState, NumberInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::material::{CombineRule, PhysicsMaterial, Preset, PRESETS, WATER_DENSITY};
-use crate::editors::common::chrome::{caption, color_of, panel_header, swatch, MONO};
 use crate::editors::common::document::Document;
+use crate::editors::common::parts::{caption, color_of, swatch};
 use ui_asset_editor::panel::dock_panel;
 
 type Doc = Entity<Document<PhysicsMaterial>>;
@@ -129,13 +130,13 @@ fn meter(
             div()
                 .flex_1()
                 .h(px(8.0))
-                .rounded(px(4.0))
+                .rounded(theme.radius)
                 .bg(theme.foreground.opacity(0.07))
                 .child(
                     div()
                         .h_full()
                         .w(relative(fraction.clamp(0.0, 1.0)))
-                        .rounded(px(4.0))
+                        .rounded(theme.radius)
                         .bg(color),
                 ),
         )
@@ -143,7 +144,7 @@ fn meter(
             div()
                 .w(px(40.0))
                 .text_xs()
-                .font_family(MONO)
+                .font_family(tokens::MONO)
                 .text_color(theme.foreground.opacity(0.9))
                 .child(value),
         )
@@ -232,18 +233,17 @@ impl Render for InteractionPanel {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::Table,
-                rust_i18n::t!("Physics.Interactions.Title").to_string(),
-                Some(
-                    caption(
-                        rust_i18n::t!("Physics.Interactions.Subtitle").to_string(),
-                        cx,
-                    )
-                    .into_any_element(),
-                ),
-                cx,
-            ))
+            .child(
+                chrome::titled_header(
+                    IconName::Table,
+                    rust_i18n::t!("Physics.Interactions.Title").to_string(),
+                    cx,
+                )
+                .child(caption(
+                    rust_i18n::t!("Physics.Interactions.Subtitle").to_string(),
+                    cx,
+                )),
+            )
             .child(header)
             .child(
                 v_flex()
@@ -334,7 +334,7 @@ impl Render for MassPanel {
         let mono = |text: String| {
             div()
                 .text_sm()
-                .font_family(MONO)
+                .font_family(tokens::MONO)
                 .text_color(theme.foreground)
                 .child(text)
         };
@@ -389,13 +389,13 @@ impl Render for MassPanel {
                         div()
                             .flex_1()
                             .h(px(8.0))
-                            .rounded(px(4.0))
+                            .rounded(theme.radius)
                             .bg(theme.foreground.opacity(0.07))
                             .child(
                                 div()
                                     .h_full()
                                     .w(relative((mass / heaviest).clamp(0.0, 1.0)))
-                                    .rounded(px(4.0))
+                                    .rounded(theme.radius)
                                     .bg(if this {
                                         theme.primary
                                     } else {
@@ -407,7 +407,7 @@ impl Render for MassPanel {
                         div()
                             .w(px(78.0))
                             .text_xs()
-                            .font_family(MONO)
+                            .font_family(tokens::MONO)
                             .text_color(theme.foreground.opacity(0.9))
                             .child(format!("{mass:.1} kg")),
                     )
@@ -479,23 +479,14 @@ impl Render for MassPanel {
                     ),
             );
 
-        v_flex()
-            .size_full()
-            .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::Weight,
-                rust_i18n::t!("Physics.Mass.Title").to_string(),
-                None,
-                cx,
-            ))
-            .child(
-                v_flex()
-                    .id("mass-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .scrollable(ScrollbarAxis::Vertical)
-                    .child(body),
-            )
+        v_flex().size_full().bg(theme.sidebar).child(
+            v_flex()
+                .id("mass-scroll")
+                .flex_1()
+                .min_h_0()
+                .scrollable(ScrollbarAxis::Vertical)
+                .child(body),
+        )
     }
 }
 
