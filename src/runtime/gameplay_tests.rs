@@ -26,6 +26,7 @@ mod non_finite;
 mod panics;
 mod parents;
 mod scale;
+mod triggers;
 mod slopes;
 mod walkers_and_fields_under;
 

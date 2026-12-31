@@ -716,6 +716,8 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         if let Some(snapshot) = finished.snapshot.take() {
             shared.handle.show(snapshot);
         }
+        // Before the events are heard, so who hears them finds it so.
+        shared.handle.note(&finished.events);
         if let Some(ids) = ids {
             apply(world, events, ids, finished, streams, &moved);
         }
