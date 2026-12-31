@@ -183,6 +183,39 @@ fn close(a: f32, b: f32, by: f32) -> bool {
     (a - b).abs() <= by
 }
 
+/// What queries search follows an object, and keeps nothing where it was.
+#[test]
+fn queries_find_a_moved_object_where_it_is_and_nowhere_else() {
+    for moves in [false, true] {
+        let mut level = Level::new();
+        let object = if moves {
+            level.floating([0.0; 3], 1.0).0
+        } else {
+            level.fixed([0.0; 3], [0.5; 3], "Default")
+        };
+        level.run(0.1);
+        let found = |level: &Level, x: f64| {
+            let filter = Filter::default();
+            let near = Placed::at(Shape::Sphere { radius: 0.2 }, DVec3::new(x, 0.0, 0.0));
+            let ray = between([x, 5.0, 0.0], [x, -5.0, 0.0]);
+            let rays = level.physics().raycast_all(&ray, &filter).len();
+            (rays, level.physics().overlaps(&near, &filter).len())
+        };
+        assert_eq!(found(&level, 0.0), (1, 1));
+        for (from, to) in [(0.0, 40.0), (40.0, -7.0)] {
+            level
+                .world
+                .get_mut::<Transform>(object)
+                .unwrap()
+                .get_mut()
+                .position = [to, 0.0, 0.0];
+            level.run(0.1);
+            assert_eq!(found(&level, from), (0, 0), "moves: {moves}, from {from}");
+            assert_eq!(found(&level, to), (1, 1), "moves: {moves}, to {to}");
+        }
+    }
+}
+
 // ── Joints ──────────────────────────────────────────────────────────────────
 
 /// The side the editor draws a joint's travel on (`crate::outline`).

@@ -178,3 +178,17 @@ fn an_edit_that_changes_nothing_physics_wrote_is_read_too() {
         .linear_velocity = [2.0, 0.0, 0.0];
     assert_eq!(frame(&mut s, 2.0), vec![edited]);
 }
+
+#[test]
+fn an_object_that_is_moved_is_read_once() {
+    let mut s = scene(16);
+    let (object, _) = s.bodies[5];
+    for x in [10.0, 20.0, 30.0] {
+        let mut transform = s.world.get_mut::<Transform>(object).unwrap();
+        transform.get_mut().position[0] = x;
+    }
+    let (moved, rescan) = read_moves(&s.world, &mut s.streams);
+    assert_eq!((moved, rescan), (HashSet::from([object]), false));
+    let (moved, rescan) = read_moves(&s.world, &mut s.streams);
+    assert_eq!((moved, rescan), (HashSet::new(), false), "and not again");
+}
