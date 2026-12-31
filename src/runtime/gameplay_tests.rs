@@ -25,6 +25,7 @@ mod bodies_under;
 mod panics;
 mod parents;
 mod scale;
+mod slopes;
 mod walkers_and_fields_under;
 
 const FRAME: f32 = 1.0 / 60.0;
