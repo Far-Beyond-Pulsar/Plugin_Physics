@@ -17,7 +17,7 @@ use crate::editors::common::chrome::{
 };
 use crate::editors::common::document::Document;
 use crate::editors::common::fields::{ScalarField, ScalarSpec};
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 type Doc = Entity<Document<PhysicsMaterial>>;
 
