@@ -1509,10 +1509,10 @@ mod tests {
         let ride = placed[&near].expect("it is on the ground");
         assert_eq!(ride.at.position, glam::DVec3::new(0.0, 12.0, 0.0));
         assert!(placed[&far].is_none() && !placed.contains_key(&ground));
-        let load = |e| world.get::<Transform>(e).unwrap().load();
-        assert_eq!(load(near).position, [500.0, 12.0, 0.0]);
-        assert_eq!(load(far).position, [0.0, 900.0, 0.0]);
-        assert_eq!(streams.self_writes.get(&near), Some(&load(near)));
+        let load = |world: &World, e| world.get::<Transform>(e).unwrap().load();
+        assert_eq!(load(&world, near).position, [500.0, 12.0, 0.0]);
+        assert_eq!(load(&world, far).position, [0.0, 900.0, 0.0]);
+        assert_eq!(streams.self_writes.get(&near), Some(&load(&world, near)));
 
         // Put there again before the ground goes on: the simulation may have the
         // ground where it was, so it must know where on it that is.
@@ -1520,7 +1520,7 @@ mod tests {
         let placed = go_along_at_once(&mut world, &mut streams, &same, &gravity, &moved);
         let ride = placed[&near].expect("it is on ground that flies");
         assert_eq!(ride.at.position, glam::DVec3::new(0.0, 12.0, 0.0));
-        assert_eq!(load(near).position, [500.0, 12.0, 0.0]);
+        assert_eq!(load(&world, near).position, [500.0, 12.0, 0.0]);
     }
 
     #[test]
