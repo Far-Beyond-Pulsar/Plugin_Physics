@@ -195,9 +195,9 @@ pub(crate) fn scan_ahead(project_root: &Path) {
     scan_into_cache(project_root.to_path_buf());
 }
 
-/// The physics asset of a mesh. Asked for on every tick the mesh moves: a
-/// scan older than [`RESCAN_AFTER`] still answers while the files are read
-/// again, in a task when this is the UI thread (Play in the editor).
+/// The physics asset of a mesh. Asked for on every tick the mesh moves, so it
+/// never waits for the disk once the project was read: a scan older than
+/// [`RESCAN_AFTER`] still answers while a task reads the files again.
 fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
     let root = PathBuf::from(engine_state::get_project_path()?);
     let mut cache = ASSETS.lock().ok()?;
@@ -208,7 +208,7 @@ fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
         .map(|scanned| (scanned.assets.clone(), scanned.at.elapsed()));
     let assets = match scanned {
         Some((assets, age)) if age < RESCAN_AFTER => assets,
-        Some((assets, _)) if editor_task_queue::on_ui_thread() => {
+        Some((assets, _)) => {
             if !cache.rescanning {
                 cache.rescanning = true;
                 drop(cache);
@@ -225,9 +225,8 @@ fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
             }
             assets
         }
-        // Nothing read for this project yet (or off the UI thread, where
-        // reading now is fine).
-        _ => {
+        // Nothing read for this project yet.
+        None => {
             drop(cache);
             scan_into_cache(root)
         }
