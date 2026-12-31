@@ -53,8 +53,8 @@ mod math;
 mod mesh_bench;
 mod motion;
 mod natives;
-#[cfg(feature = "gpu")]
 mod ongoing;
+#[cfg(feature = "gpu")]
 mod outline;
 mod passages;
 mod physics_events;
