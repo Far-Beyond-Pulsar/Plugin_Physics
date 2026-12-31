@@ -16,7 +16,7 @@ use crate::editors::common::chrome::{
 };
 use crate::editors::common::panel::dock_panel;
 
-use super::state::{Doc, Sel};
+use super::state::{Doc, Document, Sel};
 
 const CELL: f32 = 26.0;
 const GAP: f32 = 2.0;
@@ -46,6 +46,7 @@ dock_panel!(
 
 impl CollisionMatrix {
     pub fn new(doc: Doc, sel: Sel, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let subscription = cx.observe(&sel, |_, _, cx| cx.notify());
         Self {
             doc,

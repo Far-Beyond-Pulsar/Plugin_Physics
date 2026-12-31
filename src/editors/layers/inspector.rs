@@ -14,9 +14,10 @@ use crate::assets::{auto_color, hex_color, parse_hex_color};
 use crate::editors::common::chrome::{
     caption, color_of, empty_message, panel_header, section, swatch, MONO,
 };
+use crate::editors::common::fields::show_text;
 use crate::editors::common::panel::dock_panel;
 
-use super::state::{duplicate_layer, move_layer, remove_layer, Doc, Sel};
+use super::state::{duplicate_layer, move_layer, remove_layer, Doc, Document, Sel};
 
 /// Quick color choices under the hex field.
 const PALETTE_SIZE: usize = 10;
@@ -31,6 +32,9 @@ pub struct LayerInspector {
     name_error: Option<&'static str>,
     /// The document revision and the selected layer's texts last shown.
     shown: (u64, [String; 3]),
+    /// [`LayerSelection::switches`](super::state::LayerSelection::switches)
+    /// when they were shown.
+    shown_switches: u64,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -43,6 +47,7 @@ dock_panel!(
 
 impl LayerInspector {
     pub fn new(doc: Doc, sel: Sel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(rust_i18n::t!("Physics.Inspector.NamePlaceholder").to_string())
@@ -141,19 +146,23 @@ impl LayerInspector {
             description,
             name_error: None,
             shown: Default::default(),
+            shown_switches: 0,
             focus_handle: cx.focus_handle(),
             _subscriptions: subscriptions,
         }
     }
 
-    /// Show the selected layer's values in the text fields, unless one is
-    /// being typed in.
+    /// Show the selected layer's values in the text fields. One being typed in
+    /// keeps its text, unless another layer was selected or something else
+    /// than typing changed the value.
     fn sync_fields(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) {
         let layer = self.doc.read(cx).asset().layers[i].clone();
         let link = self.doc.read(cx).link();
         let hex = layer.color.clone().unwrap_or_default();
         let texts = [layer.name, hex, layer.description];
         let changed_by_others = self.shown.0 != link.revision;
+        let switches = self.sel.read(cx).switches();
+        let switched = self.shown_switches != switches;
         for (n, (input, field)) in [
             (&self.name, "name"),
             (&self.color, "color"),
@@ -164,19 +173,20 @@ impl LayerInspector {
         {
             let text = &texts[n];
             let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
-            let forced = changed_by_others && self.shown.1[n] != *text;
+            let forced = switched || (changed_by_others && self.shown.1[n] != *text);
             if (forced || !focused) && input.read(cx).value().as_ref() != text.as_str() {
-                let text = text.clone();
-                input.update(cx, |input, cx| input.set_value_silent(text, window, cx));
+                show_text(input, text.clone(), window, cx);
             }
             link.caret(input, &format!("layers/{i}/{field}"), window, cx);
         }
         self.shown = (link.revision, texts);
-        if !self
-            .name
-            .read(cx)
-            .focus_handle(cx)
-            .contains_focused(window, cx)
+        self.shown_switches = switches;
+        if switched
+            || !self
+                .name
+                .read(cx)
+                .focus_handle(cx)
+                .contains_focused(window, cx)
         {
             self.name_error = None;
         }
@@ -562,5 +572,308 @@ impl Render for LayerInspector {
             .bg(theme.sidebar)
             .child(panel_header(IconName::Settings, title, badge, cx))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: it brings in gpui's own `test` macro.
+    use gpui::{AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+    use ui::input::InputState;
+
+    use crate::editors::layers::state::{move_layer, remove_layer, Doc, Sel};
+    use crate::editors::layers::LayersEditor;
+
+    /// The editor in a window, under the root view that a text box with focus
+    /// needs.
+    fn open_editor(
+        path: std::path::PathBuf,
+        cx: &mut TestAppContext,
+    ) -> (Entity<LayersEditor>, &mut VisualTestContext) {
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| LayersEditor::new(path, None, window, cx));
+            editor = Some(view.clone());
+            ui::Root::new(view.into(), window, cx)
+        });
+        (editor.expect("the window was built"), cx)
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear());
+            cx.executor()
+                .advance_clock(std::time::Duration::from_secs(1));
+        }
+        cx.run_until_parked();
+    }
+
+    /// The asset file tools put a layer before the selected one while its name
+    /// is being typed in: the next key goes to the same layer.
+    #[gpui::test]
+    fn typing_goes_on_in_the_same_layer_after_a_write_moved_it(cx: &mut TestAppContext) {
+        cx.update(ui::init);
+        let dir = std::env::temp_dir().join(format!("physics_layer_write_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("moved.physlayers");
+        std::fs::write(
+            &path,
+            r#"{ "layers": [{ "name": "Default" }, { "name": "Player", "description": "old" }] }"#,
+        )
+        .unwrap();
+        let [_, layers, _] = crate::asset_formats::formats("test").map(|it| it.editor.unwrap());
+
+        let (editor, cx) = open_editor(path.clone(), cx);
+        draw(cx);
+        let (doc, inspector) = editor.read_with(cx, |e, _| (e.doc.clone(), e.inspector.clone()));
+        let (sel, name, description) = inspector.read_with(cx, |i, _| {
+            (i.sel.clone(), i.name.clone(), i.description.clone())
+        });
+        sel.update(cx, |s, cx| s.select(Some(1), cx));
+        draw(cx);
+        cx.update(|window, cx| window.focus(&name.focus_handle(cx), cx));
+        draw(cx);
+        assert_eq!(name.read_with(cx, |i, _| i.value()).as_ref(), "Player");
+
+        let written = r#"{ "layers": [{ "name": "Default" }, { "name": "Enemy" },
+            { "name": "Player", "description": "new" }] }"#;
+        cx.update(|_, cx| (layers.replace)(&path, written, cx))
+            .unwrap();
+        ui_common::document_io::wait_for_writes();
+        draw(cx);
+        assert_eq!(sel.read_with(cx, |s, _| s.current(3)), Some(2));
+        assert_eq!(name.read_with(cx, |i, _| i.value()).as_ref(), "Player");
+        assert_eq!(description.read_with(cx, |i, _| i.value()).as_ref(), "new");
+
+        cx.simulate_input("2");
+        draw(cx);
+        let names = doc.read_with(cx, |d, _| {
+            let layers = &d.asset().layers;
+            layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+        });
+        assert_eq!(names[..2], ["Default", "Enemy"]);
+        assert_ne!(names[2], "Player", "the key was typed");
+        assert_eq!(names[2].replace('2', ""), "Player");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// The box being typed in shows what the asset file tools wrote, so the
+    /// next key does not put the old text back.
+    #[gpui::test]
+    fn a_box_being_typed_in_shows_what_was_written(cx: &mut TestAppContext) {
+        cx.update(ui::init);
+        let dir = std::env::temp_dir().join(format!("physics_layer_text_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("text.physlayers");
+        std::fs::write(
+            &path,
+            r#"{ "layers": [{ "name": "Default", "description": "old" }] }"#,
+        )
+        .unwrap();
+        let [_, layers, _] = crate::asset_formats::formats("test").map(|it| it.editor.unwrap());
+
+        let (editor, cx) = open_editor(path.clone(), cx);
+        draw(cx);
+        let (doc, inspector) = editor.read_with(cx, |e, _| (e.doc.clone(), e.inspector.clone()));
+        let description = inspector.read_with(cx, |i, _| i.description.clone());
+        cx.update(|window, cx| window.focus(&description.focus_handle(cx), cx));
+        draw(cx);
+        assert_eq!(description.read_with(cx, |i, _| i.value()).as_ref(), "old");
+
+        let written = r#"{ "layers": [{ "name": "Default", "description": "new" }] }"#;
+        cx.update(|_, cx| (layers.replace)(&path, written, cx))
+            .unwrap();
+        ui_common::document_io::wait_for_writes();
+        draw(cx);
+        cx.simulate_input("2");
+        draw(cx);
+        let text = doc.read_with(cx, |d, _| d.asset().layers[0].description.clone());
+        assert_ne!(text, "new", "the key was typed");
+        assert_eq!(text.replace('2', ""), "new");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A layers editor on a file with `Default`, `Player` and `Enemy`, in a
+    /// window with the host's undo keys. `Player` is selected and its name
+    /// has focus.
+    struct Naming<'a> {
+        editor: Entity<LayersEditor>,
+        cx: &'a mut VisualTestContext,
+        dir: std::path::PathBuf,
+    }
+
+    impl<'a> Naming<'a> {
+        fn open(name: &str, cx: &'a mut TestAppContext) -> Self {
+            cx.update(|cx| {
+                ui::init(cx);
+                plugin_editor_api::bind_undo_keys(cx);
+            });
+            let dir = std::env::temp_dir().join(format!("physics_{name}_{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("names.physlayers");
+            std::fs::write(
+                &path,
+                r#"{ "layers": [{ "name": "Default" }, { "name": "Player" }, { "name": "Enemy" }] }"#,
+            )
+            .unwrap();
+            let (editor, cx) = open_editor(path, cx);
+            draw(cx);
+            let mut naming = Self { editor, cx, dir };
+            naming
+                .sel()
+                .update(naming.cx, |s, cx| s.select(Some(1), cx));
+            draw(naming.cx);
+            let name = naming.name_box();
+            naming
+                .cx
+                .update(|window, cx| window.focus(&name.focus_handle(cx), cx));
+            draw(naming.cx);
+            naming.expect(&["Default", "Player", "Enemy"], "Player");
+            naming
+        }
+
+        fn doc(&mut self) -> Doc {
+            self.editor.read_with(self.cx, |e, _| e.doc.clone())
+        }
+
+        fn sel(&mut self) -> Sel {
+            let inspector = self.editor.read_with(self.cx, |e, _| e.inspector.clone());
+            inspector.read_with(self.cx, |i, _| i.sel.clone())
+        }
+
+        fn name_box(&mut self) -> Entity<InputState> {
+            let inspector = self.editor.read_with(self.cx, |e, _| e.inspector.clone());
+            inspector.read_with(self.cx, |i, _| i.name.clone())
+        }
+
+        /// Move layer `i`, as the arrows in the list do.
+        fn reorder(&mut self, i: usize, delta: isize) {
+            let (doc, sel) = (self.doc(), self.sel());
+            self.cx.update(|_, cx| move_layer(&doc, &sel, i, delta, cx));
+            draw(self.cx);
+        }
+
+        fn undo(&mut self) {
+            self.doc().update(self.cx, |d, cx| d.undo(cx));
+            draw(self.cx);
+        }
+
+        fn redo(&mut self) {
+            self.doc().update(self.cx, |d, cx| d.redo(cx));
+            draw(self.cx);
+        }
+
+        fn keys(&mut self, keys: &str) {
+            self.cx.simulate_keystrokes(keys);
+            draw(self.cx);
+        }
+
+        fn typed(&mut self, text: &str) {
+            self.cx.simulate_input(text);
+            draw(self.cx);
+        }
+
+        /// The layers are `names`, `selected` is the selected one, and its
+        /// name is in the box, which still has focus.
+        #[track_caller]
+        fn expect(&mut self, names: &[&str], selected: &str) {
+            let (doc, sel, name) = (self.doc(), self.sel(), self.name_box());
+            let found = doc.read_with(self.cx, |d, _| {
+                let layers = &d.asset().layers;
+                layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>()
+            });
+            assert_eq!(found, names);
+            let index = sel.read_with(self.cx, |s, _| s.current(found.len()));
+            assert_eq!(index.map(|i| found[i].as_str()), Some(selected));
+            let shown = name.read_with(self.cx, |i, _| i.value().to_string());
+            assert_eq!(shown, selected);
+            assert!(self
+                .cx
+                .update(|window, cx| name.focus_handle(cx).is_focused(window)));
+        }
+    }
+
+    impl Drop for Naming<'_> {
+        fn drop(&mut self) {
+            std::fs::remove_dir_all(&self.dir).ok();
+        }
+    }
+
+    #[gpui::test]
+    fn undo_and_redo_of_a_reorder_keep_the_layer_being_named(cx: &mut TestAppContext) {
+        let mut it = Naming::open("undo_reorder", cx);
+        it.reorder(1, 1);
+        it.expect(&["Default", "Enemy", "Player"], "Player");
+
+        it.undo();
+        it.expect(&["Default", "Player", "Enemy"], "Player");
+        it.redo();
+        it.expect(&["Default", "Enemy", "Player"], "Player");
+        it.typed("2");
+        it.expect(&["Default", "Enemy", "Player2"], "Player2");
+
+        // The typing is undone first, then the reorder.
+        it.undo();
+        it.expect(&["Default", "Enemy", "Player"], "Player");
+        it.undo();
+        it.expect(&["Default", "Player", "Enemy"], "Player");
+        it.typed("3");
+        it.expect(&["Default", "Player3", "Enemy"], "Player3");
+    }
+
+    #[gpui::test]
+    fn reordering_keeps_the_layer_being_named(cx: &mut TestAppContext) {
+        let mut it = Naming::open("reorder", cx);
+        it.reorder(1, -1);
+        it.expect(&["Player", "Default", "Enemy"], "Player");
+        it.typed("2");
+        it.expect(&["Player2", "Default", "Enemy"], "Player2");
+
+        // The arrows of another row, past the selected layer.
+        it.reorder(2, -2);
+        it.expect(&["Enemy", "Player2", "Default"], "Player2");
+        it.typed("3");
+        it.expect(&["Enemy", "Player23", "Default"], "Player23");
+    }
+
+    /// The box keeps focus when a layer is selected or deleted with the mouse.
+    #[gpui::test]
+    fn the_name_box_follows_to_another_layer(cx: &mut TestAppContext) {
+        let mut it = Naming::open("other_layer", cx);
+        it.sel().update(it.cx, |s, cx| s.select(Some(0), cx));
+        draw(it.cx);
+        it.expect(&["Default", "Player", "Enemy"], "Default");
+
+        it.sel().update(it.cx, |s, cx| s.select(Some(1), cx));
+        draw(it.cx);
+        let (doc, sel) = (it.doc(), it.sel());
+        it.cx.update(|_, cx| remove_layer(&doc, &sel, 1, cx));
+        draw(it.cx);
+        it.expect(&["Default", "Enemy"], "Enemy");
+        it.typed("2");
+        it.expect(&["Default", "Enemy2"], "Enemy2");
+    }
+
+    /// The undo keys, pressed in the box: the text goes back, stays back, and
+    /// the cursor stays where the change was.
+    #[gpui::test]
+    fn undo_in_the_name_box_takes_back_what_was_typed(cx: &mut TestAppContext) {
+        let mut it = Naming::open("undo_typing", cx);
+        it.name_box()
+            .update(it.cx, |input, cx| input.set_cursor_offset(2, cx));
+        draw(it.cx);
+        it.typed("x");
+        it.expect(&["Default", "Plxayer", "Enemy"], "Plxayer");
+
+        it.keys("secondary-z");
+        it.expect(&["Default", "Player", "Enemy"], "Player");
+        it.typed("y");
+        it.expect(&["Default", "Plyayer", "Enemy"], "Plyayer");
+
+        it.keys("secondary-z");
+        it.expect(&["Default", "Player", "Enemy"], "Player");
+        it.keys("secondary-shift-z");
+        it.expect(&["Default", "Plyayer", "Enemy"], "Plyayer");
     }
 }

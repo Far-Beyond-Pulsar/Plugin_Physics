@@ -55,6 +55,7 @@ dock_panel!(
 
 impl PreviewPanel {
     pub fn new(doc: Doc, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let drop_height = cx.new(|_| {
             SliderState::new()
                 .min(0.0)

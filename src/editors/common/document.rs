@@ -91,7 +91,8 @@ pub enum Status {
 #[derive(Clone, Default)]
 pub struct Link {
     share: Option<Rc<ModelShare>>,
-    /// Changes whenever others' edits were taken into the document.
+    /// Changes whenever the document took something its own controls did not
+    /// make, such as others' edits.
     pub revision: u64,
 }
 
@@ -168,13 +169,22 @@ pub struct Document<A: Asset> {
     /// real time, so a slow machine would otherwise split a drag into steps.
     merge_window: Duration,
     share: Option<Rc<ModelShare>>,
-    /// Counts the times others' edits replaced the asset.
+    /// Counts the times something other than this editor's own controls
+    /// replaced the asset: others' edits, a read of the file, undo and redo,
+    /// [`Self::replace`].
     remote_revision: u64,
     /// Others' edits are not in the undo history, but are not saved either.
     remote_dirty: bool,
 }
 
 impl<A: Asset> Document<A> {
+    /// Draw the view `cx` is for again whenever `doc` changes. Every view that
+    /// shows a document calls this: a docked panel keeps what it drew last, and
+    /// one that only reads the document in `render` can go on showing it.
+    pub fn redraw_with<V: 'static>(doc: &Entity<Self>, cx: &mut Context<V>) {
+        cx.observe(doc, |_, _, cx| cx.notify()).detach();
+    }
+
     /// Take part in shared editing of this file.
     pub fn share(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.share = Some(Rc::new(share_model(A::SHARED_FIELDS, window, cx)));
@@ -360,6 +370,19 @@ impl<A: Asset> Document<A> {
         cx.notify();
     }
 
+    /// Hold `asset` instead, as one step that the editor's own controls did not
+    /// make: a text box shows it even while it is being typed in. Whether
+    /// anything changed.
+    pub fn replace(&mut self, label: &'static str, asset: A, cx: &mut Context<Self>) -> bool {
+        let before = self.asset.clone();
+        self.edit(label, None, cx, |held| *held = asset);
+        let changed = self.asset != before;
+        if changed {
+            self.remote_revision += 1;
+        }
+        changed
+    }
+
     pub fn undo(&mut self, cx: &mut Context<Self>) {
         if self.loading.is_some() {
             return;
@@ -373,6 +396,7 @@ impl<A: Asset> Document<A> {
             })
             .is_some();
         if done {
+            self.remote_revision += 1;
             self.status = None;
             cx.notify();
         }
@@ -391,6 +415,7 @@ impl<A: Asset> Document<A> {
             })
             .is_some();
         if done {
+            self.remote_revision += 1;
             self.status = None;
             cx.notify();
         }
@@ -638,6 +663,43 @@ mod tests {
         assert_eq!(doc.read_with(cx, |d, _| d.asset().density), 5.0);
 
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Text boxes with focus follow only a new revision.
+    #[gpui::test]
+    fn the_revision_rises_with_a_replace_an_undo_and_a_redo(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext as _;
+        let doc = cx.new(|cx| Document::<PhysicsMaterial>::open(None, cx));
+        let first = doc.read_with(cx, |d, _| d.link().revision);
+        let label = "Physics.Edit.ReplaceFile";
+
+        let same = PhysicsMaterial::default();
+        assert!(!doc.update(cx, |d, cx| d.replace(label, same, cx)));
+        assert_eq!(doc.read_with(cx, |d, _| d.link().revision), first);
+        assert!(!doc.read_with(cx, |d, _| d.can_undo()));
+
+        doc.update(cx, |d, cx| d.edit(label, None, cx, |m| m.friction = 0.7));
+        assert_eq!(doc.read_with(cx, |d, _| d.link().revision), first);
+
+        let other = PhysicsMaterial {
+            density: 5.0,
+            ..Default::default()
+        };
+        assert!(doc.update(cx, |d, cx| d.replace(label, other.clone(), cx)));
+        doc.read_with(cx, |d, _| {
+            assert_eq!(d.asset(), &other);
+            assert_eq!(d.link().revision, first + 1);
+        });
+
+        doc.update(cx, |d, cx| d.undo(cx));
+        doc.update(cx, |d, cx| d.redo(cx));
+        assert_eq!(doc.read_with(cx, |d, _| d.link().revision), first + 3);
+        doc.update(cx, |d, cx| d.redo(cx));
+        assert_eq!(
+            doc.read_with(cx, |d, _| d.link().revision),
+            first + 3,
+            "nothing was left to redo"
+        );
     }
 
     #[test]

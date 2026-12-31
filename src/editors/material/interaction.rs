@@ -73,6 +73,7 @@ dock_panel!(
 
 impl InteractionPanel {
     pub fn new(doc: Doc, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         Self {
             doc,
             sort: SortBy::Name,
@@ -274,6 +275,7 @@ dock_panel!(
 
 impl MassPanel {
     pub fn new(doc: Doc, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let make = |value: &str, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).default_value(value.to_string()))
         };

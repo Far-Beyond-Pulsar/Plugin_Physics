@@ -14,7 +14,7 @@
 use pulsar_findings::Message;
 use serde_json::{json, Map, Value};
 
-use super::{Asset, Issue, Severity};
+use super::{text_field, version_field, Asset, Issue, Severity};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -548,21 +548,14 @@ impl Asset for PhysicsMaterial {
             }
         };
         let material = Self {
-            version: map
-                .get("version")
-                .and_then(Value::as_u64)
-                .map_or(SCHEMA_VERSION, |v| v as u32),
+            version: version_field(&map, SCHEMA_VERSION, &mut notes),
             friction: number(&map, "friction", defaults.friction, &mut notes),
             restitution: number(&map, "restitution", defaults.restitution, &mut notes),
             friction_combine: rule(&map, "friction_combine", &mut notes),
             restitution_combine: rule(&map, "restitution_combine", &mut notes),
             density: number(&map, "density", defaults.density, &mut notes),
             surface,
-            description: map
-                .get("description")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_string(),
+            description: text_field(&map, "description", "", &mut notes).unwrap_or_default(),
             extra: map
                 .iter()
                 .filter(|(k, _)| !KNOWN_KEYS.contains(&k.as_str()))
@@ -1016,6 +1009,8 @@ mod tests {
         assert_eq!(m.surface, SurfaceType::Default);
         assert_eq!(m.density, 3.0);
         assert_eq!(notes.len(), 3, "{notes:?}");
+        let (_, notes) = PhysicsMaterial::parse(r#"{ "version": "1", "description": 5 }"#).unwrap();
+        assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(PhysicsMaterial::parse("[1, 2]").is_err());
         assert!(PhysicsMaterial::parse("{ not json").is_err());
         assert!(PhysicsMaterial::parse("   ").unwrap().1.is_empty());

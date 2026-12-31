@@ -17,7 +17,7 @@ use crate::editors::common::chrome::{
 use crate::editors::common::paint::{stroke_polyline, ChartColors};
 use crate::editors::common::panel::dock_panel;
 
-use super::state::{Doc, Sel};
+use super::state::{Doc, Document, Sel};
 
 /// How far out the ring reaches, as a fraction of half the panel.
 const RING: f32 = 0.36;
@@ -82,6 +82,7 @@ dock_panel!(
 
 impl LayerGraph {
     pub fn new(doc: Doc, sel: Sel, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let subscription = cx.observe(&sel, |_, _, cx| cx.notify());
         Self {
             doc,

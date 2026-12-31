@@ -4,7 +4,7 @@
 use gpui::{App, Window};
 use plugin_editor_api::*;
 use plugin_manager::{BuiltinEditorProvider, EditorContext};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use ui::dock::PanelView;
 
@@ -41,6 +41,23 @@ impl BuiltinEditorProvider for PhysicsBuiltinProvider {
 
     fn component_definitions(&self) -> Vec<ComponentDefinition> {
         crate::PhysicsPlugin::default().component_definitions()
+    }
+
+    fn ai_tools(&self) -> Vec<AiToolDefinition> {
+        crate::PhysicsPlugin::default().ai_tools()
+    }
+
+    fn capabilities_for_file(&self, file_path: &Path) -> Vec<String> {
+        crate::PhysicsPlugin::default().capabilities_for_file(file_path)
+    }
+
+    fn execute_ai_tool(
+        &self,
+        file_path: &Path,
+        tool_name: &str,
+        tool_args: JsonValue,
+    ) -> Result<JsonValue, PluginError> {
+        crate::PhysicsPlugin::default().execute_ai_tool(file_path, tool_name, tool_args)
     }
 
     fn create_editor(

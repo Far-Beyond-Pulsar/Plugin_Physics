@@ -25,6 +25,8 @@ rust_i18n::i18n!("locales", fallback = "en");
 
 mod apart;
 mod asked;
+#[cfg(feature = "editor")]
+mod asset_formats;
 pub mod assets;
 mod behavior;
 mod borne;
@@ -210,7 +212,24 @@ impl PhysicsPlugin {
 #[cfg(feature = "editor")]
 impl EditorPluginStatusbar for PhysicsPlugin {}
 #[cfg(feature = "editor")]
-impl EditorPluginAi for PhysicsPlugin {}
+impl EditorPluginAi for PhysicsPlugin {
+    fn ai_tools(&self) -> Vec<AiToolDefinition> {
+        asset_formats::generate::ai_tools()
+    }
+
+    fn capabilities_for_file(&self, file_path: &std::path::Path) -> Vec<String> {
+        asset_formats::generate::capabilities_for_file(file_path)
+    }
+
+    fn execute_ai_tool(
+        &self,
+        _file_path: &std::path::Path,
+        tool_name: &str,
+        tool_args: JsonValue,
+    ) -> Result<JsonValue, PluginError> {
+        asset_formats::generate::execute_ai_tool(tool_name, &tool_args)
+    }
+}
 #[cfg(feature = "editor")]
 impl EditorPluginComponents for PhysicsPlugin {
     fn component_definitions(&self) -> Vec<ComponentDefinition> {

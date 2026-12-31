@@ -17,6 +17,7 @@ Physics.Banner.SaveFailed: "Enregistrement impossible : %{error}"
 Physics.Banner.Repaired: "Réparé au chargement : %{notes}"
 Physics.Banner.Dismiss: Ignorer
 Physics.Edit.StartOver: Recommencer
+Physics.Edit.ReplaceFile: Remplacer tout le fichier
 Physics.Count.Issues: "%{count} problèmes"
 Physics.Count.Notes: "%{count} remarques"
 Physics.Count.Errors: "%{count} erreurs"

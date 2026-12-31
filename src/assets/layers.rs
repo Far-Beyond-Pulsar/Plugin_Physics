@@ -12,7 +12,9 @@
 use pulsar_findings::Message;
 use serde_json::{json, Map, Value};
 
-use super::{auto_color, hex_color, parse_hex_color, Asset, Issue, Severity};
+use super::{
+    auto_color, hex_color, parse_hex_color, text_field, version_field, Asset, Issue, Severity,
+};
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -746,18 +748,14 @@ impl Asset for CollisionLayers {
                             "`collides_with` of \"{name}\" should be a list, found {other}"
                         )),
                     }
+                    let of = format!(" of \"{name}\"");
+                    let color = text_field(entry, "color", &of, &mut notes);
+                    let description = text_field(entry, "description", &of, &mut notes);
                     layers.push(Layer {
                         name,
                         collides_with,
-                        color: entry
-                            .get("color")
-                            .and_then(Value::as_str)
-                            .map(str::to_string),
-                        description: entry
-                            .get("description")
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_string(),
+                        color,
+                        description: description.unwrap_or_default(),
                         extra: entry
                             .iter()
                             .filter(|(k, _)| {
@@ -776,10 +774,7 @@ impl Asset for CollisionLayers {
         }
 
         let parsed = Self {
-            version: map
-                .get("version")
-                .and_then(Value::as_u64)
-                .map_or(SCHEMA_VERSION, |v| v as u32),
+            version: version_field(&map, SCHEMA_VERSION, &mut notes),
             layers,
             extra: map
                 .iter()

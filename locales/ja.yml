@@ -17,6 +17,7 @@ Physics.Banner.SaveFailed: "保存できませんでした: %{error}"
 Physics.Banner.Repaired: "読み込み時に修復しました: %{notes}"
 Physics.Banner.Dismiss: 閉じる
 Physics.Edit.StartOver: 最初からやり直す
+Physics.Edit.ReplaceFile: ファイル全体を置き換え
 Physics.Count.Issues: 問題 %{count} 件
 Physics.Count.Notes: メモ %{count} 件
 Physics.Count.Errors: エラー %{count} 件

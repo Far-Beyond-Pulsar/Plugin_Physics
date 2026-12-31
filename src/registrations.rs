@@ -262,6 +262,11 @@ mod editor {
             create: || Arc::new(PhysicsBuiltinProvider),
         });
 
+        // The three asset types, for an assistant to read, check and write.
+        for format in crate::asset_formats::formats(p.origin()) {
+            p.add(format);
+        }
+
         // Drag handles that resize colliders, in the mode picker.
         p.add(ui_level_editor::extend::ToolModeRegistration {
             origin: p.origin(),

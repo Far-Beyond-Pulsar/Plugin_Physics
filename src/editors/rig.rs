@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use editor_task_queue::{TaskDescription, TaskDuration};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use plugin_editor_api::{Redo, Undo, UndoService};
+use plugin_editor_api::{track_asset, Redo, Undo, UndoService};
 use skeletal_assets::ids::SkeletalMeshId;
 use skeletal_assets::skeleton::Skeleton;
 use ui::button::{Button, ButtonVariants};
@@ -16,7 +16,7 @@ use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
 use ui_common::in_task::InTask as _;
 
-use crate::assets::rig::{load_skeleton_for_mesh, physics_assets_for_mesh, validate};
+use crate::assets::rig::{generate, load_skeleton_for_mesh, physics_assets_for_mesh, validate};
 use crate::assets::Severity;
 use crate::editors::common::document::Document;
 use crate::editors::common::toolbar::{document_controls, file_banners, status_tag};
@@ -53,6 +53,7 @@ impl RigEditor {
             if let Some(undo) = undo {
                 doc.adopt_undo(undo);
             }
+            track_asset(cx);
             doc
         });
         let mesh_id = cx.new(|cx| {
@@ -89,6 +90,7 @@ impl RigEditor {
             },
         );
         doc.update(cx, |d, cx| d.share(window, cx));
+        Document::redraw_with(&doc, cx);
         let mut shown_mesh = doc.read(cx).asset().skeletal_mesh.clone();
         let follow = cx.observe_in(&doc, window, move |this: &mut Self, doc, window, cx| {
             let mesh = doc.read(cx).asset().skeletal_mesh.clone();
@@ -209,11 +211,7 @@ impl RigEditor {
                     Ok((id, skeleton, warning)) => {
                         let replaced = this.replace_bodies(
                             &asked_for,
-                            |asset| {
-                                let extra = std::mem::take(&mut asset.extra);
-                                *asset = SkeletalPhysicsAsset::from_skeleton(id, &skeleton);
-                                asset.extra = extra;
-                            },
+                            |asset| generate(asset, id, &skeleton),
                             cx,
                         );
                         this.skeleton = Some(skeleton);

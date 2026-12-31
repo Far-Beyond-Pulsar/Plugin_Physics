@@ -46,6 +46,7 @@ pub fn apply_preset(material: &mut PhysicsMaterial, preset: &Preset) {
 
 impl PresetsPanel {
     pub fn new(doc: Doc, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(rust_i18n::t!("Physics.MaterialPresets.Search").to_string())

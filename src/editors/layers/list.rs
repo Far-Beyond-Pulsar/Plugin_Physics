@@ -19,7 +19,7 @@ use crate::editors::common::chrome::{
 };
 use crate::editors::common::panel::dock_panel;
 
-use super::state::{add_layer, duplicate_layer, move_layer, remove_layer, Doc, Sel};
+use super::state::{add_layer, duplicate_layer, move_layer, remove_layer, Doc, Document, Sel};
 
 pub struct LayersList {
     doc: Doc,
@@ -37,6 +37,7 @@ dock_panel!(
 
 impl LayersList {
     pub fn new(doc: Doc, sel: Sel, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let search = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(rust_i18n::t!("Physics.List.Filter").to_string())

@@ -26,8 +26,9 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 | | |
 |---|---|
 | Components | `RigidBodyComponent`, `ColliderComponent`, `JointComponent`, `CharacterControllerComponent`, `ForceFieldComponent`, `PhysicsGridComponent`, `RagdollComponent` |
-| Asset types | Physics Material (`.physmat`), Collision Layers (`.physlayers`) |
-| Editors | A Physics Material editor and a Collision Layers editor, one per asset type |
+| Asset types | Physics Material (`.physmat`), Collision Layers (`.physlayers`), Skeletal Physics Asset (`.physasset`) |
+| Editors | One per asset type |
+| Assistant tools | Each asset type for the editor's asset file tools, and `skeletal_physics_generate` |
 | Simulation | Rapier 3D on a dedicated `Pulsar-Physics` thread per world |
 | Events | Eleven events in Gamma's `physics` namespace, hookable from scripts |
 | Solid ground | The still colliders in play answer the engine's `pulsar_solids` query (`physics.colliders`), so a fluid or anything else that asks where the ground is stands on them, also in columns out of a planet's middle. The ones on a body that moves (a door, a lift) it gives apart, as boxes, while someone asks. Still ones that are upright and thin (a pane, a plank fence, a wall of a mesh with its doorways) it also gives as flat panels with their thickness. Each says the surface type its material names |
@@ -431,6 +432,18 @@ filter test). A one-sided entry silently does nothing, so the editor reports it
 and offers to make both collide or neither. The engine's masks are 32 bits wide,
 so there are at most 32 layers; a layer's position is its bit.
 
+### For an assistant
+
+The editor's asset file tools read, check and write the three asset types
+(`src/asset_formats/`). They use the same parsing and validation as the editors,
+with one difference: a value the editors repair with a notice is refused, and so
+is a field that a save would lose. A write to a file that is open in its editor
+is one undo step.
+
+`skeletal_physics_generate` makes the bodies and joints of a mesh's skeleton, as
+**Generate** in the skeletal physics editor does. It answers with the file and
+writes nothing.
+
 ## Events
 
 Every component can raise events that scripts and Rust code hook like any
@@ -828,6 +841,8 @@ stops with the last component and with the session.
 | `src/editors/common/` | The shared document (file, undo history, dirty state), panel chrome, fields and dock layout |
 | `src/editors/material/` | The Physics Material editor's panels |
 | `src/editors/layers/` | The Collision Layers editor's panels |
+| `src/editors/open_files.rs` | The open files, as the asset file tools see and replace them |
+| `src/asset_formats/` | The asset types for an assistant: their descriptions, their checks and the tool that generates a skeletal physics asset (`editor`) |
 
 ## License
 

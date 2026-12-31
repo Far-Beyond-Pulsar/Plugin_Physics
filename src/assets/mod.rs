@@ -14,6 +14,7 @@ pub mod rig;
 
 use pulsar_findings::Message;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 /// How serious a validation finding is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -99,6 +100,41 @@ pub trait Asset: Clone + PartialEq + Send + 'static {
 
     /// The file's text.
     fn to_text(&self) -> String;
+}
+
+/// The text in the optional field `key` of `of` (`""` for the file itself), with
+/// a note when something else is there.
+fn text_field(
+    map: &Map<String, Value>,
+    key: &str,
+    of: &str,
+    notes: &mut Vec<String>,
+) -> Option<String> {
+    match map.get(key)? {
+        Value::Null => None,
+        Value::String(text) => Some(text.clone()),
+        other => {
+            notes.push(format!(
+                "`{key}`{of} should be a string, found {other}; left out"
+            ));
+            None
+        }
+    }
+}
+
+/// The file's format version, `current` when it has none, with a note when
+/// something else is there.
+fn version_field(map: &Map<String, Value>, current: u32, notes: &mut Vec<String>) -> u32 {
+    let Some(found) = map.get("version") else {
+        return current;
+    };
+    let version = found.as_u64().and_then(|it| u32::try_from(it).ok());
+    version.unwrap_or_else(|| {
+        notes.push(format!(
+            "`version` should be a whole number, found {found}; using {current}"
+        ));
+        current
+    })
 }
 
 /// `#rrggbb` as `[r, g, b]` bytes.

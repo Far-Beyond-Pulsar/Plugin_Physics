@@ -5,6 +5,7 @@ pub mod common;
 mod labels;
 pub mod layers;
 pub mod material;
+mod open_files;
 pub mod rig;
 
 use std::path::PathBuf;

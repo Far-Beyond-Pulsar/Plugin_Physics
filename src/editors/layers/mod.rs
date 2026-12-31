@@ -54,6 +54,8 @@ pub struct LayersEditor {
     workspace: Entity<Workspace>,
     focus_handle: FocusHandle,
     pub(crate) confirm: ConfirmHost,
+    #[cfg(test)]
+    inspector: Entity<LayerInspector>,
     _follow: Subscription,
 }
 
@@ -73,9 +75,11 @@ impl LayersEditor {
             if let Some(undo) = undo {
                 doc.adopt_undo(undo);
             }
+            plugin_editor_api::track_asset(cx);
             doc
         });
         doc.update(cx, |d, cx| d.share(window, cx));
+        Document::redraw_with(&doc, cx);
         // Start with the first layer selected so the inspector isn't empty.
         let sel = cx.new(|_| LayerSelection::default());
         sel.update(cx, |s, cx| s.select(Some(0), cx));
@@ -88,6 +92,8 @@ impl LayersEditor {
         let issues = cx.new(|cx| IssuesPanel::new(doc.clone(), sel.clone(), cx));
         let masks = cx.new(|cx| MasksPanel::new(doc.clone(), cx));
 
+        #[cfg(test)]
+        let shown_inspector = inspector.clone();
         let layout = Layout {
             center: vec![as_panel(matrix), as_panel(graph)],
             left: Some(Dock::new(300.0, vec![as_panel(list), as_panel(presets)])),
@@ -102,8 +108,8 @@ impl LayersEditor {
             cx,
         );
 
-        // Others' edits can add, remove or move layers: keep the selection on
-        // the same layer.
+        // Others' edits, the asset file tools, undo and redo can add, remove
+        // or move layers: keep the selection on the same layer.
         let mut seen = (0, layer_names(doc.read(cx).asset()));
         let selection = sel.clone();
         let follow = cx.observe(&doc, move |_, doc, cx| {
@@ -117,7 +123,7 @@ impl LayersEditor {
                     .current(seen.1.len())
                     .and_then(|i| names.iter().position(|n| *n == seen.1[i]));
                 if let Some(i) = moved {
-                    selection.update(cx, |s, cx| s.select(Some(i), cx));
+                    selection.update(cx, |s, cx| s.moved_to(i, cx));
                 }
             }
             seen = (revision, names);
@@ -128,6 +134,8 @@ impl LayersEditor {
             workspace,
             focus_handle: cx.focus_handle(),
             confirm: ConfirmHost::new(cx),
+            #[cfg(test)]
+            inspector: shown_inspector,
             _follow: follow,
         }
     }
@@ -276,5 +284,86 @@ impl Render for LayersEditor {
             .children(banners)
             .child(div().flex_1().min_h_0().child(self.workspace.clone()));
         self.confirm.wrap(content).into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: it brings in gpui's own `test` macro.
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+    use std::rc::Rc;
+
+    use gpui::{AnyEntity, App, AppContext as _, Context, Entity, TestAppContext};
+
+    use super::state::Doc;
+    use super::{
+        CollisionLayers, CollisionMatrix, Document, IssuesPanel, LayerGraph, LayerInspector,
+        LayerSelection, LayersList, MasksPanel,
+    };
+    use crate::assets::Asset as _;
+
+    type Layers = Document<CollisionLayers>;
+
+    type Redrawn = Rc<RefCell<BTreeSet<&'static str>>>;
+
+    /// Note `name` in `redrawn` each time `panel` is marked for redraw.
+    fn watch<P: 'static>(
+        name: &'static str,
+        panel: &Entity<P>,
+        redrawn: &Redrawn,
+        cx: &mut App,
+    ) -> AnyEntity {
+        let redrawn = redrawn.clone();
+        cx.observe(panel, move |_, _| {
+            redrawn.borrow_mut().insert(name);
+        })
+        .detach();
+        panel.clone().into_any()
+    }
+
+    /// A write of the asset file tools, an undo and a redo mark every panel
+    /// that shows the layers.
+    #[gpui::test]
+    fn every_panel_redraws_when_the_document_changes(cx: &mut TestAppContext) {
+        cx.update(ui::init);
+        let cx = cx.add_empty_window();
+        let redrawn = Redrawn::default();
+        let (doc, _panels) = cx.update(|window, cx| {
+            let doc: Doc = cx.new(|cx| Layers::open(None, cx));
+            let sel = cx.new(|_| LayerSelection::default());
+            let list = cx.new(|cx| LayersList::new(doc.clone(), sel.clone(), window, cx));
+            let matrix = cx.new(|cx| CollisionMatrix::new(doc.clone(), sel.clone(), cx));
+            let graph = cx.new(|cx| LayerGraph::new(doc.clone(), sel.clone(), cx));
+            let inspector = cx.new(|cx| LayerInspector::new(doc.clone(), sel.clone(), window, cx));
+            let issues = cx.new(|cx| IssuesPanel::new(doc.clone(), sel.clone(), cx));
+            let masks = cx.new(|cx| MasksPanel::new(doc.clone(), cx));
+            let panels = [
+                watch("list", &list, &redrawn, cx),
+                watch("matrix", &matrix, &redrawn, cx),
+                watch("graph", &graph, &redrawn, cx),
+                watch("inspector", &inspector, &redrawn, cx),
+                watch("issues", &issues, &redrawn, cx),
+                watch("masks", &masks, &redrawn, cx),
+            ];
+            (doc, panels)
+        });
+        cx.run_until_parked();
+
+        let all = ["graph", "inspector", "issues", "list", "masks", "matrix"];
+        let mut check = |what: &str, change: fn(&mut Layers, &mut Context<Layers>)| {
+            redrawn.borrow_mut().clear();
+            doc.update(cx, change);
+            cx.run_until_parked();
+            let seen: Vec<_> = redrawn.borrow().iter().copied().collect();
+            assert_eq!(seen, all, "after {what}");
+        };
+        check("a write", |d, cx| {
+            let text = r##"{ "layers": [{ "name": "Ground", "color": "#102030" }] }"##;
+            let (layers, _) = CollisionLayers::parse(text).unwrap();
+            assert!(d.replace("Physics.Edit.ReplaceFile", layers, cx));
+        });
+        check("an undo", |d, cx| d.undo(cx));
+        check("a redo", |d, cx| d.redo(cx));
     }
 }

@@ -62,9 +62,11 @@ impl MaterialEditor {
             if let Some(undo) = undo {
                 doc.adopt_undo(undo);
             }
+            plugin_editor_api::track_asset(cx);
             doc
         });
         doc.update(cx, |d, cx| d.share(window, cx));
+        Document::redraw_with(&doc, cx);
 
         let presets = cx.new(|cx| PresetsPanel::new(doc.clone(), window, cx));
         let preview = cx.new(|cx| PreviewPanel::new(doc.clone(), window, cx));

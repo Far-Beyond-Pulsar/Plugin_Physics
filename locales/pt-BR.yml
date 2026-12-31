@@ -17,6 +17,7 @@ Physics.Banner.SaveFailed: "Não foi possível salvar: %{error}"
 Physics.Banner.Repaired: "Reparado ao carregar: %{notes}"
 Physics.Banner.Dismiss: Dispensar
 Physics.Edit.StartOver: Começar de novo
+Physics.Edit.ReplaceFile: Substituir o arquivo inteiro
 Physics.Count.Issues: "%{count} problemas"
 Physics.Count.Notes: "%{count} notas"
 Physics.Count.Errors: "%{count} erros"

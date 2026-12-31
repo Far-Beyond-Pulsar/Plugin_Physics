@@ -408,3 +408,141 @@ fn generated_bodies_never_replace_an_edit_made_meanwhile(cx: &mut TestAppContext
     )));
     assert_eq!(doc.read_with(cx, |d, _| d.asset().version), 9);
 }
+
+/// The asset file tools' way into an open editor: they see the file, and
+/// what they write is one undo step that is saved.
+#[gpui::test]
+fn an_assistants_write_to_an_open_file_is_one_undo_step(cx: &mut TestAppContext) {
+    use crate::assets::Asset as _;
+    use plugin_editor_api::OpenAssetState;
+
+    cx.update(ui::init);
+    let path = temp_file("open.physmat", r#"{ "friction": 0.9 }"#);
+    let format = crate::asset_formats::formats("test")
+        .into_iter()
+        .find(|format| format.extension == "physmat")
+        .unwrap();
+    let tools = format.editor.unwrap();
+    assert_eq!(cx.update(|cx| (tools.look)(&path, cx)), None, "not open");
+
+    let (editor, cx) =
+        cx.add_window_view(|window, cx| MaterialEditor::new(path.clone(), None, window, cx));
+    draw(cx);
+    let doc = editor.update(cx, |e, _| e.doc.clone());
+    let look = |cx: &mut VisualTestContext| {
+        let Some(OpenAssetState::Ready { text, saved, .. }) =
+            cx.update(|_, cx| (tools.look)(&path, cx))
+        else {
+            panic!("the open file is not ready");
+        };
+        (PhysicsMaterial::parse(&text).unwrap().0, saved)
+    };
+    let (before, saved) = look(cx);
+    assert_eq!((before.friction, saved), (0.9, true));
+
+    let written = r#"{ "friction": 0.1, "density": 7.0, "surface": "ice", "wear": 3 }"#;
+    cx.update(|_, cx| (tools.replace)(&path, written, cx))
+        .unwrap();
+    assert!(!look(cx).1, "not saved before the file has it");
+    ui_common::document_io::wait_for_writes();
+    draw(cx);
+    let (after, saved) = look(cx);
+    assert_eq!((after.friction, after.density, saved), (0.1, 7.0, true));
+    let on_disk = std::fs::read_to_string(&path).unwrap();
+    assert_eq!(PhysicsMaterial::parse(&on_disk).unwrap().0, after);
+    assert!(on_disk.contains("wear"));
+
+    doc.update(cx, |d, cx| d.undo(cx));
+    draw(cx);
+    assert_eq!(look(cx), (before, false), "one undo takes all of it back");
+    assert!(!doc.read_with(cx, |d, _| d.can_undo()));
+}
+
+/// Every editor announces its file, and one that could not be read is kept.
+#[gpui::test]
+fn the_tools_find_the_file_of_every_editor(cx: &mut TestAppContext) {
+    use plugin_editor_api::OpenAssetState;
+
+    cx.update(ui::init);
+    let [material, layers, rig] =
+        crate::asset_formats::formats("test").map(|it| it.editor.unwrap());
+    let broken = temp_file("broken.physmat", "{ not json");
+    let table = temp_file(
+        "open.physlayers",
+        r#"{ "layers": [{ "name": "Default" }] }"#,
+    );
+    let bones = temp_file("open.physasset", "{}");
+
+    let (_material, cx) =
+        cx.add_window_view(|window, cx| MaterialEditor::new(broken.clone(), None, window, cx));
+    draw(cx);
+    let state = cx.update(|_, cx| (material.look)(&broken, cx));
+    assert!(matches!(state, Some(OpenAssetState::Unreadable(_))));
+    assert!(cx
+        .update(|_, cx| (material.replace)(&broken, "{}", cx))
+        .is_err());
+    assert_eq!(std::fs::read_to_string(&broken).unwrap(), "{ not json");
+
+    let (_layers, cx) =
+        cx.add_window_view(|window, cx| LayersEditor::new(table.clone(), None, window, cx));
+    draw(cx);
+    let state = cx.update(|_, cx| (layers.look)(&table, cx));
+    assert!(matches!(state, Some(OpenAssetState::Ready { .. })));
+
+    let (_rig, cx) =
+        cx.add_window_view(|window, cx| RigEditor::new(bones.clone(), None, window, cx));
+    draw(cx);
+    let state = cx.update(|_, cx| (rig.look)(&bones, cx));
+    assert!(matches!(state, Some(OpenAssetState::Ready { .. })));
+}
+
+/// What an editor shows outside its panels follows the document as well. In
+/// the rig editor that is everything, also when the mesh stays the same.
+#[gpui::test]
+fn every_editor_redraws_when_its_document_changes(cx: &mut TestAppContext) {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn watch<E: 'static>(editor: &gpui::Entity<E>, cx: &mut VisualTestContext) -> Rc<Cell<usize>> {
+        let count = Rc::new(Cell::new(0));
+        let seen = count.clone();
+        cx.update(|_, cx| {
+            cx.observe(editor, move |_, _| seen.set(seen.get() + 1))
+                .detach()
+        });
+        count
+    }
+
+    cx.update(ui::init);
+    let path = temp_file("redraw.physmat", "{}");
+    let (editor, view) =
+        cx.add_window_view(|window, cx| MaterialEditor::new(path, None, window, cx));
+    draw(view);
+    let count = watch(&editor, view);
+    let doc = editor.update(view, |e, _| e.doc.clone());
+    doc.update(view, |d, cx| d.edit("Edit", None, cx, |m| m.density = 5.0));
+    view.run_until_parked();
+    assert!(count.get() > 0, "the material editor");
+
+    let path = temp_file("redraw.physlayers", r#"{ "layers": [] }"#);
+    let (editor, view) = cx.add_window_view(|window, cx| LayersEditor::new(path, None, window, cx));
+    draw(view);
+    let count = watch(&editor, view);
+    let doc = editor.update(view, |e, _| e.doc.clone());
+    doc.update(view, |d, cx| {
+        d.edit("Edit", None, cx, |s| {
+            let _ = s.add(None);
+        })
+    });
+    view.run_until_parked();
+    assert!(count.get() > 0, "the layers editor");
+
+    let path = temp_file("redraw.physasset", "{}");
+    let (editor, view) = cx.add_window_view(|window, cx| RigEditor::new(path, None, window, cx));
+    draw(view);
+    let count = watch(&editor, view);
+    let doc = editor.update(view, |e, _| e.doc.clone());
+    doc.update(view, |d, cx| d.edit("Edit", None, cx, |a| a.version = 2));
+    view.run_until_parked();
+    assert!(count.get() > 0, "the rig editor");
+}

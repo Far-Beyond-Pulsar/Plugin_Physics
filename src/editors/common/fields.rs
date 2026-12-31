@@ -9,6 +9,31 @@ use crate::assets::Asset;
 
 use super::document::{Document, Link};
 
+/// Show the document's `text` in `input`. If it is being typed in, the cursor
+/// goes behind what changed, so an undo in the middle of a text leaves it there.
+pub fn show_text(input: &Entity<InputState>, text: String, window: &mut Window, cx: &mut App) {
+    let focused = input.read(cx).focus_handle(cx).contains_focused(window, cx);
+    input.update(cx, |input, cx| {
+        let cursor = end_of_change(&input.value(), &text);
+        input.set_value_silent(text, window, cx);
+        if focused {
+            input.set_cursor_offset(cursor, cx);
+        }
+    });
+}
+
+/// Where in `new` the part ends that differs from `old`, in bytes.
+fn end_of_change(old: &str, new: &str) -> usize {
+    let same: usize = old
+        .chars()
+        .rev()
+        .zip(new.chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(a, _)| a.len_utf8())
+        .sum();
+    new.len() - same
+}
+
 /// What a [`ScalarField`] edits and how.
 pub struct ScalarSpec<A: Asset> {
     /// The undo label ("Change friction").
@@ -165,8 +190,7 @@ impl<A: Asset> ScalarField<A> {
             .parse::<f32>()
             .is_ok_and(|v| (v - value).abs() < 1e-6);
         if (forced || !focused) && current != text && !same_number {
-            self.input
-                .update(cx, |i, cx| i.set_value_silent(text, window, cx));
+            show_text(&self.input, text, window, cx);
         }
     }
 
@@ -187,5 +211,20 @@ impl<A: Asset> ScalarField<A> {
                     .w(px(86.0))
                     .child(NumberInput::new(&self.input).small().disabled(disabled)),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::end_of_change;
+
+    #[test]
+    fn the_cursor_goes_behind_what_changed() {
+        assert_eq!(end_of_change("PlXayer", "Player"), 2);
+        assert_eq!(end_of_change("Plyer", "Player"), 3);
+        assert_eq!(end_of_change("Player2", "Player"), 6);
+        assert_eq!(end_of_change("Größe", "Größen"), "Größen".len());
+        assert_eq!(end_of_change("", "Player"), 6);
+        assert_eq!(end_of_change("Player", ""), 0);
     }
 }

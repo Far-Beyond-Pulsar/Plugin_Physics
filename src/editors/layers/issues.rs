@@ -14,7 +14,7 @@ use crate::editors::common::chrome::{
 };
 use crate::editors::common::panel::dock_panel;
 
-use super::state::{Doc, Sel};
+use super::state::{Doc, Document, Sel};
 
 /// The ways to repair `issue`. A one-sided pair can be settled either way,
 /// so it offers both; the validator's own suggestion (the one that keeps
@@ -74,6 +74,7 @@ dock_panel!(
 
 impl IssuesPanel {
     pub fn new(doc: Doc, sel: Sel, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         Self {
             doc,
             sel,
@@ -228,6 +229,7 @@ dock_panel!(
 
 impl MasksPanel {
     pub fn new(doc: Doc, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         Self {
             doc,
             focus_handle: cx.focus_handle(),

@@ -5,7 +5,7 @@
 use gpui::*;
 
 use crate::assets::layers::CollisionLayers;
-use crate::editors::common::document::Document;
+pub use crate::editors::common::document::Document;
 
 pub type Doc = Entity<Document<CollisionLayers>>;
 pub type Sel = Entity<LayerSelection>;
@@ -14,6 +14,8 @@ pub type Sel = Entity<LayerSelection>;
 #[derive(Default)]
 pub struct LayerSelection {
     selected: Option<usize>,
+    /// See [`Self::switches`].
+    switches: u64,
 }
 
 impl LayerSelection {
@@ -24,9 +26,29 @@ impl LayerSelection {
 
     pub fn select(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
         if self.selected != index {
-            self.selected = index;
+            self.switch(index, cx);
+        }
+    }
+
+    /// Select another layer, even if it now has the place of the last one.
+    fn switch(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        self.selected = index;
+        self.switches += 1;
+        cx.notify();
+    }
+
+    /// The selected layer is now at `index`.
+    pub fn moved_to(&mut self, index: usize, cx: &mut Context<Self>) {
+        if self.selected != Some(index) {
+            self.selected = Some(index);
             cx.notify();
         }
+    }
+
+    /// Counts the times another layer was selected. It stays the same while
+    /// the selected layer only changes places.
+    pub fn switches(&self) -> u64 {
+        self.switches
     }
 }
 
@@ -57,7 +79,7 @@ pub fn remove_layer(doc: &Doc, sel: &Sel, i: usize, cx: &mut App) {
     } else {
         Some(i.min(left - 1))
     };
-    sel.update(cx, |s, cx| s.select(next, cx));
+    sel.update(cx, |s, cx| s.switch(next, cx));
 }
 
 /// Duplicate layer `i` and select the copy.
@@ -73,7 +95,8 @@ pub fn duplicate_layer(doc: &Doc, sel: &Sel, i: usize, cx: &mut App) {
     }
 }
 
-/// Move layer `i` by `delta` places and keep it selected.
+/// Move layer `i` by `delta` places. The selected layer stays the same one,
+/// whether it is the one that moves or not; with none selected, `i` becomes it.
 pub fn move_layer(doc: &Doc, sel: &Sel, i: usize, delta: isize, cx: &mut App) {
     let len = doc.read(cx).asset().len() as isize;
     let target = (i as isize + delta).clamp(0, len - 1) as usize;
@@ -85,5 +108,41 @@ pub fn move_layer(doc: &Doc, sel: &Sel, i: usize, delta: isize, cx: &mut App) {
             set.move_layer(i, target)
         })
     });
-    sel.update(cx, |s, cx| s.select(Some(target), cx));
+    let selected = sel.read(cx).current(len as usize);
+    sel.update(cx, |s, cx| match selected {
+        Some(selected) => s.moved_to(place_after_move(selected, i, target), cx),
+        None => s.select(Some(target), cx),
+    });
+}
+
+/// Where the layer at `at` is after the one at `from` moved to `to`.
+fn place_after_move(at: usize, from: usize, to: usize) -> usize {
+    if at == from {
+        to
+    } else if from < at && at <= to {
+        at - 1
+    } else if to <= at && at < from {
+        at + 1
+    } else {
+        at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_after_move;
+
+    #[test]
+    fn a_place_follows_its_layer() {
+        for from in 0..5 {
+            for to in 0..5 {
+                let mut layers: Vec<usize> = (0..5).collect();
+                let moved = layers.remove(from);
+                layers.insert(to, moved);
+                for at in 0..5 {
+                    assert_eq!(layers[place_after_move(at, from, to)], at, "{from} to {to}");
+                }
+            }
+        }
+    }
 }

@@ -16,7 +16,7 @@ use crate::editors::common::chrome::{
     all_clear, color_of, issue_row, panel_header, section, swatch, MONO,
 };
 use crate::editors::common::document::Document;
-use crate::editors::common::fields::{ScalarField, ScalarSpec};
+use crate::editors::common::fields::{show_text, ScalarField, ScalarSpec};
 use crate::editors::common::panel::dock_panel;
 
 type Doc = Entity<Document<PhysicsMaterial>>;
@@ -41,6 +41,7 @@ dock_panel!(
 
 impl MaterialProperties {
     pub fn new(doc: Doc, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Document::redraw_with(&doc, cx);
         let friction = ScalarField::new(
             &doc,
             ScalarSpec {
@@ -362,9 +363,7 @@ impl Render for MaterialProperties {
         if (forced || !focused)
             && self.description.read(cx).value().as_ref() != m.description.as_str()
         {
-            let text = m.description.clone();
-            self.description
-                .update(cx, |i, cx| i.set_value_silent(text, window, cx));
+            show_text(&self.description, m.description.clone(), window, cx);
         }
         self.shown_description = (link.revision, m.description.clone());
         link.caret(&self.description, "description", window, cx);

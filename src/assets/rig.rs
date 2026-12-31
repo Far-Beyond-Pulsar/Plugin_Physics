@@ -7,6 +7,7 @@ use physics_api::SkeletalPhysicsAsset;
 use serde_json::Value;
 use skeletal_assets::assets::SkeletonAsset;
 use skeletal_assets::ids::SkeletalMeshId;
+use skeletal_assets::skeleton::Skeleton;
 use skeletal_assets::skmesh::SkeletalMeshAsset;
 
 use super::{Asset, Issue, Severity};
@@ -152,13 +153,22 @@ pub fn validate(asset: &SkeletalPhysicsAsset) -> Vec<RigIssue> {
     issues
 }
 
+/// Replace the bodies and joints of `asset` with a first pass from `skeleton`,
+/// the one of the mesh `mesh`. Fields this version doesn't know are kept.
+pub fn generate(asset: &mut SkeletalPhysicsAsset, mesh: SkeletalMeshId, skeleton: &Skeleton) {
+    let extra = std::mem::take(&mut asset.extra);
+    *asset = SkeletalPhysicsAsset::from_skeleton(mesh, skeleton);
+    asset.extra = extra;
+}
+
 /// Resolve the referenced mesh and its skeleton through the project's typed
-/// asset ID index. This keeps `.physasset` references valid after files move.
+/// asset ID index: the project that `inside` is in, or whose folder it is. This
+/// keeps `.physasset` references valid after files move.
 pub fn load_skeleton_for_mesh(
-    physasset_path: &Path,
+    inside: &Path,
     mesh_id: &SkeletalMeshId,
 ) -> Result<(SkeletalMeshAsset, SkeletonAsset), String> {
-    let index = engine_fs::project_file_index_for_path(physasset_path)
+    let index = engine_fs::project_file_index_for_path(inside)
         .ok_or_else(|| "The project asset index is not available for this file".to_string())?;
     let mesh_path = index
         .path_for_asset_id_kind("skmesh", mesh_id.as_str())
@@ -185,10 +195,10 @@ pub fn load_skeleton_for_mesh(
 /// than one result makes runtime selection ambiguous, so callers can surface
 /// the condition instead of silently hiding the rig.
 pub fn physics_assets_for_mesh(
-    physasset_path: &Path,
+    inside: &Path,
     mesh_id: &SkeletalMeshId,
 ) -> Result<Vec<PathBuf>, String> {
-    let index = engine_fs::project_file_index_for_path(physasset_path)
+    let index = engine_fs::project_file_index_for_path(inside)
         .ok_or_else(|| "The project asset index is not available for this file".to_string())?;
     let files = index
         .query(&engine_fs::FileIndexQuery {
