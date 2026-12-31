@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use engine_fs::virtual_fs;
+
 use super::*;
 
 /// A project with a skeletal mesh, Guard.skmesh, whose skeleton has the bones
@@ -9,7 +11,6 @@ pub(super) struct Guarded {
     pub mesh: SkeletalMeshId,
 }
 
-#[allow(clippy::disallowed_methods)]
 pub(super) fn guarded(name: &str) -> Guarded {
     use skeletal_assets::assets::SkeletonAsset;
     use skeletal_assets::math::{Transform, Vec3};
@@ -17,7 +18,7 @@ pub(super) fn guarded(name: &str) -> Guarded {
     use skeletal_assets::skmesh::SkeletalMeshAsset;
 
     let project = std::env::temp_dir().join(format!("physics_{name}_{}", std::process::id()));
-    std::fs::create_dir_all(&project).unwrap();
+    virtual_fs::create_dir_all(&project).unwrap();
     let bone = |id: &str, parent: Option<&str>| Bone {
         id: id.into(),
         name: id.into(),
@@ -50,13 +51,12 @@ pub(super) fn guarded(name: &str) -> Guarded {
 }
 
 /// Write a file of `project`, whose index knows it from then on.
-#[allow(clippy::disallowed_methods)]
 pub(super) fn write(project: &Path, name: &str, bytes: &[u8]) -> PathBuf {
     let index = engine_fs::open_project_file_index(project)
         .unwrap()
         .expect("a local index");
     let path = project.join(name);
-    std::fs::write(&path, bytes).unwrap();
+    virtual_fs::write_file(&path, bytes).unwrap();
     index.refresh_path(&path).unwrap();
     path
 }
@@ -250,16 +250,15 @@ fn problems_come_worst_first() {
 }
 
 #[test]
-#[allow(clippy::disallowed_methods)]
 fn a_file_of_a_newer_version_is_not_written_over() {
     let project = std::env::temp_dir().join(format!("physics_newer_{}", std::process::id()));
-    std::fs::create_dir_all(&project).unwrap();
+    virtual_fs::create_dir_all(&project).unwrap();
     let at = AssetFile {
         path: project.join("Ice.physmat"),
         project: project.clone(),
         relative: "Ice.physmat".to_owned(),
     };
-    let write = |text: &str| std::fs::write(Path::new(&at.path), text).unwrap();
+    let write = |text: &str| virtual_fs::write_file(&at.path, text.as_bytes()).unwrap();
     let ours = r#"{ "version": 1 }"#;
     write(ours);
     assert!(check_material(&at, ours).unwrap().works());
@@ -267,13 +266,12 @@ fn a_file_of_a_newer_version_is_not_written_over() {
     let checked = check_material(&at, ours).unwrap();
     assert!(!checked.works());
     assert!(checked.problems[0].message.contains("not written over"));
-    let _ = std::fs::remove_dir_all(&project);
+    let _ = virtual_fs::delete_path(&project);
 }
 
 /// A game leaves out a body without a bone and a joint without a body, so
 /// neither is written.
 #[test]
-#[allow(clippy::disallowed_methods)]
 fn a_bone_that_is_not_there_is_refused_with_its_place() {
     let Guarded { project, mesh } = guarded("bones");
     let relative = "Guard.physasset".to_owned();
@@ -315,7 +313,7 @@ fn a_bone_that_is_not_there_is_refused_with_its_place() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert_eq!(said[0].0, "/constraints/0/connected_bone_id");
     assert!(said[0].1.contains("has no body"));
-    let _ = std::fs::remove_dir_all(&project);
+    let _ = virtual_fs::delete_path(&project);
 }
 
 /// Which bodies there are is known without the skeleton; which bones are not.
