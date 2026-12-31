@@ -65,6 +65,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use crate::debug_draw::{DebugHere, DebugLines};
 use engine_backend::scene::class_spec::{ActorCx, SessionScope};
 use physics_api::drive::BodyDriver;
 use physics_api::world::PhysicsHere;
@@ -190,6 +191,8 @@ struct Shared {
     counts: Mutex<(usize, usize, usize)>,
     /// The solid colliders, for other plugins.
     solids: Arc<ColliderSolids>,
+    /// What "Show Physics Debug" draws of the simulation.
+    debug: Arc<DebugLines>,
     /// The simulation panicked, and the new one has nothing in it. Set once
     /// all that the last one did is in the outbox.
     lost: AtomicBool,
@@ -459,6 +462,11 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             ongoing.note(&output.events);
             publish(&shared, output, snapshot, handled);
             sim.problems.publish();
+            shared.debug.set(if config.0.debug_draw {
+                sim.debug_segments()
+            } else {
+                Vec::new()
+            });
             *lock(&shared.counts) = sim.counts();
             if told {
                 shared.solids.note(&sim);
@@ -653,6 +661,7 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         return;
     };
     show(world, session);
+    show_debug(world, session);
     if holds_for_geometry(world, session, delta_seconds) {
         // Nothing moves yet, and what pushes meanwhile must not add up.
         session.shared.handle.take_pushes(0.0);
@@ -830,6 +839,28 @@ fn show(world: &mut World, session: &PhysicsSession) {
         .min_by_key(|m| m.bits());
     if let Some(member) = member {
         world.insert(member, PhysicsHere(handle));
+    }
+}
+
+/// Keep where the simulation says what to draw on one of its components, where
+/// the physics debug lines find it (`crate::outline`).
+fn show_debug(world: &mut World, session: &PhysicsSession) {
+    let debug = &session.shared.debug;
+    let shown = world
+        .query::<&DebugHere>()
+        .next()
+        .map(|(entity, here)| (entity, Arc::ptr_eq(&here.0, debug)));
+    match shown {
+        Some((_, true)) => return,
+        Some((entity, false)) => drop(world.remove::<DebugHere>(entity)),
+        None => {}
+    }
+    let alive = session.members.iter().copied();
+    let member = alive
+        .filter(|&m| world.is_alive(m))
+        .min_by_key(|m| m.bits());
+    if let Some(member) = member {
+        world.insert(member, DebugHere(Arc::clone(debug)));
     }
 }
 

@@ -140,7 +140,7 @@ pub struct Sim {
     pipeline: PhysicsPipeline,
     pub islands: IslandManager,
     pub broad_phase: DefaultBroadPhase,
-    narrow_phase: NarrowPhase,
+    pub(crate) narrow_phase: NarrowPhase,
     pub impulse_joints: ImpulseJointSet,
     pub multibody_joints: MultibodyJointSet,
     ccd: CCDSolver,

@@ -67,6 +67,14 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
             new: crate::outline::new_lines,
         },
     );
+    #[cfg(feature = "gpu")]
+    p.add(
+        engine_backend::subsystems::render::EditorLinesRegistration {
+            origin: p.origin(),
+            name: "physics.debug",
+            new: crate::outline::new_debug_lines,
+        },
+    );
 
     // Copied with the object it holds on to, a joint holds on to the copy.
     p.add(pulsar_world_registry::ObjectReferenceRegistration {
