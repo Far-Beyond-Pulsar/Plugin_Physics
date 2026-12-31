@@ -1115,3 +1115,158 @@ mod asset_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+#[cfg(test)]
+mod planet_tests {
+    use super::*;
+    use glam::{DVec3, Mat4, Vec3};
+    use physics_api::{SkeletalBody, SkeletalConstraint};
+    use pulsar_gravity::{Gravity, Well};
+    use rapier3d::prelude::ColliderBuilder;
+
+    const RADIUS: f64 = 100.0;
+    /// The radius of a bone's ball.
+    const BONE: f64 = 0.2;
+    const FRAME: f32 = 1.0 / 60.0;
+
+    /// What the runs drew, and how long they ran.
+    fn run(sim: &mut Sim, seconds: f32) -> Vec<Vec<(usize, [[f32; 4]; 4])>> {
+        let mut drawn = Vec::new();
+        for _ in 0..(seconds / FRAME).round() as usize {
+            for (_, batch) in sim.run(Vec::new(), FRAME).batches {
+                if let Ok(batch) = batch.downcast::<RigOutput>() {
+                    drawn.extend(batch.poses.into_iter().map(|pose| pose.bones));
+                }
+            }
+        }
+        drawn
+    }
+
+    fn settings(instance: Entity, ragdoll: bool) -> ragdoll::Settings {
+        ragdoll::Settings {
+            instance,
+            ragdoll,
+            weight: 1.0,
+            full_body: true,
+            get_up: 0.4,
+        }
+    }
+
+    /// Where the rig's bodies are, from the planet's middle.
+    fn bodies(sim: &mut Sim, instance: Entity) -> Vec<DVec3> {
+        let handles = sim.with_state::<State, _>(|state, _| {
+            let rig = &state.rigs[&instance];
+            rig.bodies.values().copied().collect::<Vec<_>>()
+        });
+        handles
+            .into_iter()
+            .map(|handle| sim.at(&sim.bodies[handle]).position)
+            .collect()
+    }
+
+    fn translation(matrix: &[[f32; 4]; 4]) -> Vec3 {
+        Mat4::from_cols_array_2d(matrix).w_axis.truncate()
+    }
+
+    /// On the side of a planet, where down is toward -x.
+    #[test]
+    fn a_ragdoll_falls_and_gets_up_under_a_planets_gravity() {
+        let mut world = World::new();
+        let (planet, owner, instance, component) =
+            (world.spawn(), world.spawn(), world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let mut gravity = Gravity::default();
+        gravity.wells.push(Well {
+            object: planet,
+            centre: DVec3::ZERO,
+            radius: RADIUS,
+            pull: 9.81,
+            reach: 1000.0,
+        });
+        sim.pull(gravity);
+        sim.colliders
+            .insert(ColliderBuilder::ball(RADIUS as f32), Group::HOME);
+
+        let ids = ["pelvis".to_owned(), "chest".to_owned()];
+        let bone = |id: &String| SkeletalBody {
+            bone_id: id.clone(),
+            shape: SkeletalShape::Sphere,
+            dimensions: [BONE as f32, 0.0, 0.0],
+            mass: 5.0,
+            ..Default::default()
+        };
+        let asset = SkeletalPhysicsAsset {
+            bodies: ids.iter().map(bone).collect(),
+            constraints: vec![SkeletalConstraint {
+                bone_id: ids[0].clone(),
+                connected_bone_id: ids[1].clone(),
+                anchor: [0.25, 0.0, 0.0],
+                connected_anchor: [-0.25, 0.0, 0.0],
+                limits_enabled: false,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        // Standing a metre over the ground.
+        let animated =
+            [0.0, 0.5].map(|x| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)).to_cols_array_2d());
+        let root = DVec3::new(RADIUS + 1.0, 0.0, 0.0);
+        let row = RigRow {
+            instance,
+            owner,
+            moved: true,
+            transform: TransformValue {
+                position: root.to_array(),
+                ..TransformValue::default()
+            },
+            root_scale: [1.0; 3],
+            asset: Some(asset),
+            bone_ids: ids.to_vec(),
+            bone_pose: animated.to_vec(),
+        };
+        let mut ragdolls = StableMap::default();
+        ragdolls.insert(owner, settings(component, true));
+        let rows = RigRows {
+            of_mesh: true,
+            replace: false,
+            upsert: vec![row],
+            remove: Vec::new(),
+        };
+        apply_rows(&mut sim, rows, &ragdolls);
+
+        run(&mut sim, 3.0);
+        let lay = bodies(&mut sim, instance);
+        assert_eq!(lay.len(), 2);
+        for at in &lay {
+            let from_middle = at.length();
+            // On the ground, or one bone on the other: not fallen along -y.
+            assert!(
+                (RADIUS + BONE - 0.05..RADIUS + 1.0).contains(&from_middle),
+                "{at} is {from_middle} m out"
+            );
+            assert!(at.x > RADIUS - 1.0, "{at} left its side of the planet");
+        }
+
+        ragdolls.insert(owner, settings(component, false));
+        follow_ragdolls(&mut sim, &ragdolls);
+        let drawn = run(&mut sim, 1.0);
+        assert!(bodies(&mut sim, instance).is_empty());
+        let off = sim
+            .with_state::<State, _>(|state, _| matches!(state.rigs[&instance].phase, Phase::Off));
+        assert!(off, "it got up");
+        // The blend goes from where the bones lay to the animation.
+        let (first, last) = (&drawn[0], &drawn[drawn.len() - 1]);
+        for &(slot, matrix) in first {
+            let lying = translation(&matrix).as_dvec3() + root;
+            let near = lay.iter().any(|at| at.distance(lying) < 0.3);
+            assert!(
+                near,
+                "bone {slot} starts at {lying}, the bodies lay at {lay:?}"
+            );
+        }
+        for &(slot, matrix) in last {
+            let off = translation(&matrix).distance(translation(&animated[slot]));
+            assert!(off < 0.1, "bone {slot} ends {off} m from the animation");
+        }
+    }
+}
