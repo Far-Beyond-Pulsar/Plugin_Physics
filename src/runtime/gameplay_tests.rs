@@ -22,9 +22,11 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 mod bodies_under;
+mod non_finite;
 mod panics;
 mod parents;
 mod scale;
+mod slopes;
 mod walkers_and_fields_under;
 
 const FRAME: f32 = 1.0 / 60.0;
