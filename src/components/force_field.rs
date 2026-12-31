@@ -200,6 +200,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         let by = std::iter::once(row.owner).chain(above).collect();
         followers.note(row.instance, row.owner, by);
     }
+    rows.reject_unplaceable(world);
     Some(Box::new(rows))
 }
 
