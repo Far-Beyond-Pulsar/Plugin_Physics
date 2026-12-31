@@ -660,12 +660,16 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             row.transform = place;
         }
         take_asks(world, row);
+        reject_velocities(world, row);
         row.cfg.walks = world.get::<Build>(row.owner).copied();
         if row.cfg.asked.note(row.cfg.vertical_velocity) {
             if let Some(mut held) = world.get_mut::<CharacterControllerComponent>(row.instance) {
                 held.asked = row.cfg.asked;
             }
         }
+    }
+    if let Some(rows) = &mut rows {
+        rows.reject_unplaceable(world);
     }
     let piloted: Vec<Entity> = world.query::<&Piloted>().map(|(owner, _)| owner).collect();
     let orders = piloted.into_iter().filter_map(|owner| {
@@ -718,6 +722,26 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         walks: walks.collect(),
         drawn,
     }))
+}
+
+/// A velocity that is not finite is not taken: the component gets back the
+/// vertical speed it had, and walks nowhere.
+fn reject_velocities(world: &mut World, row: &mut Row<CharacterControllerComponent>) {
+    let walks = row.cfg.desired_velocity.iter().all(|v| v.is_finite());
+    let falls = row.cfg.vertical_velocity.is_finite();
+    if walks && falls {
+        return;
+    }
+    if !walks {
+        row.cfg.desired_velocity = [0.0; 3];
+    }
+    if !falls {
+        row.cfg.vertical_velocity = row.cfg.asked.known().unwrap_or(0.0);
+    }
+    if let Some(mut held) = world.get_mut::<CharacterControllerComponent>(row.instance) {
+        held.desired_velocity = row.cfg.desired_velocity;
+        held.vertical_velocity = row.cfg.vertical_velocity;
+    }
 }
 
 /// A `launch` and a `teleport` are asked once: they go to the simulation with

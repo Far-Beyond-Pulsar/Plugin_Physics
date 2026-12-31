@@ -70,6 +70,11 @@ All five appear in the property panel's *Add component* list under
 component-instance entities attached to an object, and the object's
 `Transform` is what the simulation moves.
 
+A `Transform` or a velocity that is not a finite number is not taken into the
+simulation. An object whose `Transform`, or that of something above it, is not
+finite keeps what the simulation already had of it, and is added once it is
+moved to a place. A velocity that is not finite is replaced by the last one.
+
 ### RigidBodyComponent
 
 Makes an object move under the simulation.
@@ -454,6 +459,9 @@ Each carries three entities, in this order:
 | `physics::CharacterControllerComponent.grounded` / `airborne` | A controller lands or leaves the ground |
 | `physics::ForceFieldComponent.body_entered` / `body_exited` | A body enters or leaves a field's radius |
 
+There is no "stay" event. `physics::in_trigger(object)` says which objects are in
+an object's triggers now.
+
 Subscribing from Rust:
 
 ```rust
@@ -494,6 +502,7 @@ Scripts and Blueprints have the same under **Physics**:
 | `physics::raycast_all(start, end, layers, ignore)` | every hit, nearest first: lists of objects, points, normals, distances |
 | `physics::sweep_sphere(start, end, radius, layers, ignore)` | as `raycast`, for a moving sphere |
 | `physics::overlap_sphere(center, radius, layers, ignore)`, `overlap_box(center, size, ..)` | the objects in it |
+| `physics::in_trigger(object)` | the objects now in a trigger collider of `object`; Rust: `Physics::inside` |
 | `physics::radial_impulse(center, radius, impulse, layers, ignore)` | a blast: pushes dynamic bodies away |
 | `physics::grid_of(object)`, `grid_at(point)` | the object of the physics grid something is in |
 | `physics::to_grid(grid, point)`, `from_grid(grid, point)` | a point in the axes of a grid's object, and back |
