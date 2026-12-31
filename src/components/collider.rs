@@ -594,6 +594,8 @@ fn read_rows(
         }
         hierarchy.note(row.instance, row.owner, &row.cfg.above);
     }
+    // After it is noted, so that moving what it is under reads it again.
+    rows.reject_unplaceable(world);
     // Only for a collider that is new or edited: a moved one keeps the shape it
     // has.
     let changed: HashSet<Entity> = touched.changed.iter().copied().collect();

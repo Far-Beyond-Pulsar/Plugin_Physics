@@ -379,6 +379,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             followers.note(row.instance, row.owner, row.cfg.above.clone());
         }
         let cfg = &mut row.cfg.cfg;
+        reject_velocities(world, row.instance, cfg);
         let linear = cfg.asked.linear.note(cfg.linear_velocity);
         let angular = cfg.asked.angular.note(cfg.angular_velocity);
         if linear || angular {
@@ -387,7 +388,28 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             }
         }
     }
+    rows.reject_unplaceable(world);
     Some(Box::new(rows))
+}
+
+/// A velocity that is not finite is not taken: the component gets back the one
+/// it had, and the body goes on as it was.
+fn reject_velocities(world: &mut World, instance: Entity, cfg: &mut RigidBodyComponent) {
+    let finite = |v: &[f32; 3]| v.iter().all(|v| v.is_finite());
+    let (linear, angular) = (finite(&cfg.linear_velocity), finite(&cfg.angular_velocity));
+    if linear && angular {
+        return;
+    }
+    if !linear {
+        cfg.linear_velocity = cfg.asked.linear.known().unwrap_or_default();
+    }
+    if !angular {
+        cfg.angular_velocity = cfg.asked.angular.known().unwrap_or_default();
+    }
+    if let Some(mut held) = world.get_mut::<RigidBodyComponent>(instance) {
+        held.linear_velocity = cfg.linear_velocity;
+        held.angular_velocity = cfg.angular_velocity;
+    }
 }
 
 fn apply(sim: &mut Sim, part: Part) {

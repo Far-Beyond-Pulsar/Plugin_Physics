@@ -2140,6 +2140,43 @@ mod tests {
         );
     }
 
+    /// A `teleport` in the middle of a fall, and of a throw, leaves no speed:
+    /// it falls from rest again where it was put, and does not drift.
+    #[test]
+    fn a_falling_character_is_teleported_with_no_speed_left() {
+        let mut world = World::new();
+        let (mut state, hub) = (ComponentRuntimeState::default(), EventHub::new());
+        slab(&mut world);
+        let hero = object(&mut world, [0.0, 40.0, 0.0]);
+        let controller = attach(&mut world, hero, CharacterControllerComponent::default());
+        run(&mut world, &mut state, &hub, 0.2);
+        let ask = |world: &mut World, method: &str, [x, y, z]: [f32; 3]| {
+            let cid = pulsar_scenedb::component_id::<CharacterControllerComponent>();
+            let mut args: Vec<Box<dyn std::any::Any>> = vec![Box::new(x), Box::new(y), Box::new(z)];
+            world
+                .call_component_method(controller, cid, method, &mut args)
+                .unwrap();
+        };
+        let speed = |world: &World| {
+            let walker = world.get::<CharacterControllerComponent>(controller);
+            walker.unwrap().vertical_velocity
+        };
+        // In the air already, the launch replaces its vertical speed.
+        ask(&mut world, "launch", [3.0, -5.0, 0.0]);
+        run(&mut world, &mut state, &hub, 1.0);
+        assert!(speed(&world) < -10.0, "falling at {}", speed(&world));
+
+        ask(&mut world, "teleport", [-4.0, 30.0, 2.0]);
+        run(&mut world, &mut state, &hub, 0.1);
+        let t = world.get::<Transform>(hero).unwrap().load().position;
+        assert!(speed(&world) > -1.5, "still at {}", speed(&world));
+        assert!(t[1] > 29.8 && t[1] <= 30.0, "barely fallen: {t:?}");
+        assert!(
+            (t[0] + 4.0).abs() < 0.01 && (t[2] - 2.0).abs() < 0.01,
+            "no drift: {t:?}"
+        );
+    }
+
     /// Both feet when it lands, then a foot for each stride it walks, on top of
     /// the ground, and none before it lands or once it stands.
     #[test]
