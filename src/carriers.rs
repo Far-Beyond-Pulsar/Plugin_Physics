@@ -145,6 +145,7 @@ pub fn aim(sim: &mut Sim, seconds: f32, late: Option<f32>) {
 pub fn step(sim: &mut Sim, seconds: f32) {
     for carrier in sim.carriers.0.values_mut() {
         if !carrier.motion.goes() {
+            carrier.motion.step(seconds.into());
             continue;
         }
         carrier.motion.step(seconds.into());

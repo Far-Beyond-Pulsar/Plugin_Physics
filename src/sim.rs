@@ -38,11 +38,12 @@ use crate::components::joints_regroup;
 use crate::drivers;
 use crate::floating::Floating;
 use crate::grids::{self, Grids};
-use crate::ground::{Ground, Ride};
+use crate::ground::{needs_ground, Ground, Ride};
 use crate::groups::Layers;
 use crate::holds::Holds;
 use crate::loose::Loose;
 use crate::math::{array, single, vector, At};
+use crate::passages;
 use crate::problems::Problems;
 use crate::pushes::{self, Pushed};
 use crate::queries::{Publisher, Snapshot};
@@ -164,6 +165,8 @@ pub struct Sim {
     pub refresh: bool,
     /// What is wrong with the use of either.
     pub problems: Problems,
+    /// Who was put somewhere since the last run, and where on moving ground.
+    pub placed: HashMap<Entity, Option<Ride>>,
     /// Impulses and forces for this run.
     pub pushes: Vec<Pushed>,
     publisher: Publisher,
@@ -205,6 +208,8 @@ pub struct Sim {
     pub held: HashSet<RigidBodyHandle>,
     /// The physics grids, and what is in them.
     pub grids: Grids,
+    /// Where one place leads to another, as of the last submission.
+    pub passages: Vec<pulsar_solids::Passage>,
     /// The objects without a body that something moves.
     pub carriers: Carriers,
     /// The scene's gravity, as of the last submission.
@@ -252,6 +257,7 @@ impl Default for Sim {
             surfaces: Surfaces::default(),
             refresh: false,
             problems: Problems::default(),
+            placed: HashMap::new(),
             pushes: Vec::new(),
             publisher: Publisher::default(),
             scene: Arc::default(),
@@ -273,6 +279,7 @@ impl Default for Sim {
             held: HashSet::new(),
             space: Space::default(),
             grids: Grids::default(),
+            passages: Vec::new(),
             carriers: Carriers::default(),
             told: Gravity::default(),
             gravity: Gravity::default(),
@@ -420,6 +427,18 @@ impl Sim {
                         dress(collider, to);
                     }
                 }
+            }
+        }
+    }
+
+    /// Puts who was `placed` where that is on the ground as it is in here.
+    fn place_on_ground(&mut self) {
+        for (owner, ride) in std::mem::take(&mut self.placed) {
+            let at = ride.and_then(|ride| self.ground.place(&ride));
+            let handle = self.owner_body.get(&owner).copied();
+            let handle = handle.filter(|&handle| needs_ground(self, handle));
+            if let (Some(at), Some(handle)) = (at, handle) {
+                self.put(handle, &at);
             }
         }
     }
@@ -803,6 +822,7 @@ impl Sim {
                     settle(self);
                 }
             }
+            self.place_on_ground();
             borne::settle(self);
             self.dirty.clear();
             self.refresh = false;
@@ -878,6 +898,7 @@ impl Sim {
             Floating::step(self, step_seconds);
             drivers::drive(self, step_seconds);
             holds.go_along(self, step_seconds);
+            let starts = passages::starts(self);
             self.pipeline.step(
                 gravity,
                 &self.params,
@@ -893,6 +914,7 @@ impl Sim {
                 &self.collector,
             );
             self.steps += 1;
+            passages::cross(self, starts, &mut out);
             if self.space.has_grids() {
                 grids::push_back(self, step_seconds);
                 grids::follow(self, 0.0);

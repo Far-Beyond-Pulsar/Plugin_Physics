@@ -47,6 +47,10 @@ pub struct Motion {
     moves: bool,
     /// It jumped and did not go on yet.
     halted: bool,
+    /// How much of the run no step took yet.
+    left: f64,
+    /// No run began with it yet.
+    new: bool,
 }
 
 /// `by`, a turn in radians around its own direction.
@@ -65,6 +69,8 @@ impl Motion {
             spin: DVec3::ZERO,
             moves: false,
             halted: false,
+            left: 0.0,
+            new: true,
         }
     }
 
@@ -88,12 +94,18 @@ impl Motion {
             return None;
         }
         let was = *self;
+        self.new = false;
+        // For how long the scene went on: the rest was left before.
+        let since = seconds - std::mem::replace(&mut self.left, seconds);
         let told = std::mem::replace(&mut self.told, self.next);
         self.before = self.now;
         (self.velocity, self.spin) = (DVec3::ZERO, DVec3::ZERO);
         if self.next == self.now || seconds < SHORTEST {
             return None;
         }
+        // It does not come to its speed in the time before it began to go.
+        let began = (!self.moves || self.halted) && seconds - since > SHORTEST && since > SHORTEST;
+        let late = late.or(began.then_some(since));
         let (from, long) = late.map_or((self.now, seconds), |long| (told, long));
         let mut turn = self.next.rotation * from.rotation.inverse();
         // The short way round.
@@ -114,7 +126,8 @@ impl Motion {
             self.before = self.now;
         }
         let starts = self.goes() && (!self.moves || self.halted);
-        self.moves |= starts;
+        // What jumps in every run is too fast to go there, and moves.
+        self.moves |= starts || halts && self.halted;
         self.halted = halts || self.halted && !starts;
         (jumped || starts).then_some(Aim {
             was,
@@ -122,6 +135,12 @@ impl Motion {
             halts,
             starts,
         })
+    }
+
+    /// It moves in the scene. If it did before it was seen here, what is put on it
+    /// goes as fast as that already.
+    pub fn in_flight(&mut self) {
+        self.moves |= self.new;
     }
 
     /// Whether it is on its way in this run.
@@ -142,6 +161,7 @@ impl Motion {
 
     /// Goes on for `seconds`; returns where it was.
     pub fn step(&mut self, seconds: f64) -> Placement {
+        self.left -= seconds;
         let next = self.after(seconds);
         std::mem::replace(&mut self.now, next)
     }
@@ -234,6 +254,33 @@ mod tests {
         motion.step(0.1);
         motion.next = at(1.0e6 + 2.0, 0.0);
         assert!(motion.aim(0.1, None).is_none(), "it goes on");
+    }
+
+    /// Steps are not always as long as frames: the first one that takes it along may
+    /// come later than it began to go.
+    #[test]
+    fn it_goes_at_its_speed_from_the_beginning() {
+        let mut motion = Motion::new(at(0.0, 0.0));
+        assert!(motion.aim(0.09, None).is_none());
+        motion.next = at(9.0, 0.0);
+        let aim = motion.aim(0.18, None).expect("a start");
+        assert!(aim.starts && aim.jumped);
+        assert!((motion.velocity_at(DVec3::ZERO).x - 100.0).abs() < 1.0e-9);
+        motion.step(0.1);
+        assert!((motion.now().position.x - 1.0).abs() < 1.0e-9);
+        motion.next = at(18.0, 0.0);
+        assert!(motion.aim(0.17, None).is_none(), "it goes on");
+        assert!((motion.velocity_at(DVec3::ZERO).x - 100.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn ground_too_fast_to_go_anywhere_moves() {
+        let mut motion = Motion::new(at(0.0, 0.0));
+        for (run, moves) in [(1.0, false), (2.0, true), (3.0, true)] {
+            motion.next = at(1.0e6 * run, 0.0);
+            assert!(motion.aim(0.1, None).expect("a jump").jumped);
+            assert_eq!((motion.now(), motion.moves()), (&motion.next, moves));
+        }
     }
 
     /// Whatever time the simulation did not take, the ground goes as fast as
