@@ -25,6 +25,7 @@ use rapier3d::prelude::SharedShape;
 
 use crate::components::collider_asset;
 use crate::components::*;
+use crate::debug_draw::DebugHere;
 use crate::hierarchy::above;
 use crate::math::{quat_from_euler_degrees, vector};
 
@@ -487,6 +488,43 @@ impl EditorLines for PhysicsLines {
         let config = engine_state::settings::global_config();
         self.update(world, crate::settings::show_all_colliders(config))
     }
+}
+
+/// The running simulation's lines ("Show Physics Debug"), drawn over a game.
+struct DebugLineSet {
+    drawn: u64,
+}
+
+impl EditorLines for DebugLineSet {
+    fn poll(&mut self, world: &World) -> Option<Vec<helio::WorldVertex>> {
+        let (revision, segments) = world
+            .query::<&DebugHere>()
+            .next()
+            .map_or_else(Default::default, |(_, here)| here.0.get());
+        if revision == self.drawn {
+            return None;
+        }
+        self.drawn = revision;
+        Some(
+            segments
+                .iter()
+                .flat_map(|s| {
+                    [
+                        helio::WorldVertex::new(s.from.to_array(), s.color),
+                        helio::WorldVertex::new(s.to.to_array(), s.color),
+                    ]
+                })
+                .collect(),
+        )
+    }
+
+    fn in_game(&self) -> bool {
+        true
+    }
+}
+
+pub(crate) fn new_debug_lines(_world: &World) -> Box<dyn EditorLines> {
+    Box::new(DebugLineSet { drawn: 0 })
 }
 
 /// The plugin's editor line set over `world`.

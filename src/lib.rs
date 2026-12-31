@@ -34,6 +34,7 @@ mod carriers;
 mod collider_mode;
 mod colliders;
 mod components;
+mod debug_draw;
 mod drivers;
 #[cfg(feature = "editor")]
 mod editors;
