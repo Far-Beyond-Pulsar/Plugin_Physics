@@ -80,7 +80,14 @@ pub struct JointOrder {
     broken: bool,
 }
 
-#[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
+#[engine_class(
+    version = 2,
+    category = "Physics",
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 #[category("Joint", category_color = "#F4C542")]
 #[category("Limits", category_color = "#A78BFA")]
 #[category("Motor", category_color = "#F97316")]
@@ -134,10 +141,11 @@ pub struct JointComponent {
     pub damping: f32,
     #[property(min = 0.0, max = 100000.0, step = 0.01, category = "Spring")]
     pub rest_length: f32,
-    /// Whether the joint is broken, by its load or by a script. Kept current
-    /// by the simulation.
-    #[doc(hidden)]
-    #[serde(skip)]
+    /// Whether the joint is broken, by its load or by a script: saved with the
+    /// game, and kept current by the simulation. Unset it, or edit the joint,
+    /// to join it again.
+    #[property(category = "Joint")]
+    #[added(in = 2)]
     pub broken: bool,
     /// What a script last asked. Public so that a joint can be written with
     /// `..Default::default()`; only the joint uses it.
@@ -750,6 +758,10 @@ fn apply_rows(
         let mut wanted = match state.joints.remove(&instance) {
             Some(mut old) => {
                 old.broken &= old.row.cfg.same_settings(&row.cfg);
+                // Something else than it was told, as when a save is loaded.
+                if row.cfg.broken != old.shown.0 {
+                    old.broken = row.cfg.broken;
+                }
                 if old.connected != connected {
                     old.rest = None;
                 }
@@ -758,12 +770,12 @@ fn apply_rows(
                 old
             }
             None => Wanted {
+                broken: row.cfg.broken,
                 row,
                 connected,
                 joint: None,
                 motor: (0, 0, 0),
                 post: None,
-                broken: false,
                 heard: 0,
                 shown: (false, 0),
                 anchored: None,
@@ -1493,12 +1505,39 @@ mod tests {
         cfg.break_force = 5.0;
         add(&mut sim, instance, owner, cfg.clone(), false);
         assert_eq!(run(&mut sim, 10), 1);
+        // As the write-back tells the component.
+        cfg.broken = true;
         // The object moving sends the same row again.
         add(&mut sim, instance, owner, cfg.clone(), true);
         assert!(!jointed(&mut sim, instance));
         cfg.break_force = 500.0;
         add(&mut sim, instance, owner, cfg, false);
         assert!(jointed(&mut sim, instance));
+    }
+
+    /// A joint that loads with `broken` set, as from a save, holds nothing,
+    /// whether it is new to the simulation or was joined already.
+    #[test]
+    fn a_joint_that_loads_broken_is_not_joined() {
+        for joined_first in [false, true] {
+            let mut world = World::new();
+            let (instance, owner) = (world.spawn(), world.spawn());
+            let mut sim = Sim::default();
+            let at = [0.0, 5.0, 0.0];
+            cube(&mut sim, owner, at, [0.0; 3]);
+            let mut cfg = to_world(JointKind::Fixed, at, [0.0; 3]);
+            if joined_first {
+                add(&mut sim, instance, owner, cfg.clone(), false);
+                assert!(jointed(&mut sim, instance));
+            }
+            cfg.broken = true;
+            add(&mut sim, instance, owner, cfg.clone(), false);
+            assert!(!jointed(&mut sim, instance), "{joined_first}");
+            // Unset, it is joined again.
+            cfg.broken = false;
+            add(&mut sim, instance, owner, cfg, false);
+            assert!(jointed(&mut sim, instance), "{joined_first}");
+        }
     }
 
     #[test]
