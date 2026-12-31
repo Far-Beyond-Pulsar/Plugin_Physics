@@ -42,7 +42,7 @@ editor = [
 ]
 
 [dependencies]
-# Its World Settings fields (`ui_level_editor::extend::WorldSettingField`, with `editor`).
+# The collider tool of the level editor (`crate::collider_mode`, with `editor`).
 ui_level_editor = { workspace = true, optional = true }
 # The plugin's descriptor and its registrations' origin.
 pulsar_plugins = { workspace = true }

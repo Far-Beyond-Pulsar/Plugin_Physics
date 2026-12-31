@@ -68,6 +68,17 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         },
     );
 
+    // Copied with the object it holds on to, a joint holds on to the copy.
+    p.add(pulsar_world_registry::ObjectReferenceRegistration {
+        origin: p.origin(),
+        class_name: JOINT_CLASS_NAME,
+        visit: |value, visit| {
+            if let Some(it) = value.downcast_mut::<JointComponent>() {
+                visit(&mut it.connected_object);
+            }
+        },
+    });
+
     // ── Component classes ───────────────────────────────────────────────────
 
     // Existence is lifecycle: each of the five classes registers itself in
@@ -232,7 +243,7 @@ mod editor {
     use std::sync::Arc;
 
     use crate::builtin_provider::PhysicsBuiltinProvider;
-    use ui_level_editor::extend::{WorldSettingField, WorldSettingKind};
+    use plugin_editor_api::world_settings::{WorldSettingField, WorldSettingKind};
 
     pub(super) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         // The property categories, translated where shown (`locales/`).
