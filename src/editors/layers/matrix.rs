@@ -14,7 +14,7 @@ use crate::assets::layers::Symmetry;
 use crate::editors::common::chrome::{
     caption, color_of, empty_message, panel_header, toolbar_divider, MONO,
 };
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 use super::state::{Doc, Sel};
 

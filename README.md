@@ -825,7 +825,7 @@ stops with the last component and with the session.
 | `src/math.rs` | `Transform` to Rapier conversions |
 | `src/file_types.rs` | `.physmat`, `.physlayers` and `.physasset`: ids, templates, the editor's file types (`editor`) |
 | `src/assets/` | The asset formats as typed models: parsing, validation, repairs, presets and the physics the editors preview. Plain data, fully unit-tested |
-| `src/editors/common/` | The shared document (file, undo history, dirty state), panel chrome, fields and dock layout |
+| `src/editors/common/` | The shared document (file, undo history, dirty state), panel chrome and fields. The dock layout is the engine's `ui_asset_editor::panel` |
 | `src/editors/material/` | The Physics Material editor's panels |
 | `src/editors/layers/` | The Collision Layers editor's panels |
 

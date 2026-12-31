@@ -11,7 +11,7 @@ use ui::{h_flex, v_flex, ActiveTheme, IconName, Selectable, Sizable, StyledExt};
 use crate::assets::material::{CombineRule, PhysicsMaterial, Preset, PRESETS, WATER_DENSITY};
 use crate::editors::common::chrome::{caption, color_of, panel_header, swatch, MONO};
 use crate::editors::common::document::Document;
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 type Doc = Entity<Document<PhysicsMaterial>>;
 

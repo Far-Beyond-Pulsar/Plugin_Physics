@@ -12,7 +12,7 @@ use crate::assets::material::{
 };
 use crate::editors::common::chrome::{color_of, empty_message, panel_header, swatch, MONO};
 use crate::editors::common::document::Document;
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 type Doc = Entity<Document<PhysicsMaterial>>;
 

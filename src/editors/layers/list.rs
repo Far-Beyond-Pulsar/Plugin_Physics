@@ -17,7 +17,7 @@ use crate::assets::Severity;
 use crate::editors::common::chrome::{
     color_of, empty_message, panel_header, severity_color, severity_icon, swatch, MONO,
 };
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 use super::state::{add_layer, duplicate_layer, move_layer, remove_layer, Doc, Sel};
 

@@ -15,7 +15,7 @@ use crate::editors::common::chrome::{
     caption, color_of, empty_message, panel_header, toolbar_divider,
 };
 use crate::editors::common::paint::{stroke_polyline, ChartColors};
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 use super::state::{Doc, Sel};
 
