@@ -70,6 +70,11 @@ All five appear in the property panel's *Add component* list under
 component-instance entities attached to an object, and the object's
 `Transform` is what the simulation moves.
 
+A `Transform` or a velocity that is not a finite number is not taken into the
+simulation. An object whose `Transform`, or that of something above it, is not
+finite keeps what the simulation already had of it, and is added once it is
+moved to a place. A velocity that is not finite is replaced by the last one.
+
 ### RigidBodyComponent
 
 Makes an object move under the simulation.
