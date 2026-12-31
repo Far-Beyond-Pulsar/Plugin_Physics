@@ -1077,6 +1077,9 @@ fn go_along_at_once(
             continue;
         };
         let ground = if is_along { now } else { before };
+        if !walks(world, owner) {
+            eprintln!("PM {:?} put {owner:?} along {is_along} before {:.3} now {:.3} at {:.3}", std::thread::current().id(), before.position.x, now.position.x, at.position[0]);
+        }
         let ride = Ride {
             ground: well.object,
             at: ground.sees(&At::of(&at).into()),
@@ -1194,6 +1197,9 @@ fn ride_along(
         };
         if moved.contains(&owner) {
             return false;
+        }
+        if riding.turns {
+            eprintln!("PR {:?} {owner:?} ground {:.3} on {:.3}", std::thread::current().id(), ground.position.x, riding.ride.at.position);
         }
         let at = ground.then(&riding.ride.at);
         let position = at.position.to_array();

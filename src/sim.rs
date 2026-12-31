@@ -826,7 +826,9 @@ impl Sim {
                     settle(self);
                 }
             }
+            let placed = self.placed.len();
             self.place_on_ground();
+            self.ground.trace(self, &format!("placed {placed} dt {dt} acc {}", self.accumulator));
             borne::settle(self);
             self.dirty.clear();
             self.refresh = false;
@@ -857,6 +859,7 @@ impl Sim {
         ground.aim(self, self.accumulator + dt, late);
         self.ground = ground;
         carriers::aim(self, self.accumulator + dt, late);
+        self.ground.trace(self, &format!("aimed late {late:?}"));
         let mut loose = std::mem::take(&mut self.loose);
         loose.follow(self, dt);
         self.loose = loose;
@@ -952,6 +955,7 @@ impl Sim {
             }
             self.loose.report(self);
         }
+        self.ground.trace(self, &format!("ran {steps} acc {}", self.accumulator));
         self.held.clear();
         let part = (self.accumulator / step_seconds).clamp(0.0, 1.0);
         for behavior in behaviors {

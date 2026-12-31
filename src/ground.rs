@@ -828,6 +828,19 @@ impl Ground {
         Some(source.motion.now().then(&ride.at).into())
     }
 
+    pub fn trace(&self, sim: &Sim, what: &str) {
+        let Some(source) = self.sources.values().find(|s| s.motion.moves()) else { return };
+        let m = &source.motion;
+        for (handle, body) in sim.bodies.iter() {
+            if !needs_ground(sim, handle) || sim.walking.contains_key(&handle) { continue; }
+            let at = sim.at(body).position;
+            eprintln!(
+                "PT {:p} {what} {handle:?} now {:.3} next {:.3} on {:.3} v {:.2} ride {:?} waits {}",
+                Arc::as_ptr(&source.source), m.now().position.x, m.next.position.x, m.now().to_local(at),
+                body.linvel().x, self.carrier(sim, handle), self.waits_on.contains_key(&handle));
+        }
+    }
+
     /// Where something at `at` that goes with `handle` is on moving ground.
     pub fn ride(&self, sim: &Sim, handle: RigidBodyHandle, at: At) -> Option<Ride> {
         let carrier = self.carrier(sim, handle)?;
