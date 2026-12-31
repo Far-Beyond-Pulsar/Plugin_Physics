@@ -11,7 +11,7 @@ use pulsar_treads::strides::{Build, Strides, Went};
 use pulsar_treads::Tread;
 use pulsar_world_registry::pulsar_scene_model::attachments::ComponentOwner;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
-use pulsar_world_registry::pulsar_scene_model::motion::{ensure_can_move, Mirrored, Stance};
+use pulsar_world_registry::pulsar_scene_model::motion::{ensure_can_move, Drawn, Mirrored, Stance};
 use pulsar_world_registry::pulsar_scene_model::piloted::{
     Gait, Orders, Piloted, Stand, Step, STEP_SECONDS,
 };
@@ -340,6 +340,9 @@ struct Tracked {
     behind: bool,
     /// When its feet come down.
     strides: Strides,
+    /// What its animation has taken it and no run has walked (root motion),
+    /// in the world's axes. A piloted one has it in its steps instead.
+    drawn: Vector,
 }
 
 /// Where a controller was shown before and after its last move, in the world,
@@ -365,6 +368,8 @@ impl Stride {
 const TURNS: f32 = 3.0;
 /// A smaller turn than this waits until there is more of it, radians.
 const LEAST_TURN: f32 = 1.0e-5;
+/// The cosine of the lean below which a body is upright: a thousandth of a radian.
+const STRAIGHT: f32 = 0.999_999_5;
 
 /// A controller swims where this share of its height is under water, and
 /// floats at rest with this share under.
@@ -532,6 +537,16 @@ fn stand_up(sim: &Sim, t: &mut Tracked, group: Group, position: &mut Pose, most:
     }
 }
 
+/// Puts the body of a controller upright where it does not stand as that does:
+/// whoever put it somewhere turned it as its object is.
+fn straighten(t: &Tracked, position: &mut Pose) {
+    let is = position.rotation * Vector::Y;
+    if is.dot(t.up()) < STRAIGHT {
+        let turn = Rotation::from_rotation_arc(is.normalize(), t.up());
+        position.rotation = (turn * position.rotation).normalize();
+    }
+}
+
 /// `at`, turned so that its own +Y is `up`.
 fn upright(at: At, up: Vector) -> At {
     let turn = Rotation::from_rotation_arc((at.rotation * Vector::Y).normalize(), up);
@@ -596,6 +611,39 @@ struct News {
     mirrored: HashMap<Entity, (Mirrored, Option<At>)>,
     /// The controllers whose objects walk otherwise than before.
     walks: Vec<(Entity, Option<Build>)>,
+    /// How far animations took controllers that nothing pilots since the last
+    /// time, in the world's axes ([`Drawn`]).
+    drawn: HashMap<Entity, Vector>,
+}
+
+/// The most that waits to be walked, metres ([`Drawn`] has the same bound).
+const MOST_DRAWN: f32 = 5.0;
+
+/// Mark the objects a controller walks with [`Drawn`], so that what animates
+/// them leaves the way to it, and take what waits there. A piloted one keeps
+/// it: what makes its steps takes it into them.
+fn take_drawn(world: &mut World, walked: &HashSet<Entity>) -> HashMap<Entity, Vector> {
+    let stale: Vec<Entity> = world
+        .query::<&Drawn>()
+        .map(|(object, _)| object)
+        .filter(|object| !walked.contains(object))
+        .collect();
+    for object in stale {
+        world.remove::<Drawn>(object);
+    }
+    let mut taken = HashMap::new();
+    for &object in walked {
+        let piloted = world.get::<Piloted>(object).is_some();
+        if world.get::<Drawn>(object).is_none() {
+            world.insert(object, Drawn::default());
+        } else if !piloted {
+            let by = world.get_mut::<Drawn>(object).map(|mut drawn| drawn.take());
+            if let Some(by) = by.filter(|&by| by != Default::default()) {
+                taken.insert(object, vector(by.to_array()));
+            }
+        }
+    }
+    taken
 }
 
 #[derive(Default)]
@@ -627,10 +675,14 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     let piloted: Vec<(Entity, Orders)> = orders.collect();
     let mut mirrored = HashMap::new();
     let mut changed = Vec::new();
+    let mut walked = HashSet::new();
     let controllers = world.query::<(&CharacterControllerComponent, &ComponentOwner)>();
     for (instance, (controller, link)) in controllers {
         let owner = link.entity();
         let theirs = world.get::<Mirrored>(owner);
+        if theirs.is_none() && link.is_enabled() {
+            walked.insert(owner);
+        }
         mirrored.extend(theirs.map(|theirs| {
             let taken = world.parent_of(owner).is_some();
             let place = taken.then(|| world_transform_of(world, owner)).flatten();
@@ -647,7 +699,13 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             (controller.guided, controller.walks) = (guided, walks);
         }
     }
-    if rows.is_none() && piloted.is_empty() && mirrored.is_empty() && changed.is_empty() {
+    let drawn = take_drawn(world, &walked);
+    if rows.is_none()
+        && piloted.is_empty()
+        && mirrored.is_empty()
+        && changed.is_empty()
+        && drawn.is_empty()
+    {
         return None;
     }
     let walks = changed
@@ -658,6 +716,7 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
         piloted,
         mirrored,
         walks: walks.collect(),
+        drawn,
     }))
 }
 
@@ -767,6 +826,9 @@ fn apply(sim: &mut Sim, part: Part) {
             }
             let mirrored = mirrored.get(&t.owner);
             t.mirrored = mirrored.map(|(mirrored, _)| mirrored.velocity);
+            if let Some(&by) = news.drawn.get(&t.owner) {
+                t.drawn = (t.drawn + by).clamp_length_max(MOST_DRAWN);
+            }
             let place = mirrored.and_then(|(_, place)| *place);
             if let Some(at) =
                 place.filter(|at| t.told.map(|told| told.position) != Some(at.position))
@@ -882,6 +944,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 pilot: None,
                 mirrored: None,
                 told: Some(at),
+                drawn: Vector::ZERO,
                 stride: None,
                 through: None,
                 behind: false,
@@ -1258,6 +1321,13 @@ fn platform_under(
     (!sim.bodies.get(platform)?.is_fixed()).then_some(platform)
 }
 
+/// Whether ground that moves takes along what `t` stands on. A platform that is
+/// moved from outside goes its own way. In a grid the grid moves all of them.
+fn goes_with_ground(sim: &Sim, t: &Tracked) -> bool {
+    let on = t.platform.and_then(|platform| sim.bodies.get(platform));
+    on.is_none_or(|on| on.is_dynamic())
+}
+
 /// One controller's results.
 struct MoveOut {
     owner: Entity,
@@ -1287,7 +1357,7 @@ struct Walk {
     carried: Vector,
     /// How fast the ground it is on goes: it was taken along already.
     ground: Vector,
-    /// How far its animation takes it besides.
+    /// How far its animation takes it besides (root motion).
     drawn: Vector,
     seconds: f32,
     /// It pushes what it walks into.
@@ -1519,7 +1589,16 @@ fn follow(
     let mut went_back = orders.back_to.is_some();
     if let Some(stand) = orders.back_to {
         let now = group_of(sim, handle);
+        // On ground that moves it stands in the ground's axes, and is where that
+        // is here.
+        let ground_at = stand.frame.and_then(|frame| sim.ground.frame_at(frame));
+        let place = match &ground_at {
+            Some(ground) => ground.to_world(stand.position.into()),
+            None => stand.position.into(),
+        };
         let frame = match stand.frame {
+            Some(_) if ground_at.is_some() && !now.is_grid() => Some(now),
+            Some(_) if ground_at.is_some() => Some(sim.space.group_at(place)),
             Some(frame) => sim.grids.group_of_frame(frame),
             None if now.is_grid() => Some(sim.space.group_at(stand.position.into())),
             None => Some(now),
@@ -1535,12 +1614,16 @@ fn follow(
                 t.platform = None;
             }
             position.translation = match stand.frame {
-                Some(_) => to.from_axes(stand.position.into()),
-                None => sim.space.local(to, stand.position.into()),
+                Some(_) if ground_at.is_none() => to.from_axes(place),
+                _ => sim.space.local(to, place),
             };
             let stance = stand
                 .stance
                 .map_or(Rotation::IDENTITY, Rotation::from_array);
+            let stance = match &ground_at {
+                Some(ground) => (ground.rotation.as_quat() * stance).normalize(),
+                None => stance,
+            };
             position.rotation = (stance * t.stance.inverse() * position.rotation).normalize();
             t.stance = stance;
             pilot.velocity = stand.velocity;
@@ -1598,15 +1681,27 @@ fn follow(
             (carried, ground) = (Vector::ZERO, Vector::ZERO);
         }
         let group = group_of(sim, handle);
-        let frame = sim.grids.frame_of(group);
-        let at = match frame {
-            Some(_) => group.in_axes(position.translation),
-            None => sim.space.world(group, position.translation),
+        let grid = sim.grids.frame_of(group);
+        let ground = match grid {
+            Some(_) => None,
+            None => sim.ground.frame_under(sim, handle),
+        };
+        let (frame, at, stance) = match (grid, ground) {
+            (Some(grid), _) => (Some(grid), group.in_axes(position.translation), t.stance),
+            (None, Some((frame, ground))) => {
+                let at = sim.space.world(group, position.translation);
+                let stance = ground.rotation.as_quat().inverse() * t.stance;
+                (Some(frame), ground.to_local(at), stance.normalize())
+            }
+            (None, None) => {
+                let at = sim.space.world(group, position.translation);
+                (None, at, t.stance)
+            }
         };
         let stand = Stand {
             frame,
             position: at.to_array(),
-            stance: (t.stance != Rotation::IDENTITY).then(|| t.stance.to_array()),
+            stance: (stance != Rotation::IDENTITY).then(|| stance.to_array()),
             velocity: pilot.velocity,
             vertical: t.vertical,
             grounded: t.grounded,
@@ -1774,6 +1869,11 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             let Some(mut position) = sim.bodies.get(handle).map(|body| *body.position()) else {
                 continue;
             };
+            // Ground that goes too fast for the steps took it along before them.
+            if let Some(turn) = sim.turned_along.remove(&handle) {
+                t.stance = (turn * t.stance).normalize();
+            }
+            straighten(t, &mut position);
             let ground = if t.platform.is_none() {
                 go_along(sim, t, handle, &mut position) / seconds
             } else {
@@ -1866,11 +1966,13 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                     Some((_, turn)) => turn.inverse() * wanted,
                     None => sim.space.into_axes(group, wanted),
                 };
+                let drawn = std::mem::take(&mut t.drawn);
                 let next = Walk {
                     velocity,
                     carried: carried - lead,
                     ground,
-                    drawn: Vector::ZERO,
+                    // In the world's axes, as what is asked of it.
+                    drawn: sim.space.into_axes(group, drawn),
                     seconds,
                     pushes: true,
                 };
@@ -1950,8 +2052,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 owner: t.owner,
                 instance,
                 position: shown.position.to_array(),
-                // In a grid the grid moves it, platform or not.
-                ride: ride.filter(|_| t.platform.is_none() || group.is_grid()),
+                ride: ride.filter(|_| group.is_grid() || goes_with_ground(sim, t)),
                 // As it stands in the world.
                 stance: if group.is_grid() {
                     (sim.space.turn(group) * t.stance).normalize()
@@ -2003,7 +2104,7 @@ fn stays(
         ride: sim
             .ground
             .ride(sim, handle, shown)
-            .filter(|_| t.platform.is_none()),
+            .filter(|_| goes_with_ground(sim, t)),
         stance: t.stance,
         vertical: t.vertical,
         heard: t.heard,
@@ -2177,6 +2278,7 @@ mod tests {
             piloted: Vec::new(),
             mirrored: HashMap::new(),
             walks: Vec::new(),
+            drawn: HashMap::new(),
         }
     }
 
@@ -2245,6 +2347,7 @@ mod tests {
                 piloted: vec![(self.owner, self.piloted.take_orders())],
                 mirrored: HashMap::new(),
                 walks: Vec::new(),
+                drawn: HashMap::new(),
             };
             apply(&mut self.sim, Box::new(news));
             let out = self.sim.run(Vec::new(), STEP_SECONDS + 1e-5);
@@ -2300,6 +2403,90 @@ mod tests {
         }
         assert!((here.shown[0] - 2.4).abs() < 0.05, "{:?}", here.shown);
         assert_eq!(here.shown, there.shown);
+    }
+
+    /// What an attack or a dodge does to a controller that nothing pilots: its
+    /// animation takes it 10 cm in every tick for two seconds. Returns where it
+    /// is then. The floor ends at x = 3, and `wall` stands there.
+    fn lunge(wall: bool) -> [f64; 3] {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let ground = sim.insert_body(
+            world.spawn(),
+            &At::upright([0.0; 3]),
+            RigidBodyBuilder::fixed().build(),
+        );
+        let slab = ColliderBuilder::cuboid(5.0, 0.5, 5.0).translation(Vector::new(-2.0, -0.5, 0.0));
+        sim.colliders
+            .insert_with_parent(slab.build(), ground, &mut sim.bodies);
+        if wall {
+            let up = ColliderBuilder::cuboid(0.1, 2.0, 5.0).translation(Vector::new(3.0, 2.0, 0.0));
+            sim.colliders
+                .insert_with_parent(up.build(), ground, &mut sim.bodies);
+        }
+        apply(
+            &mut sim,
+            Box::new(standing(instance, owner, [0.0, 0.95, 0.0])),
+        );
+        let mut shown = [0.0; 3];
+        for _ in 0..120 {
+            let news = News {
+                rows: None,
+                piloted: Vec::new(),
+                mirrored: HashMap::new(),
+                walks: Vec::new(),
+                drawn: HashMap::from([(owner, Vector::new(0.1, 0.0, 0.0))]),
+            };
+            apply(&mut sim, Box::new(news));
+            let out = sim.run(Vec::new(), STEP_SECONDS + 1e-5);
+            for (name, batch) in out.batches {
+                if name != NAME {
+                    continue;
+                }
+                if let Ok(results) = batch.downcast::<Vec<MoveOut>>() {
+                    for moved in *results {
+                        shown = moved.position;
+                    }
+                }
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn root_motion_stops_at_a_wall() {
+        let [x, y, _] = lunge(true);
+        assert!(x > 2.0 && x < 2.9, "{x}");
+        assert!((y - 0.95).abs() < 0.1, "{y}");
+    }
+
+    #[test]
+    fn root_motion_past_a_ledge_falls() {
+        // 12 m of lunging over a floor that ends 3 m ahead.
+        let [x, y, _] = lunge(false);
+        assert!(x > 8.0, "{x}");
+        assert!(y < -1.0, "{y}");
+    }
+
+    #[test]
+    fn a_walked_object_is_marked_and_what_waits_is_taken_once() {
+        let mut world = World::new();
+        let (walked, piloted, gone) = (world.spawn(), world.spawn(), world.spawn());
+        world.insert(gone, Drawn::default());
+        world.insert(piloted, Piloted::ahead());
+        let all = HashSet::from([walked, piloted]);
+        assert!(take_drawn(&mut world, &all).is_empty());
+        assert!(world.get::<Drawn>(gone).is_none(), "nothing walks it");
+        for object in [walked, piloted] {
+            let mut drawn = world.get_mut::<Drawn>(object).expect("marked");
+            drawn.add([0.5, 0.0, 0.0]);
+        }
+        let taken = take_drawn(&mut world, &all);
+        assert_eq!(taken, HashMap::from([(walked, Vector::new(0.5, 0.0, 0.0))]));
+        assert!(take_drawn(&mut world, &all).is_empty());
+        let mut steps = world.get_mut::<Drawn>(piloted).expect("marked");
+        assert_eq!(steps.take().to_array(), [0.5, 0.0, 0.0], "for its steps");
     }
 
     /// The player's machine and the server's play the same steps to the same
@@ -2478,6 +2665,85 @@ mod tests {
         assert!(on_screen.distance(here.shown.into()) < 0.01, "{on_screen}");
     }
 
+    /// A planet flies as fast as the Earth and turns, and the player's machine
+    /// shows it 0.1 s behind the server's. Who walks and jumps on it is where the
+    /// server says, and only a shove there sets them back, half a second later.
+    /// That, and once which way they look: at first each machine takes that from
+    /// the world, and the planet is turned otherwise there.
+    #[test]
+    fn on_a_flying_planet_the_two_machines_agree() {
+        use crate::space::tests::{show, FAR, RADIUS};
+        let planet = |tick: i32| {
+            let seconds = f64::from(tick) / 60.0;
+            pulsar_solids::Placement {
+                position: FAR + DVec3::new(20_000.0, 10_000.0, -19_700.0) * seconds,
+                rotation: glam::DQuat::from_rotation_y(0.05 * seconds),
+            }
+        };
+        const BEHIND: i32 = 6;
+        const SHOVED: i32 = 400;
+        let start = DVec3::new(0.6, 0.0, 0.8) * (f64::from(RADIUS) + 1.0);
+        let on = |tick| planet(tick).to_world(start).to_array();
+        let mut here = Piloting::new(on(-BEHIND), Piloted::ahead());
+        let mut there = Piloting::new(on(0), Piloted::followed());
+        let (mut corrections, mut farthest) = (0, 0.0_f64);
+        let mut late = std::collections::VecDeque::new();
+        let mut looked = None;
+        for tick in 0..600 {
+            show(&mut here.sim, planet(tick - BEHIND));
+            show(&mut there.sim, planet(tick));
+            here.tick(play(tick as u32));
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            there
+                .piloted
+                .hear(asks[0].0, asks.iter().map(|(_, ask)| *ask));
+            if tick == SHOVED {
+                let body = there.sim.owner_body[&there.owner];
+                let mut at = *there.sim.bodies[body].position();
+                at.translation += at.rotation * Vector::Z * 0.5;
+                there.sim.bodies[body].set_position(at, true);
+            }
+            there.tick(Ask::default());
+            late.push_back(there.piloted.stand());
+            if late.len() > 30 {
+                if let Some((number, stand)) = late.pop_front().flatten() {
+                    let corrected = here.piloted.answer(number, stand);
+                    let expected = !(120..SHOVED).contains(&tick);
+                    assert!(!corrected || expected, "set back in tick {tick}");
+                    corrections += u32::from(corrected);
+                }
+            }
+            if tick == 120 {
+                let (_, stand) = here.piloted.stand().expect("it walks");
+                looked = stand.stance.map(Rotation::from_array);
+            }
+            if let (Some((n, a)), Some((m, b))) = (here.piloted.stand(), there.piloted.stand()) {
+                let together = n == m
+                    && a.frame == b.frame
+                    && tick > 120
+                    && !(SHOVED..SHOVED + 40).contains(&tick);
+                if together {
+                    let apart = DVec3::from(a.position).distance(b.position.into());
+                    farthest = farthest.max(apart);
+                }
+            }
+        }
+        assert_eq!(corrections, 2);
+        assert!(farthest < 0.05, "{farthest} m apart");
+        let (_, stand) = here.piloted.stand().expect("it walked");
+        assert_eq!(stand.frame, Some(grids::frame_id("1")));
+        // It is not turned on it by how that turns.
+        let stance = Rotation::from_array(stand.stance.expect("it is on the side of it"));
+        let turned = stance.angle_between(looked.expect("it stood in tick 120"));
+        assert!(turned < 0.03, "{turned} radians");
+        let height = DVec3::from(stand.position).length() - f64::from(RADIUS);
+        assert!((0.0..3.0).contains(&height), "{height} m over the ground");
+        assert!(
+            DVec3::from(stand.position).distance(start) > 3.0,
+            "it walked"
+        );
+    }
+
     /// A ship flies over a piloted character that stands: taken aboard, it
     /// does not take a step back by how fast the ship goes.
     #[test]
@@ -2520,7 +2786,7 @@ mod tests {
             }
             let mirrored = Mirrored {
                 velocity: [20.0, 0.0, 0.0],
-                carried: [0.0; 3],
+                ..Mirrored::default()
             };
             news.mirrored.insert(owner, (mirrored, None));
             apply(&mut sim, Box::new(news));
@@ -2932,7 +3198,7 @@ mod tests {
             let mut news = standing(instance, owner, [0.0, height, 0.0]);
             let mirrored = Mirrored {
                 velocity: [3.0, -2.0, 0.0],
-                carried: [0.0; 3],
+                ..Mirrored::default()
             };
             news.mirrored.insert(owner, (mirrored, None));
             apply(&mut sim, Box::new(news));
@@ -3076,6 +3342,7 @@ pub(crate) mod character_tests {
                 piloted: Vec::new(),
                 mirrored: HashMap::new(),
                 walks: Vec::new(),
+                drawn: HashMap::new(),
             };
             apply(sim, Box::new(news));
         }

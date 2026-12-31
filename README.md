@@ -777,9 +777,6 @@ stops with the last component and with the session.
   than moving it.
 - On ground that goes at hundreds of metres a second, or turns once in a few
   minutes, bodies creep by up to a few centimetres a second and never sleep.
-- A piloted character's stands outside a physics grid are places in the world,
-  so going back to one on ground that has moved since puts it beside where it
-  stood.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
 ## Source layout

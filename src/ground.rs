@@ -108,6 +108,27 @@ pub struct Arrivals {
     /// The objects that take such places along, and where they are
     /// ([`SolidSource::spaces`]).
     pub spaces: Vec<(Entity, Placement)>,
+    /// The frames of the objects that take ground along.
+    pub frames: HashMap<Entity, GroundFrame>,
+}
+
+/// How places on ground are said between machines.
+#[derive(Clone, Copy, Debug)]
+pub struct GroundFrame {
+    /// What every machine calls it ([`crate::grids::frame_id`]).
+    pub id: u64,
+    /// It is a rigid frame: places on it are said in it while it rests as well,
+    /// so two machines agree about that when only one has seen it move.
+    pub is_rigid: bool,
+}
+
+impl Arrivals {
+    /// The objects that take `sources` or what is to come along.
+    pub fn grounds(&self, sources: &Sources) -> Vec<Entity> {
+        let of = sources.iter().filter_map(|(_, placed)| placed.of);
+        let spaces = self.spaces.iter().map(|(object, _)| *object);
+        of.map(|of| of.object).chain(spaces).collect()
+    }
 }
 
 impl Coming {
@@ -131,6 +152,7 @@ impl Coming {
         Arrivals {
             places: self.places.clone(),
             spaces,
+            frames: HashMap::new(),
         }
     }
 }
@@ -244,6 +266,8 @@ pub struct Ground {
     next_source: u32,
     /// Where something is still to come, as of the tick of `sources`.
     coming: Arc<[Place]>,
+    /// [`Arrivals::frames`].
+    frames: HashMap<Entity, GroundFrame>,
     /// How the objects go that take such places along.
     spaces: StableMap<Entity, Motion>,
     /// The bodies that wait in such a place, and what takes that along.
@@ -468,8 +492,9 @@ fn take_along(sim: &mut Sim, handle: RigidBodyHandle, aim: &Aim, motion: &Motion
         velocity -= aim.was.velocity_at(at.position);
         spin -= aim.was.spin();
     }
-    if aim.jumped {
-        let turn = motion.now().rotation * aim.was.now().rotation.inverse();
+    let turn = motion.now().rotation * aim.was.now().rotation.inverse();
+    let turn = aim.jumped.then_some(turn);
+    if let Some(turn) = turn {
         at = motion.now().then(&aim.was.now().sees(&at));
         (velocity, spin) = (turn * velocity, turn * spin);
     }
@@ -478,7 +503,13 @@ fn take_along(sim: &mut Sim, handle: RigidBodyHandle, aim: &Aim, motion: &Motion
         spin += motion.spin();
     }
     match walks {
-        Some(walks) => *walks = single(velocity),
+        Some(walks) => {
+            *walks = single(velocity);
+            if let Some(turn) = turn {
+                let turned = sim.turned_along.entry(handle).or_default();
+                *turned = (turn.as_quat() * *turned).normalize();
+            }
+        }
         None => {
             body.set_linvel(single(velocity), aim.starts);
             body.set_angvel(single(spin), aim.starts);
@@ -494,6 +525,7 @@ impl Ground {
     /// ([`Coming::of`]).
     pub fn show(&mut self, sources: Sources, coming: Arrivals) {
         self.coming = coming.places;
+        self.frames = coming.frames;
         for (object, at) in &coming.spaces {
             let known = self.spaces.entry(*object);
             known.or_insert_with(|| Motion::new(*at)).next = *at;
@@ -736,6 +768,45 @@ impl Ground {
         }
     }
 
+    /// The object that `carrier` is or goes with.
+    fn object_of(&self, carrier: Carrier) -> Option<Entity> {
+        match carrier {
+            Carrier::Source(key) => self.sources.get(&key)?.object(),
+            Carrier::Space(object) => Some(object),
+        }
+    }
+
+    /// The ground that `handle` is on or over, as every machine calls it, and
+    /// where that is: one that moves, else a rigid frame.
+    pub fn frame_under(&self, sim: &Sim, handle: RigidBodyHandle) -> Option<(u64, Placement)> {
+        if self.frames.is_empty() {
+            return None;
+        }
+        let frame_of = |carrier| self.frames.get(&self.object_of(carrier)?);
+        let resting = || {
+            if !self.frames.values().any(|frame| frame.is_rigid) {
+                return None;
+            }
+            let space = self.waits_on.get(&handle).copied().map(Carrier::Space);
+            let source = || self.over(sim, &sim.gravity, handle).map(Carrier::Source);
+            let ground = space.or_else(source)?;
+            frame_of(ground)?.is_rigid.then_some(ground)
+        };
+        let carrier = self.carrier(sim, handle).or_else(resting)?;
+        Some((frame_of(carrier)?.id, *self.motion(carrier)?.now()))
+    }
+
+    /// Where the ground is that every machine calls `frame`.
+    pub fn frame_at(&self, frame: u64) -> Option<Placement> {
+        let is_it = |object: Entity| self.frames.get(&object).is_some_and(|its| its.id == frame);
+        let mut sources = self.sources.values();
+        let source = sources.find(|source| source.object().is_some_and(is_it));
+        let space = || self.spaces.iter().find(|(object, _)| is_it(**object));
+        let motion = source.map(|source| &source.motion);
+        let motion = motion.or_else(|| space().map(|(_, motion)| motion));
+        motion.map(|motion| *motion.now())
+    }
+
     /// `other` hangs together with `body`, which waits: it goes where that goes.
     pub fn wait_with(&mut self, other: RigidBodyHandle, body: RigidBodyHandle) {
         if let Some(space) = self.waits_on.get(&body).copied() {
@@ -760,12 +831,8 @@ impl Ground {
     /// Where something at `at` that goes with `handle` is on moving ground.
     pub fn ride(&self, sim: &Sim, handle: RigidBodyHandle, at: At) -> Option<Ride> {
         let carrier = self.carrier(sim, handle)?;
-        let ground = match carrier {
-            Carrier::Source(key) => self.sources.get(&key)?.object()?,
-            Carrier::Space(object) => object,
-        };
         Some(Ride {
-            ground,
+            ground: self.object_of(carrier)?,
             at: self.motion(carrier)?.now().sees(&at.into()),
         })
     }
