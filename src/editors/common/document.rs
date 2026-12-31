@@ -325,7 +325,7 @@ impl<A: Asset> Document<A> {
     /// Share this file's history with every other view of it.
     pub fn adopt_undo(&mut self, service: &UndoService) {
         if let Some(path) = &self.path {
-            service.adopt(&DocumentId::for_path(path), &mut self.history);
+            service.adopt(&DocumentId::for_path(path), &self.history);
         }
     }
 

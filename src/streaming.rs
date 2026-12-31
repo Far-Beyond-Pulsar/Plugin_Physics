@@ -9,7 +9,7 @@ use std::any::Any;
 
 use engine_backend::scene::hierarchy_transform::world_transform_of;
 use engine_backend::scene::level_streaming::{HowFar, StreamingBody};
-use glam::{DVec3, Vec3};
+use glam::Vec3;
 use physics_api::collider::{ColliderShape as Placed, Description};
 use physics_api::world::Shape;
 use pulsar_scenedb::{Entity, World};
@@ -146,7 +146,7 @@ pub fn bodies(world: &World, out: &mut Vec<StreamingBody>) {
                 })
                 .fold(0.0, f32::max);
             out.push(StreamingBody {
-                position: DVec3::from(body.at.position).to_array(),
+                position: body.at.position.to_array(),
                 velocity: body.velocity.as_dvec3().to_array(),
                 radius: f64::from(furthest * body.cell),
             });
