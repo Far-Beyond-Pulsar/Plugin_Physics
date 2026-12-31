@@ -566,7 +566,7 @@ fn session_of(scope: &mut SessionScope) -> &mut PhysicsSession {
     } else {
         None
     };
-    let session = scope.get_or_insert_with(|| PhysicsSession::spawn());
+    let session = scope.get_or_insert_with(PhysicsSession::spawn);
     if let Some(CarriedMembers(members)) = carried {
         session.members.extend(members);
     }

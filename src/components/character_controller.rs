@@ -2043,7 +2043,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             // What rides moving ground is placed with the ground.
             let crossed = out.crossings.iter().any(|c| c.traveller == t.owner);
             let smooth = t.cfg.smooth_motion && ride.is_none() && t.mirrored.is_none() && !crossed;
-            t.stride = smooth.then(|| Stride {
+            t.stride = smooth.then_some(Stride {
                 from: before,
                 to: shown.position,
                 seconds,

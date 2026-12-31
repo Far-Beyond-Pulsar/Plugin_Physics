@@ -213,7 +213,6 @@ fn file_edges(
 /// selected object.
 fn drawn<C: Component>(world: &World, all: bool) -> impl Iterator<Item = (Entity, &C)> {
     enabled_components::<C>(world)
-        .into_iter()
         .filter(move |&(_, owner, _)| {
             (all || world.get::<Selected>(owner).is_some()) && is_shown(world, owner)
         })

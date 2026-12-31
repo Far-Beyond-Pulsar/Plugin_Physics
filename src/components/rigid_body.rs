@@ -21,7 +21,6 @@ use pulsar_world_registry::pulsar_scene_model::{
     ComponentOwner, SceneWorldExt, Transform, TransformValue,
 };
 use rapier3d::prelude::*;
-use serde::{Deserialize, Serialize};
 
 use crate::apart::Apart;
 use crate::asked::Asked;
