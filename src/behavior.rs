@@ -31,6 +31,7 @@
 
 use std::any::Any;
 use std::collections::{HashMap, HashSet};
+use std::sync::Once;
 
 use pulsar_events::contacts::ContactChange;
 use pulsar_scenedb::{component_id, Component, ComponentId, Entity, World};
@@ -41,6 +42,7 @@ use pulsar_world_registry::pulsar_scene_model::{
 
 use crate::apart::{Apart, Places};
 use crate::ground::Ride;
+use crate::hierarchy::placed_finitely;
 use crate::math::StableMap;
 use crate::physics_events::EventSpec;
 use crate::sim::Sim;
@@ -261,6 +263,28 @@ pub struct Rows<C> {
     pub replace: bool,
     pub upsert: Vec<Row<C>>,
     pub remove: Vec<Entity>,
+}
+
+impl<C> Rows<C> {
+    /// Leave out the rows whose object, or something above it, has a
+    /// `Transform` that is not finite. What the simulation already has of them
+    /// stays as it was; what it does not have yet waits until the object is
+    /// moved to a place.
+    pub fn reject_unplaceable(&mut self, world: &World) {
+        self.upsert.retain(|row| {
+            let placed = placed_finitely(world, row.owner);
+            if !placed {
+                static SAID: Once = Once::new();
+                SAID.call_once(|| {
+                    tracing::warn!(
+                        object = row.owner.bits(),
+                        "physics ignores a Transform that is not finite"
+                    );
+                });
+            }
+            placed
+        });
+    }
 }
 
 fn row_of<T>(
