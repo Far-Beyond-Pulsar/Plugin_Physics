@@ -80,7 +80,10 @@ use pulsar_solids::loose::PlacedLoose;
 use pulsar_solids::{PlacedSource, Placement};
 use pulsar_treads::soft::SoftGrounds;
 use pulsar_world_registry::pulsar_scene_model::components::Parent;
+use pulsar_world_registry::pulsar_scene_model::frames::RigidFrame;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
+use pulsar_world_registry::pulsar_scene_model::motion::Mirrored;
+use pulsar_world_registry::pulsar_scene_model::piloted::Piloted;
 use pulsar_world_registry::pulsar_scene_model::{
     ComponentOwner, SceneWorldExt as _, Transform, TransformValue,
 };
@@ -90,7 +93,7 @@ use crate::apart::Places;
 use crate::behavior::{behaviors, Output, Part, PhysEvent, Riding, Touched, WriteCtx};
 use crate::components::{CharacterControllerComponent, PhysicsGridComponent, RigidBodyComponent};
 use crate::floating::Floating;
-use crate::ground::{Arrivals, Coming, Ride, Sources};
+use crate::ground::{Arrivals, Coming, GroundFrame, Ride, Sources};
 use crate::groups::Layers;
 use crate::handle::Handle;
 use crate::hierarchy::{goes_with_ground, has_body, walks, Followers};
@@ -664,8 +667,19 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     show_solids(world, session);
     // In this order: what broke off the ground is told of once that is.
     let solids = pulsar_solids::sources(world);
+    let mut coming = session.coming.of(&solids);
+    let grounds = coming.grounds(&solids).into_iter();
+    let is_in_frame = |ground| {
+        let mut around = std::iter::successors(Some(ground), |&at| world.parent_of(at));
+        around.any(|at| world.get::<RigidFrame>(at).is_some())
+    };
+    let frame = |ground| GroundFrame {
+        id: crate::grids::frame_id(world.stable_id_of(ground).unwrap_or_default()),
+        is_rigid: is_in_frame(ground),
+    };
+    coming.frames = grounds.map(|ground| (ground, frame(ground))).collect();
     let around = Around {
-        coming: session.coming.of(&solids),
+        coming,
         solids,
         loose: pulsar_solids::loose::sources(world),
         gravity,
@@ -1028,7 +1042,7 @@ impl OnTheWay {
 /// What was `moved` since the last frame was put somewhere on the ground as it
 /// was then. Where that pulls it, it goes along from now on, not only once the
 /// simulation has it: ground may go far in a frame. Returns where on the ground
-/// each was put.
+/// each was put. What another machine moves is put on it as it is now.
 fn go_along_at_once(
     world: &mut World,
     streams: &mut Streams,
@@ -1054,15 +1068,18 @@ fn go_along_at_once(
         let Some(at) = world.get::<Transform>(owner).map(|t| t.load()) else {
             continue;
         };
+        let is_along = is_put_along(world, owner);
+        let pull = if is_along { gravity } else { &pull };
         let Some(well) = pull.puller(at.position.into()) else {
             continue;
         };
         let Some((before, now)) = grounds.of(well.object).filter(|(was, is)| was != is) else {
             continue;
         };
+        let ground = if is_along { now } else { before };
         let ride = Ride {
             ground: well.object,
-            at: before.sees(&At::of(&at).into()),
+            at: ground.sees(&At::of(&at).into()),
         };
         placed.insert(owner, Some(ride));
         let turns = !walks(world, owner);
@@ -1071,6 +1088,15 @@ fn go_along_at_once(
         streams.rides.insert(owner, riding);
     }
     placed
+}
+
+/// Whether the network puts `object` where its ground is, before physics runs: on
+/// a player's machine, until they walk by themselves.
+fn is_put_along(world: &World, object: Entity) -> bool {
+    let mirrored = world.get::<Mirrored>(object);
+    let piloted = world.get::<Piloted>(object);
+    mirrored.is_some_and(|mirrored| mirrored.goes_along)
+        || piloted.is_some_and(|piloted| piloted.is_ahead() && !piloted.walks())
 }
 
 /// Writes where `owner` is on its ground, which is at `ground`. False if it is
