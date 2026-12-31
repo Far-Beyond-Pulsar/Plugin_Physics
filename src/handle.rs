@@ -1,13 +1,15 @@
 //! The simulated scene as others reach it ([`physics_api::world::Physics`]):
 //! the last snapshot to ask, and a queue of pushes for the next run.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, RwLock};
 
 use glam::Vec3;
 use physics_api::world::{Blast, Bulk, Filter, Found, Hit, LayerMask, Physics, Placed, Push, Ray};
 use pulsar_scenedb::Entity;
 
+use crate::behavior::PhysEvent;
+use crate::components::{TRIGGER_ENTER, TRIGGER_EXIT};
 use crate::groups::Layers;
 use crate::pushes::{Asked, Pushed};
 use crate::queries::Snapshot;
@@ -25,6 +27,8 @@ pub struct Handle {
     pushes: Mutex<Vec<Asked>>,
     /// Layer names that were warned about.
     unknown: Mutex<HashSet<String>>,
+    /// Who is in the triggers, as the events said.
+    inside: Mutex<Inside>,
 }
 
 macro_rules! held {
@@ -36,6 +40,11 @@ macro_rules! held {
 impl Handle {
     pub fn show(&self, snapshot: Arc<Snapshot>) {
         *held!(self.snapshot.write()) = snapshot;
+    }
+
+    /// Keep count of who entered and left a trigger.
+    pub fn note(&self, events: &[PhysEvent]) {
+        held!(self.inside.lock()).note(events);
     }
 
     pub fn set_layers(&self, layers: Layers) {
@@ -56,6 +65,48 @@ impl Handle {
         if pushes.len() < MAX_PUSHES {
             pushes.push(asked);
         }
+    }
+}
+
+/// Who is in each object's triggers, and by how many pairs of colliders.
+#[derive(Default)]
+struct Inside(HashMap<Entity, HashMap<Entity, u32>>);
+
+impl Inside {
+    fn note(&mut self, events: &[PhysEvent]) {
+        for event in events {
+            let Some(other) = event.other else {
+                continue;
+            };
+            if event.spec == TRIGGER_ENTER {
+                *self
+                    .0
+                    .entry(event.owner)
+                    .or_default()
+                    .entry(other)
+                    .or_default() += 1;
+            } else if event.spec == TRIGGER_EXIT {
+                let Some(visitors) = self.0.get_mut(&event.owner) else {
+                    continue;
+                };
+                if let Some(pairs) = visitors.get_mut(&other) {
+                    *pairs -= 1;
+                    if *pairs == 0 {
+                        visitors.remove(&other);
+                    }
+                }
+                if visitors.is_empty() {
+                    self.0.remove(&event.owner);
+                }
+            }
+        }
+    }
+
+    fn of(&self, object: Entity) -> Vec<Entity> {
+        let visitors = self.0.get(&object).into_iter().flat_map(HashMap::keys);
+        let mut visitors: Vec<Entity> = visitors.copied().collect();
+        visitors.sort_unstable_by_key(|visitor| visitor.bits());
+        visitors
     }
 }
 
@@ -95,6 +146,10 @@ impl Physics for Handle {
 
     fn bulk(&self, object: Entity) -> Option<Bulk> {
         held!(self.snapshot.read()).bulk(object)
+    }
+
+    fn inside(&self, object: Entity) -> Vec<Entity> {
+        held!(self.inside.lock()).of(object)
     }
 
     fn push(&self, push: Push) {
