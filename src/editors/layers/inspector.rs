@@ -14,7 +14,7 @@ use crate::assets::{auto_color, hex_color, parse_hex_color};
 use crate::editors::common::chrome::{
     caption, color_of, empty_message, panel_header, section, swatch, MONO,
 };
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 use super::state::{duplicate_layer, move_layer, remove_layer, Doc, Sel};
 

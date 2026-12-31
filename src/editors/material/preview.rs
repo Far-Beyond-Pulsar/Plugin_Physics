@@ -16,7 +16,7 @@ use crate::assets::material::{
 };
 use crate::editors::common::chrome::{caption, panel_header, MONO};
 use crate::editors::common::document::Document;
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 use super::charts::{BouncePlot, SlopePlot, PLOT_BOTTOM, PLOT_LEFT, PLOT_RIGHT, PLOT_TOP};
 use crate::editors::common::paint::ChartColors;

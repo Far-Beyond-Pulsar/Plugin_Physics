@@ -26,8 +26,8 @@ use crate::assets::material::PhysicsMaterial;
 use crate::assets::Severity;
 use crate::editors::common::chrome::{color_of, swatch, toolbar_divider};
 use crate::editors::common::document::Document;
-use crate::editors::common::panel::{build_workspace, Dock, Layout};
 use crate::editors::common::toolbar::{document_controls, file_banners, status_tag};
+use ui_asset_editor::panel::{build_workspace, Dock, Layout};
 
 use interaction::{InteractionPanel, MassPanel};
 use presets::PresetsPanel;

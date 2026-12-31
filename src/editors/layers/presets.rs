@@ -7,7 +7,7 @@ use ui::{h_flex, v_flex, ActiveTheme, IconName, Sizable, StyledExt};
 
 use crate::assets::layers::{LayerPreset, PRESETS};
 use crate::editors::common::chrome::{color_of, panel_header, swatch};
-use crate::editors::common::panel::dock_panel;
+use ui_asset_editor::panel::dock_panel;
 
 use super::state::{Doc, Sel};
 
