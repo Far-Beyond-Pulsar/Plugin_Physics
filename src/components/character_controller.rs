@@ -2708,7 +2708,7 @@ mod tests {
             if late.len() > 30 {
                 if let Some((number, stand)) = late.pop_front().flatten() {
                     let corrected = here.piloted.answer(number, stand);
-                    let expected = tick < 120 || tick >= SHOVED;
+                    let expected = !(120..SHOVED).contains(&tick);
                     assert!(!corrected || expected, "set back in tick {tick}");
                     corrections += u32::from(corrected);
                 }
