@@ -10,10 +10,11 @@
 //! In an event that a player called on the server, rays, sweeps and overlaps
 //! find others where that player saw them ([`Filter::as_seen`]).
 
-use glam::Vec3;
+use glam::{DVec3, Vec3};
 use physics_api::world::{self, Blast, Filter, Found, Hit, Physics, Placed, Ray, Shape};
 use pulsar_scenedb::Entity;
 use pulsar_script_vm::{Host, NativeBuilder, NativeFn, Obj};
+use pulsar_solids::Passage;
 
 use crate::components;
 use crate::math::At;
@@ -23,6 +24,7 @@ pub fn all() -> Vec<NativeFn> {
     vec![
         raycast(),
         raycast_all(),
+        raycast_through_openings(),
         sweep_sphere(),
         overlap_sphere(),
         overlap_box(),
@@ -127,6 +129,68 @@ fn raycast() -> NativeFn {
                 physics.raycast(&ray, filter)
             });
             hit_outputs(hit, end.0, ray.length.into())
+        },
+    )
+}
+
+/// The first thing on the line of `length` metres from `start` along the unit
+/// `direction` that goes on through `passages`, and where the line ends. The
+/// distance is along all of it.
+fn first_through(
+    physics: &dyn Physics,
+    filter: &Filter,
+    passages: &[Passage],
+    (start, direction, length): (DVec3, Vec3, f32),
+) -> (Option<Hit>, DVec3) {
+    /// Metres before an opening at which a ray ends: a wall that carries the
+    /// opening is behind it, not in it.
+    const BEFORE_OPENING: f32 = 1.0e-3;
+    let mut end = start;
+    for leg in pulsar_solids::legs(passages, start, direction) {
+        let left = length - leg.start;
+        if left <= 0.0 {
+            break;
+        }
+        end = leg.origin + leg.direction.as_dvec3() * f64::from(left);
+        let reach = left.min(leg.length - BEFORE_OPENING);
+        if reach <= 0.0 {
+            continue;
+        }
+        let ray = Ray::new(leg.origin, leg.direction, reach);
+        if let Some(hit) = physics.raycast(&ray, filter) {
+            let distance = leg.start + hit.distance;
+            return (Some(Hit { distance, ..hit }), end);
+        }
+    }
+    (None, end)
+}
+
+fn raycast_through_openings() -> NativeFn {
+    node(
+        "physics::raycast_through_openings",
+        "Raycast Through Openings",
+        "`Raycast` for what one sees through a portal: the line goes in at an \
+         opening, comes out of the one it leads to and goes on there, for as long \
+         as from `start` to `end` in all. `point` and `normal` are where the hit \
+         object stands, on the far side, and `distance` is along the whole line.",
+    )
+    .attr("outputs", "hit,object,point,normal,distance,surface")
+    .params(["start", "end", "layers", "ignore"])
+    .side_effect_free()
+    .build(
+        |host: &mut Host, start: Obj<Vec3>, end: Obj<Vec3>, layers: String, ignore: Entity| {
+            let line = end.0 - start.0;
+            let Some(direction) = line.try_normalize() else {
+                return hit_outputs(None, end.0, 0.0);
+            };
+            let passages = pulsar_solids::passages(host.world());
+            let line = (start.0.as_dvec3(), direction, line.length());
+            let (hit, reached) = find(host, &layers, ignore, |physics, filter| {
+                let (hit, reached) = first_through(physics, filter, &passages, line);
+                (hit, Some(reached))
+            });
+            let reached = reached.map_or(end.0, |reached| reached.as_vec3());
+            hit_outputs(hit, reached, line.2.into())
         },
     )
 }
