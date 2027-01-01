@@ -208,8 +208,6 @@ impl PhysicsPlugin {
 }
 
 #[cfg(feature = "editor")]
-impl EditorPluginStatusbar for PhysicsPlugin {}
-#[cfg(feature = "editor")]
 impl EditorPluginAi for PhysicsPlugin {}
 #[cfg(feature = "editor")]
 impl EditorPluginComponents for PhysicsPlugin {
