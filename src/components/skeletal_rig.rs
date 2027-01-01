@@ -212,13 +212,16 @@ fn load_asset(mesh_id: &str) -> Option<SkeletalPhysicsAsset> {
             if !cache.rescanning {
                 cache.rescanning = true;
                 drop(cache);
+                let scanning = editor_task_queue::OnDrop::new(|| {
+                    if let Ok(mut cache) = ASSETS.lock() {
+                        cache.rescanning = false;
+                    }
+                });
                 editor_task_queue::global().submit(
                     TaskDescription::new("Read physics assets", "physics", TaskDuration::Short),
                     move |_| {
                         scan_into_cache(root);
-                        if let Ok(mut cache) = ASSETS.lock() {
-                            cache.rescanning = false;
-                        }
+                        drop(scanning);
                         Ok::<(), String>(())
                     },
                 );
