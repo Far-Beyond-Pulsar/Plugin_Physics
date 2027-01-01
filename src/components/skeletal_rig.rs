@@ -24,7 +24,7 @@ use rapier3d::prelude::*;
 
 use crate::assets::material::SurfaceType;
 use crate::behavior::{read_rows_with, Output, Part, PhysicsBehavior, Touched, WriteCtx};
-use crate::components::ragdoll::{self, RagdollComponent};
+use crate::components::ragdoll::{self, RagdollComponent, SavedBone};
 use crate::groups::DEFAULT_LAYER;
 use crate::math::{pose, vector, At, StableMap};
 use crate::sim::Sim;
@@ -261,6 +261,10 @@ struct TrackedRig {
     previous: Option<(f64, At, Vec<[[f32; 4]; 4]>)>,
     /// Where the ragdoll was last said to be.
     reported: Option<glam::DVec3>,
+    /// A loaded pose its bodies are still to be given.
+    saved: Option<Vec<SavedBone>>,
+    /// Whether how it lies has been said since its bodies were made.
+    told: bool,
 }
 
 impl TrackedRig {
@@ -308,6 +312,16 @@ struct State {
     released: Vec<(Entity, bool)>,
     /// The seconds simulated so far.
     clock: f64,
+    /// Loaded poses that no rig has taken yet, by object.
+    loaded: StableMap<Entity, Vec<SavedBone>>,
+}
+
+/// Have `owner`'s ragdoll lie and move as a saved game left it, once it has
+/// bodies ([`follow_ragdolls`] or the rig's first rows).
+pub(crate) fn lay_as_saved(sim: &mut Sim, owner: Entity, pose: Vec<SavedBone>) {
+    sim.with_state::<State, _>(|state, _| {
+        state.loaded.insert(owner, pose);
+    });
 }
 
 fn apply(sim: &mut Sim, part: Part) {
@@ -371,6 +385,8 @@ fn apply_rows(sim: &mut Sim, rows: RigRows, ragdolls: &StableMap<Entity, ragdoll
                     seen: state.clock,
                     previous: None,
                     reported: None,
+                    saved: state.loaded.remove(&row.owner),
+                    told: false,
                 };
                 if rig.ragdoll.is_some_and(|settings| !settings.ragdoll) {
                     rig.phase = Phase::Off;
@@ -526,6 +542,70 @@ fn motion_of(authored: SkeletalMotion, full_body: bool) -> SkeletalMotion {
     }
 }
 
+/// Give `rig`'s dynamic bodies the places and speeds of a saved pose.
+fn lay(sim: &mut Sim, rig: &TrackedRig, saved: &[SavedBone]) {
+    let Some(asset) = &rig.asset else {
+        return;
+    };
+    for bone in saved {
+        let dynamic = asset.bodies.iter().any(|body| {
+            body.bone_id == bone.bone
+                && motion_of(body.motion, rig.full_body()) == SkeletalMotion::Dynamic
+        });
+        let Some(&handle) = rig.bodies.get(&bone.bone).filter(|_| dynamic) else {
+            continue;
+        };
+        let numbers = bone
+            .position
+            .iter()
+            .chain(&bone.rotation)
+            .chain(&bone.linear_velocity)
+            .chain(&bone.angular_velocity);
+        let [x, y, z, w] = bone.rotation;
+        let rotation = Rotation::from_xyzw(x, y, z, w);
+        if !numbers.into_iter().all(|value| value.is_finite()) || rotation.length_squared() < 0.5 {
+            continue;
+        }
+        let local = Pose::from_parts(vector(bone.position), rotation.normalize());
+        sim.put(handle, &rig.root.then(&local));
+        if let Some(body) = sim.bodies.get_mut(handle) {
+            let group = Group::of(body.user_data);
+            let turn = rig.root.rotation;
+            let linear = turn * vector(bone.linear_velocity);
+            let angular = turn * vector(bone.angular_velocity);
+            body.set_linvel(sim.space.into_axes(group, linear), true);
+            body.set_angvel(sim.space.into_axes(group, angular), true);
+        }
+    }
+}
+
+/// How `rig`'s dynamic bodies lie and move, in its object's axes.
+fn as_saved(sim: &Sim, rig: &TrackedRig) -> Vec<SavedBone> {
+    let turn = rig.root.rotation.inverse();
+    lying(sim, rig)
+        .into_iter()
+        .filter_map(|(slot, at)| {
+            let bone = rig.bone_ids.get(slot)?;
+            let body = sim.bodies.get(*rig.bodies.get(bone)?)?;
+            let group = Group::of(body.user_data);
+            let local = match at {
+                Lying::World(at) => rig.root.sees(&at),
+                Lying::Seated(local) => local,
+            };
+            let linear = turn * sim.space.out_axes(group, body.linvel());
+            let angular = turn * sim.space.out_axes(group, body.angvel());
+            let (p, q) = (local.translation, local.rotation);
+            Some(SavedBone {
+                bone: bone.clone(),
+                position: [p.x, p.y, p.z],
+                rotation: [q.x, q.y, q.z, q.w],
+                linear_velocity: [linear.x, linear.y, linear.z],
+                angular_velocity: [angular.x, angular.y, angular.z],
+            })
+        })
+        .collect()
+}
+
 /// The bodies and joints of `rig`, at `bone_pose`.
 fn create_rig(sim: &mut Sim, rig: &mut TrackedRig, bone_pose: &[[[f32; 4]; 4]]) {
     let Some(asset) = rig.asset.clone() else {
@@ -614,6 +694,10 @@ fn create_rig(sim: &mut Sim, rig: &mut TrackedRig, bone_pose: &[[[f32; 4]; 4]]) 
 
     if !rig.colliders.is_empty() {
         *sim.bone_owners.entry(rig.owner).or_insert(0) += 1;
+    }
+    rig.told = false;
+    if let Some(saved) = rig.saved.take() {
+        lay(sim, rig, &saved);
     }
 
     for cfg in &asset.constraints {
@@ -741,6 +825,8 @@ struct RigOutput {
     released: Vec<(Entity, bool)>,
     /// Where each `RagdollComponent`'s ragdoll is now.
     lying: Vec<(Entity, [f64; 3])>,
+    /// How each ragdoll that moved lies, for a save.
+    poses_to_keep: Vec<(Entity, Vec<SavedBone>)>,
 }
 
 /// The bones `rig`'s dynamic bodies are at, as skeleton bone indices.
@@ -888,7 +974,16 @@ pub(crate) fn follow_ragdolls(sim: &mut Sim, ragdolls: &StableMap<Entity, ragdol
         let clock = state.clock;
         for (&instance, rig) in &mut state.rigs {
             let asked = ragdolls.get(&rig.owner).copied();
+            if let Some(saved) = state.loaded.remove(&rig.owner) {
+                rig.saved = Some(saved);
+            }
             if rig.ragdoll == asked {
+                // It has bodies already; else they take it when made.
+                if matches!(rig.phase, Phase::Simulated) {
+                    if let Some(saved) = rig.saved.take() {
+                        lay(sim, rig, &saved);
+                    }
+                }
                 continue;
             }
             let get_up = asked.map_or(0.0, |settings| settings.get_up);
@@ -897,6 +992,9 @@ pub(crate) fn follow_ragdolls(sim: &mut Sim, ragdolls: &StableMap<Entity, ragdol
                 let full_body = asked.is_some_and(|settings| settings.full_body);
                 if simulated && rig.full_body() == full_body {
                     rig.ragdoll = asked;
+                    if let Some(saved) = rig.saved.take() {
+                        lay(sim, rig, &saved);
+                    }
                     continue;
                 }
                 let start = shown_pose(sim, rig, get_up);
@@ -904,8 +1002,9 @@ pub(crate) fn follow_ragdolls(sim: &mut Sim, ragdolls: &StableMap<Entity, ragdol
                 remove_bodies(sim, rig);
                 rig.ragdoll = asked;
                 rig.phase = Phase::Simulated;
+                let loaded = rig.saved.is_some();
                 create_rig(sim, rig, &start);
-                if was_off {
+                if was_off && !loaded {
                     carry_speed(sim, rig, clock);
                 }
                 rig.previous = None;
@@ -940,6 +1039,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
         poses: Vec::new(),
         released: Vec::new(),
         lying: Vec::new(),
+        poses_to_keep: Vec::new(),
     };
     sim.with_state::<State, _>(|state, sim| {
         state.clock += f64::from(seconds);
@@ -963,6 +1063,19 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                                 rig.reported = Some(at);
                                 batch.lying.push((settings.instance, at.to_array()));
                             }
+                        }
+                    }
+                    if let Some(settings) = rig.ragdoll.filter(|settings| settings.ragdoll) {
+                        let awake = rig.bodies.values().any(|&handle| {
+                            sim.bodies
+                                .get(handle)
+                                .is_some_and(|body| !body.is_sleeping())
+                        });
+                        if awake || !rig.told {
+                            rig.told = true;
+                            batch
+                                .poses_to_keep
+                                .push((settings.instance, as_saved(sim, rig)));
                         }
                     }
                     blended(rig, &bones, rig.weight())
@@ -1024,6 +1137,13 @@ fn write_back(world: &mut World, part: Part, ctx: &mut WriteCtx) {
             continue;
         };
         held.lying_at = Some(at);
+        ctx.wrote_component(ragdoll::BEHAVIOR, instance);
+    }
+    for (instance, pose) in batch.poses_to_keep {
+        let Some(mut held) = world.get_mut::<RagdollComponent>(instance) else {
+            continue;
+        };
+        held.live = Some(pose);
         ctx.wrote_component(ragdoll::BEHAVIOR, instance);
     }
 }
@@ -1168,6 +1288,71 @@ mod planet_tests {
 
     fn translation(matrix: &[[f32; 4]; 4]) -> Vec3 {
         Mat4::from_cols_array_2d(matrix).w_axis.truncate()
+    }
+
+    /// A ragdoll saved in the air lies and moves as it did in a new simulation.
+    #[test]
+    fn a_loaded_ragdoll_goes_on_from_the_saved_pose() {
+        let mut world = World::new();
+        let (owner, instance, component) = (world.spawn(), world.spawn(), world.spawn());
+        let ids = ["pelvis".to_owned(), "chest".to_owned()];
+        let asset = SkeletalPhysicsAsset {
+            bodies: ids
+                .iter()
+                .map(|id| SkeletalBody {
+                    bone_id: id.clone(),
+                    shape: SkeletalShape::Sphere,
+                    dimensions: [BONE as f32, 0.0, 0.0],
+                    mass: 5.0,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let animated =
+            [0.0, 0.5].map(|x| Mat4::from_translation(Vec3::new(x, 0.0, 0.0)).to_cols_array_2d());
+        let rows = || RigRows {
+            of_mesh: true,
+            replace: false,
+            upsert: vec![RigRow {
+                instance,
+                owner,
+                moved: true,
+                transform: TransformValue::default(),
+                root_scale: [1.0; 3],
+                asset: Some(asset.clone()),
+                bone_ids: ids.to_vec(),
+                bone_pose: animated.to_vec(),
+            }],
+            remove: Vec::new(),
+        };
+        let mut ragdolls = StableMap::default();
+        ragdolls.insert(owner, settings(component, true));
+
+        let mut first = Sim::with_gravity([0.0, -9.81, 0.0]);
+        apply_rows(&mut first, rows(), &ragdolls);
+        run(&mut first, 0.5);
+        let saved =
+            first.with_state::<State, _>(|state, sim| as_saved(sim, &state.rigs[&instance]));
+        assert_eq!(saved.len(), 2);
+        assert!(
+            saved.iter().all(|bone| bone.position[1] < -0.5),
+            "{saved:?}"
+        );
+        assert!(saved.iter().all(|bone| bone.linear_velocity[1] < -2.0));
+
+        let mut second = Sim::with_gravity([0.0, -9.81, 0.0]);
+        lay_as_saved(&mut second, owner, saved.clone());
+        apply_rows(&mut second, rows(), &ragdolls);
+        let loaded =
+            second.with_state::<State, _>(|state, sim| as_saved(sim, &state.rigs[&instance]));
+        for (was, is) in saved.iter().zip(&loaded) {
+            assert_eq!(was.bone, is.bone);
+            let apart = Vec3::from(was.position).distance(Vec3::from(is.position));
+            assert!(apart < 1.0e-3, "{apart}");
+            let speed = Vec3::from(was.linear_velocity).distance(Vec3::from(is.linear_velocity));
+            assert!(speed < 1.0e-3, "{speed}");
+        }
     }
 
     /// On the side of a planet, where down is toward -x.

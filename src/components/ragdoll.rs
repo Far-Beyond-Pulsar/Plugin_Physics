@@ -10,6 +10,7 @@ use engine_class_derive::{engine_class, world_component};
 use glam::Vec3;
 use pulsar_scenedb::{component_id, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::{ComponentOwner, Transform};
+use serde::{Deserialize, Serialize};
 
 use crate::behavior::{read_rows, Part, PhysicsBehavior, Rows, Touched};
 use crate::math::StableMap;
@@ -21,7 +22,27 @@ pub const RAGDOLL_CLASS_NAME: &str = "RagdollComponent";
 /// The behavior's name, which its own write-backs are noted under.
 pub(crate) const BEHAVIOR: &str = "ragdoll";
 
-#[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
+/// One simulated bone of a ragdoll, in its object's axes, as a saved game
+/// holds it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedBone {
+    /// The bone's name in the physics asset.
+    pub bone: String,
+    pub position: [f32; 3],
+    /// A quaternion, x, y, z, w.
+    pub rotation: [f32; 4],
+    pub linear_velocity: [f32; 3],
+    pub angular_velocity: [f32; 3],
+}
+
+#[engine_class(
+    version = 2,
+    category = "Physics",
+    clone,
+    debug,
+    serialize,
+    deserialize
+)]
 #[category("Ragdoll", category_color = "#FF6B6B")]
 #[serde(default)]
 pub struct RagdollComponent {
@@ -41,6 +62,18 @@ pub struct RagdollComponent {
     /// it is turned off. 0 snaps.
     #[property(min = 0.0, max = 10.0, step = 0.05, category = "Ragdoll")]
     pub get_up_seconds: f32,
+    /// How the ragdoll lay and moved when the game was saved. Written right
+    /// before a save (`keep_poses`) and taken by the rig when the component
+    /// is loaded.
+    #[doc(hidden)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[added(in = 2)]
+    pub pose: Option<Vec<SavedBone>>,
+    /// What the running simulation last said the pose is. Only the
+    /// simulation writes it.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub live: Option<Vec<SavedBone>>,
     /// Where the ragdoll's first body last was, in the world. Only the
     /// simulation writes it.
     #[doc(hidden)]
@@ -55,6 +88,8 @@ impl Default for RagdollComponent {
             blend_weight: 1.0,
             full_body: true,
             get_up_seconds: 0.4,
+            pose: None,
+            live: None,
             lying_at: None,
         }
     }
@@ -91,6 +126,33 @@ impl RagdollComponent {
 // ---------------------------------------------------------------------------
 // Physics behavior
 // ---------------------------------------------------------------------------
+
+/// Put what the simulation knows of each ragdoll into its component, so a save
+/// holds it (`BeforeSaveRegistration`).
+pub(crate) fn keep_poses(world: &mut World) {
+    let stale: Vec<Entity> = world
+        .query::<&RagdollComponent>()
+        .filter(|(_, held)| {
+            if held.ragdoll {
+                held.live.is_some() && held.live != held.pose
+            } else {
+                held.live.is_some() || held.pose.is_some()
+            }
+        })
+        .map(|(instance, _)| instance)
+        .collect();
+    for instance in stale {
+        let Some(mut held) = world.get_mut::<RagdollComponent>(instance) else {
+            continue;
+        };
+        if held.ragdoll {
+            held.pose = held.live.clone();
+        } else {
+            held.pose = None;
+            held.live = None;
+        }
+    }
+}
 
 /// What one object's component asks of its rigs.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -145,6 +207,12 @@ fn apply(sim: &mut Sim, part: Part) {
             state.forget(row.instance);
             let finite = |value: f32, or: f32| if value.is_finite() { value } else { or };
             state.owners.insert(row.instance, row.owner);
+            // A pose the simulation has not written over was loaded.
+            if row.cfg.ragdoll && row.cfg.live.is_none() {
+                if let Some(pose) = &row.cfg.pose {
+                    crate::components::skeletal_rig::lay_as_saved(sim, row.owner, pose.clone());
+                }
+            }
             state.by_owner.insert(
                 row.owner,
                 Settings {
