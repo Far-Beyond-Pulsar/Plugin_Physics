@@ -1,5 +1,5 @@
-//! The "Colliders" tool mode: drag handles that resize the selected object's
-//! `ColliderComponent`s. A drag shows as it goes and is one undo step on
+//! Drag handles that resize the selected object's `ColliderComponent`s, in
+//! Level Edit. A drag shows as it goes and is one undo step on
 //! release; Escape puts the old size back. Away from a handle the pointer does
 //! what it does in Level Edit.
 //!
@@ -363,6 +363,15 @@ pub(crate) struct ColliderMode;
 impl ToolMode for ColliderMode {
     fn id(&self) -> ToolModeId {
         COLLIDER_MODE
+    }
+
+    // Not in the picker: it works on the selection in Level Edit.
+    fn listed(&self) -> bool {
+        false
+    }
+
+    fn applies_to_selection(&self, state: &LevelEditorState) -> bool {
+        !selected(state).is_empty()
     }
 
     fn label(&self) -> String {
