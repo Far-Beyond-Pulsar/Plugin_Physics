@@ -287,6 +287,61 @@ fn a_parent_at_rest_sends_nothing() {
     assert_eq!(moves.carriers.len(), 1);
 }
 
+/// What moves others is looked at when something happens to it, and only then.
+#[test]
+fn a_carrier_nothing_happens_to_is_not_looked_at() {
+    let mut level = Level::new();
+    let parents: Vec<Entity> = (0..3)
+        .map(|i| {
+            let parent = level.object([f64::from(i) * 10.0, 0.0, 0.0]);
+            slab(&mut level, parent, [0.0, 1.0, 0.0]);
+            parent
+        })
+        .collect();
+    level.run(0.1);
+    for &parent in &parents {
+        put(&mut level, parent, |at| at.position[2] = 20.0);
+    }
+    level.run(0.1);
+    let hierarchy = level
+        .world
+        .extension::<std::sync::Mutex<crate::hierarchy::Hierarchy>>();
+    let looked = || hierarchy.lock().unwrap().looked;
+
+    let before = looked();
+    level.run(0.5);
+    assert_eq!(looked(), before, "nothing happened");
+
+    put(&mut level, parents[0], |at| at.position[2] = 30.0);
+    level.run(0.1);
+    assert_eq!(looked(), before + 1, "the one that moved");
+    stands(&level, 0.0, 30.0, 1.0);
+
+    // One that gets a body goes with that, and is no carrier any more.
+    let body = RigidBodyComponent {
+        body_type: BodyType::Kinematic,
+        ..RigidBodyComponent::default()
+    };
+    let body = level.attach(parents[1], body);
+    level.run(0.1);
+    assert_eq!(looked(), before + 2);
+    put(&mut level, parents[1], |at| at.position[2] = 40.0);
+    level.run(0.1);
+    assert_eq!(looked(), before + 2, "its body takes it");
+    stands(&level, 10.0, 40.0, 1.0);
+
+    // Switched off, it is one that something moves again.
+    level
+        .world
+        .get_mut::<RigidBodyComponent>(body)
+        .unwrap()
+        .enabled = false;
+    level.run(0.1);
+    put(&mut level, parents[1], |at| at.position[2] = 50.0);
+    level.run(0.1);
+    stands(&level, 10.0, 50.0, 1.0);
+}
+
 /// What a character carries is part of it: it is not in its own way.
 #[test]
 fn a_character_is_not_in_the_way_of_what_it_carries() {
