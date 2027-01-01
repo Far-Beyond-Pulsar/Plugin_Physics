@@ -16,6 +16,10 @@ Physics.Banner.StartOver: Recommencer
 Physics.Banner.SaveFailed: "Enregistrement impossible : %{error}"
 Physics.Banner.Repaired: "Réparé au chargement : %{notes}"
 Physics.Banner.Dismiss: Ignorer
+Physics.Banner.ChangedOnDisk: "Le fichier a changé sur le disque depuis son ouverture. Rien n'a été enregistré."
+Physics.Banner.KeepMine: "Garder les miennes"
+Physics.Banner.LoadTheirs: "Charger les autres"
+Physics.Banner.CancelSave: "Annuler"
 Physics.Edit.StartOver: Recommencer
 Physics.Count.Issues: "%{count} problèmes"
 Physics.Count.Notes: "%{count} remarques"

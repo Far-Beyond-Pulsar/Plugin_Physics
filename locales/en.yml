@@ -16,6 +16,10 @@ Physics.Banner.StartOver: Start over
 Physics.Banner.SaveFailed: "Couldn't save: %{error}"
 Physics.Banner.Repaired: "Repaired while loading: %{notes}"
 Physics.Banner.Dismiss: Dismiss
+Physics.Banner.ChangedOnDisk: "The file changed on disk since it was opened. Nothing was saved."
+Physics.Banner.KeepMine: "Keep mine"
+Physics.Banner.LoadTheirs: "Load theirs"
+Physics.Banner.CancelSave: "Cancel"
 Physics.Edit.StartOver: Start over
 Physics.Count.Issues: "%{count} issues"
 Physics.Count.Notes: "%{count} notes"

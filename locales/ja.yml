@@ -16,6 +16,10 @@ Physics.Banner.StartOver: 最初からやり直す
 Physics.Banner.SaveFailed: "保存できませんでした: %{error}"
 Physics.Banner.Repaired: "読み込み時に修復しました: %{notes}"
 Physics.Banner.Dismiss: 閉じる
+Physics.Banner.ChangedOnDisk: "開いた後にファイルがディスク上で変更されました。何も保存されていません。"
+Physics.Banner.KeepMine: "自分の変更を保持"
+Physics.Banner.LoadTheirs: "相手の変更を読み込む"
+Physics.Banner.CancelSave: "キャンセル"
 Physics.Edit.StartOver: 最初からやり直す
 Physics.Count.Issues: 問題 %{count} 件
 Physics.Count.Notes: メモ %{count} 件
