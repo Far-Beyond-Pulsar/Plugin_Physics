@@ -110,6 +110,11 @@ pub struct Arrivals {
     pub spaces: Vec<(Entity, Placement)>,
     /// The frames of the objects that take ground along.
     pub frames: HashMap<Entity, GroundFrame>,
+    /// Where each source's blocks were when this was made
+    /// ([`SolidSource::frame`]), by its name and id; nothing for one that has
+    /// none. The simulation runs later and must not ask again: the ground may
+    /// have gone on since, further than the time it is given for the run.
+    pub stand: HashMap<(&'static str, u64), Placement>,
 }
 
 /// How places on ground are said between machines.
@@ -137,8 +142,12 @@ impl Coming {
     pub fn of(&mut self, sources: &Sources) -> Arrivals {
         self.found.clear();
         let mut spaces = Vec::new();
-        for (_, placed) in sources {
+        let mut stand = HashMap::new();
+        for (name, placed) in sources {
             let source = &placed.source;
+            if let Some(frame) = source.frame() {
+                stand.insert((*name, placed.id), frame);
+            }
             self.regions.clear();
             source.all_coming(&mut self.regions);
             let places = self.regions.iter();
@@ -153,6 +162,7 @@ impl Coming {
             places: self.places.clone(),
             spaces,
             frames: HashMap::new(),
+            stand,
         }
     }
 }
@@ -533,7 +543,7 @@ impl Ground {
         let told = |object: &Entity| coming.spaces.iter().any(|(of, _)| of == object);
         self.spaces.retain(|object, _| told(object));
         for (name, placed) in &sources {
-            let frame = placed.source.frame();
+            let frame = coming.stand.get(&(*name, placed.id)).copied();
             let at = frame.unwrap_or(Placement::IDENTITY);
             let known = self
                 .sources
@@ -573,6 +583,17 @@ impl Ground {
                 .iter()
                 .any(|(name, p)| s.name == *name && s.id == p.id)
         });
+    }
+
+    /// Where moving grounds were a tick before they were first shown here
+    /// ([`Motion::came_from`]). Only for a simulation that has not run yet: in
+    /// one that has, what lies on ground is where that is now.
+    pub fn came_from(&mut self, were: &HashMap<Entity, Placement>) {
+        for source in self.sources.values_mut().filter(|source| source.there) {
+            if let Some(&was) = source.object().and_then(|object| were.get(&object)) {
+                source.motion.came_from(was);
+            }
+        }
     }
 
     /// Sends ground that moves on its way for a run that ends `seconds` from
@@ -1889,6 +1910,73 @@ pub(crate) mod tests {
         assert!(at(&sim, waits).y < 1.5);
     }
 
+    /// A simulation that starts with the ground already on its way, as on a
+    /// server that a crate comes to, does not let the ground stand for a run
+    /// while the crate goes on: that left it a tick's way off, 15 m at 900 m/s.
+    #[test]
+    fn what_goes_with_ground_already_in_flight_stays_on_it_from_the_first_run() {
+        const SPEED: f64 = 900.0;
+        let after = |frames: u32| Placement {
+            position: DVec3::new(f64::from(frames) * SPEED / 60.0, 0.0, 0.0),
+            ..Placement::IDENTITY
+        };
+        let floor = Arc::new(Floor::default());
+        floor.0.lock().unwrap().at = after(1);
+        let mut sim = Sim::default();
+        let place = DVec3::new(1.0, 0.25, 1.0);
+        let shape = ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        let there = after(1).to_world(place).as_vec3().to_array();
+        let handle = body(&mut sim, there, [SPEED as f32, 0.0, 0.0], shape);
+        show(&mut sim, &floor);
+        let object = floors_owner().object;
+        sim.ground.came_from(&HashMap::from([(object, after(0))]));
+        let at = Placement {
+            position: place,
+            ..Placement::IDENTITY
+        };
+        sim.owner_body.insert(Entity::DANGLING, handle);
+        let ride = Ride { ground: object, at };
+        sim.placed.insert(Entity::DANGLING, Some(ride));
+        sim.run(Vec::new(), 1.0 / 60.0);
+        let wanted = after(1).to_world(place);
+        let is = sim.at(&sim.bodies[handle]).position;
+        assert!(is.distance(wanted) < 0.5, "at {is}, not {wanted}");
+    }
+
+    /// The simulation runs on its own thread, and the scene may have moved the
+    /// ground again before it does. It goes to where the ground was when it
+    /// was asked, in the time it was given: to where it is by now, what stands
+    /// on it was left a tick's way off when the next run found the ground
+    /// where it already was.
+    #[test]
+    fn ground_goes_where_it_was_when_the_run_was_asked_for() {
+        const SPEED: f64 = 900.0;
+        let after = |frames: u32| Placement {
+            position: DVec3::new(f64::from(frames) * SPEED / 60.0, 0.0, 0.0),
+            ..Placement::IDENTITY
+        };
+        let floor = Arc::new(Floor::default());
+        floor.0.lock().unwrap().at = after(0);
+        let mut sim = Sim::default();
+        show(&mut sim, &floor);
+        let shape = ColliderBuilder::cuboid(0.25, 0.25, 0.25);
+        let handle = body(&mut sim, [1.0, 0.25, 1.0], [0.0; 3], shape);
+        run(&mut sim, 0.5);
+        let place = after(0).to_local(sim.at(&sim.bodies[handle]).position);
+        let sources = sources(&floor);
+        for frame in 1..=30 {
+            floor.0.lock().unwrap().at = after(frame);
+            let coming = Coming::default().of(&sources);
+            // The scene goes on before the simulation gets to it.
+            floor.0.lock().unwrap().at = after(frame + 1);
+            sim.ground.show(sources.clone(), coming);
+            sim.run(Vec::new(), 1.0 / 60.0);
+            let wanted = after(frame).to_world(place);
+            let is = sim.at(&sim.bodies[handle]).position;
+            assert!(is.distance(wanted) < 0.5, "{frame}: at {is}, not {wanted}");
+        }
+    }
+
     /// A tick in which nothing changed hands the last one's places on.
     #[test]
     fn places_are_made_anew_only_when_they_change() {
@@ -2364,7 +2452,9 @@ pub(crate) mod tests {
                     let (id, of) = (id.into(), None);
                     ("floor", PlacedSource { id, of, source })
                 });
-                sim.ground.show(placed.collect(), Arrivals::default());
+                let placed: Sources = placed.collect();
+                let coming = Coming::default().of(&placed);
+                sim.ground.show(placed, coming);
             };
             show(&mut sim, 0.0);
             for i in 0..3000 {

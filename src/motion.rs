@@ -137,6 +137,18 @@ impl Motion {
         })
     }
 
+    /// It was at `was` when the scene was last looked at, and is on its way
+    /// from there: for a simulation that sees it for the first time. Without
+    /// that it would stand in its first run, while what goes with it already
+    /// goes on.
+    pub fn came_from(&mut self, was: Placement) {
+        if !self.new || was == self.next {
+            return;
+        }
+        (self.now, self.told, self.before) = (was, was, was);
+        (self.moves, self.new) = (true, false);
+    }
+
     /// It moves in the scene. If it did before it was seen here, what is put on it
     /// goes as fast as that already.
     pub fn in_flight(&mut self) {

@@ -155,6 +155,8 @@ struct Inbox {
     whole: bool,
     /// Who was put somewhere, and where on moving ground.
     placed: HashMap<Entity, Option<Ride>>,
+    /// Where moving grounds were before a new simulation's first tick.
+    were: HashMap<Entity, Placement>,
     /// Impulses and forces asked for, in order.
     pushes: Vec<Pushed>,
     /// The project's settings, when they changed: how it steps and the
@@ -208,6 +210,7 @@ impl Shared {
         parts: Vec<(usize, Part)>,
         whole: bool,
         placed: HashMap<Entity, Option<Ride>>,
+        were: HashMap<Entity, Placement>,
         around: Around,
         drivers: Vec<Arc<dyn BodyDriver>>,
         dt: f32,
@@ -218,6 +221,7 @@ impl Shared {
             inbox.parts.extend(parts);
             inbox.whole |= whole;
             inbox.placed.extend(placed);
+            inbox.were.extend(were);
             inbox.pushes.extend(pushes);
             inbox.around = Some(around);
             inbox.drivers = Some(drivers);
@@ -267,6 +271,14 @@ struct GroundsBefore {
     at: HashMap<Entity, Placement>,
     /// Those that have moved.
     moving: HashSet<Entity>,
+}
+
+impl GroundsBefore {
+    /// Where those that move were.
+    fn moving(&self) -> HashMap<Entity, Placement> {
+        let moving = self.at.iter().filter(|(at, _)| self.moving.contains(*at));
+        moving.map(|(&object, &at)| (object, at)).collect()
+    }
 }
 
 /// A session's simulation: its thread, mailboxes, the component instances
@@ -387,7 +399,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
     ctx.set_phase("Simulating");
     loop {
         ctx.set_idle(true);
-        let (parts, whole, placed, pushes, around, drivers, changed, dt, handled) = {
+        let (parts, whole, placed, were, pushes, around, drivers, changed, dt, handled) = {
             let mut inbox = lock(&shared.inbox);
             while inbox.parts.is_empty()
                 && inbox.pushes.is_empty()
@@ -415,6 +427,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
                 std::mem::take(&mut inbox.parts),
                 std::mem::take(&mut inbox.whole),
                 std::mem::take(&mut inbox.placed),
+                std::mem::take(&mut inbox.were),
                 std::mem::take(&mut inbox.pushes),
                 inbox.around.take(),
                 inbox.drivers.take(),
@@ -453,6 +466,7 @@ fn simulation_thread(shared: Arc<Shared>, ctx: &TaskContext, mut config: (SimCon
             profiling::profile_scope!("Physics::Frame");
             if let Some(around) = around {
                 sim.ground.show(around.solids, around.coming);
+                sim.ground.came_from(&were);
                 sim.loose.show(around.loose);
                 sim.pull(around.gravity);
                 Floating::show(&mut sim, around.waters);
@@ -753,6 +767,12 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
     if settings.take() {
         lock(&shared.inbox).config = Some(self::settings());
     }
+    // A new simulation has not seen the ground move: without where it was, it
+    // would stand in its first run, and what goes with it would go on alone.
+    let were = before
+        .as_ref()
+        .filter(|_| is_first && delta_seconds > 0.0)
+        .map_or_else(HashMap::new, GroundsBefore::moving);
     // Once it is read where they were put.
     let grounds = OnTheWay::new(before, frames_of(&around.solids));
     let placed = if is_first {
@@ -762,7 +782,15 @@ pub(crate) fn run(ctx: &mut SystemContext<'_>) {
         go_along_at_once(world, streams, &grounds, &around.gravity, &moved)
     };
     let drivers = physics_api::drive::drivers(world);
-    let seq = shared.submit(parts, rescan_all, placed, around, drivers, delta_seconds);
+    let seq = shared.submit(
+        parts,
+        rescan_all,
+        placed,
+        were,
+        around,
+        drivers,
+        delta_seconds,
+    );
     for owner in &moved {
         streams.fences.insert(*owner, seq);
     }

@@ -904,7 +904,7 @@ pub(crate) mod tests {
     };
 
     use super::*;
-    use crate::ground::{Arrivals, GroundFrame};
+    use crate::ground::{Arrivals, Coming, GroundFrame};
 
     pub(crate) const FAR: DVec3 = DVec3::new(3.0e6, -2.0e6, 1.0e6);
     pub(crate) const RADIUS: f32 = 600.0;
@@ -1047,7 +1047,7 @@ pub(crate) mod tests {
         };
         let coming = Arrivals {
             frames: (1..=worlds.len() as u64).map(frame).collect(),
-            ..Default::default()
+            ..Coming::default().of(&sources)
         };
         sim.ground.show(sources, coming);
     }
