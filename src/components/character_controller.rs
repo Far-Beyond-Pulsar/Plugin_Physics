@@ -1739,6 +1739,12 @@ fn walked_through(
     Some((passage, turn))
 }
 
+/// The drift of `t`, x and z as if it stood level ([`Stand::drift`]).
+fn level_drift(t: &Tracked) -> [f32; 2] {
+    let drift = t.stance.inverse() * t.drift;
+    [drift.x, drift.z]
+}
+
 /// Move a piloted controller by the steps it was told, from `position`.
 /// Returns where it is, and how it stood after each step.
 fn follow(
@@ -1796,6 +1802,8 @@ fn follow(
             t.stance = stance;
             pilot.velocity = stand.velocity;
             (t.vertical, t.grounded) = (stand.vertical, stand.grounded);
+            let [x, z] = stand.drift;
+            t.drift = t.stance * Vector::new(x, 0.0, z);
             t.sinks = stand.sinks;
             let height = stand.height.max(2.0 * t.capsule.radius);
             set_capsule(
@@ -1872,6 +1880,7 @@ fn follow(
             stance: (stance != Rotation::IDENTITY).then(|| stance.to_array()),
             velocity: pilot.velocity,
             vertical: t.vertical,
+            drift: level_drift(t),
             grounded: t.grounded,
             height: t.capsule.height,
             sinks: t.sinks,
@@ -1961,6 +1970,9 @@ fn take(
     if step.jump > 0.0 && jumps {
         t.vertical = step.jump;
     }
+    // How up and its momentum were, for one in the air.
+    let airborne = (!t.grounded && !swims).then(|| t.up());
+    let drifted = airborne.map_or(Vector::ZERO, |_| t.drift * STEP_SECONDS);
     let over = |[x, z]: [f32; 2]| Vector::new(x, 0.0, z);
     t.glide = t.stance * over(pilot.velocity);
     pilot.velocity = step.velocity(pilot.velocity, gait);
@@ -1968,22 +1980,36 @@ fn take(
     let rise = if swims { step.swim[1] } else { 0.0 };
     let next = Walk {
         velocity: t.stance * Vector::new(x, rise, z),
-        carried: if again {
-            Vector::ZERO
-        } else {
-            std::mem::replace(carried, Vector::ZERO)
-        },
+        carried: drifted
+            + if again {
+                Vector::ZERO
+            } else {
+                std::mem::replace(carried, Vector::ZERO)
+            },
         ground,
         drawn: t.stance * Vector::from(step.drawn),
         seconds: STEP_SECONDS,
         pushes: !again,
     };
     let stands = walk(sim, t, handle, &position, &next);
+    if t.grounded || swims {
+        t.drift = Vector::ZERO;
+    } else if let Some(from) = airborne.filter(|&from| from != t.up()) {
+        keep_momentum(t, from);
+    }
     if t.slides {
         let glides = t.stance.inverse() * t.glide;
         pilot.velocity = [glides.x, glides.z];
     }
     stands
+}
+
+/// In the air its momentum does not turn with it, as it does on the way from
+/// one body to another, where up turns right over from `from`.
+fn keep_momentum(t: &mut Tracked, from: Vector) {
+    let momentum = from * t.vertical + t.drift;
+    t.vertical = momentum.dot(t.up());
+    t.drift = momentum - t.up() * t.vertical;
 }
 
 /// The feet of a controller that came down in a run of `seconds`, in which it
@@ -2071,8 +2097,14 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
                 let start = state.platform_starts.get(&platform)?;
                 Some(carry(sim.bodies.get(platform)?, start, feet, seconds))
             });
-            // Off it, it goes on as fast as that went, until it lands.
-            let (ridden, added) = ridden.unwrap_or((t.drift * seconds, Vector::ZERO));
+            let on_platform = ridden.is_some();
+            // Off it, it goes on as fast as that went, until it lands. A
+            // piloted one takes that step by step ([`take`]).
+            let drifts = match t.pilot {
+                Some(_) => Vector::ZERO,
+                None => t.drift * seconds,
+            };
+            let (ridden, added) = ridden.unwrap_or((drifts, Vector::ZERO));
             let carried = ridden - added;
             // Its ground is not there: it stays where it is on it.
             if sim.held.contains(&handle) {
@@ -2087,7 +2119,7 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             let mut borne = DVec3::ZERO;
             // How up was for one in the air before its move.
             let mut turned_from = None;
-            let (mut moved, mut velocity, stood) = if let Some(mut pilot) = t.pilot.take() {
+            let (mut moved, mut velocity, mut stood) = if let Some(mut pilot) = t.pilot.take() {
                 let carried = (carried - lead, ground);
                 let (moved, stood) = follow(
                     sim,
@@ -2186,11 +2218,15 @@ fn after_steps(sim: &mut Sim, seconds: f32, out: &mut Output) {
             } else {
                 None
             };
-            t.drift = if t.grounded || t.swimming {
-                Vector::ZERO
-            } else {
-                ridden.reject_from_normalized(t.up()) / seconds
-            };
+            if t.grounded || t.swimming {
+                t.drift = Vector::ZERO;
+            } else if t.pilot.is_none() || on_platform {
+                t.drift = ridden.reject_from_normalized(t.up()) / seconds;
+            }
+            // What the server says of its last step has what it goes on by.
+            if let Some((_, last)) = stood.as_mut().and_then(|(_, steps)| steps.last_mut()) {
+                last.drift = level_drift(t);
+            }
             // In the air its momentum does not turn with it, as it does on the
             // way from one body to another, where up turns right over.
             if let Some(from) = turned_from.filter(|&from| from != t.up()) {
@@ -2479,6 +2515,8 @@ mod tests {
         drawn: [f32; 3],
         /// Where it was shown after the last run.
         shown: [f64; 3],
+        /// How fast it jumps off, m/s.
+        jump: f32,
     }
 
     impl Piloting {
@@ -2501,6 +2539,7 @@ mod tests {
                 piloted,
                 drawn: [0.0; 3],
                 shown: at,
+                jump: 5.0,
             }
         }
 
@@ -2515,7 +2554,7 @@ mod tests {
                     crouched_speed: 2.0,
                     swim: [1.5 * x, 0.5 * ask.pitch() / 90.0, 1.5 * z],
                     acceleration: 20.0,
-                    jump: if ask.jump() { 5.0 } else { 0.0 },
+                    jump: if ask.jump() { self.jump } else { 0.0 },
                     crouch: ask.crouch(),
                     height: if ask.crouch() { 1.2 } else { 1.8 },
                     standing_height: 1.8,
@@ -2583,6 +2622,75 @@ mod tests {
         }
         assert!((here.shown[0] - 2.4).abs() < 0.05, "{:?}", here.shown);
         assert_eq!(here.shown, there.shown);
+    }
+
+    /// A character on the top of a ball of radius 20 m, under one of radius
+    /// 10 m whose middle is 50 m up, each with its own gravity.
+    fn between_worlds(piloted: Piloted) -> (Piloting, DVec3) {
+        let moon = DVec3::new(0.0, 50.0, 0.0);
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let wells = [(DVec3::ZERO, 20.0), (moon, 10.0)]
+            .map(|(centre, radius)| pulsar_gravity::Well {
+                object: world.spawn(),
+                centre,
+                radius,
+                pull: 9.81,
+                reach: 200.0,
+            })
+            .to_vec();
+        sim.pull(pulsar_gravity::Gravity {
+            level: DVec3::ZERO,
+            wells,
+        });
+        for (centre, radius) in [(Vector::ZERO, 20.0), (Vector::Y * 50.0, 10.0)] {
+            let ball = ColliderBuilder::ball(radius).translation(centre);
+            sim.colliders.insert(ball.build(), Group::HOME);
+        }
+        let at = [0.0, 20.95, 0.0];
+        apply(&mut sim, Box::new(standing(instance, owner, at)));
+        let there = Piloting {
+            sim,
+            owner,
+            piloted,
+            drawn: [0.0; 3],
+            shown: at,
+            jump: 10.2,
+        };
+        (there, moon)
+    }
+
+    /// Jumping past where the two pull alike, a character that a player steers
+    /// lands on the other world, on the server as on the player's machine.
+    #[test]
+    fn a_piloted_character_jumps_from_one_world_to_a_nearby_one() {
+        let (mut here, moon) = between_worlds(Piloted::ahead());
+        let (mut there, _) = between_worlds(Piloted::followed());
+        // In the air for under 4 s after the jump at 1 s.
+        for tick in 0..300 {
+            let held = Held {
+                jump: tick == 60,
+                ..Held::default()
+            };
+            here.tick(Ask::new([0.0; 3], 0.0, 0.0, held));
+            let asks: Vec<_> = here.piloted.unanswered().collect();
+            if let Some(&(first, _)) = asks.first() {
+                there.piloted.hear(first, asks.iter().map(|(_, ask)| *ask));
+            }
+            there.tick(Ask::default());
+            if let Some((number, stand)) = there.piloted.stand() {
+                assert!(!here.piloted.answer(number, stand), "at {tick}");
+            }
+        }
+        for game in [&here, &there] {
+            let from_moon = DVec3::from(game.shown).distance(moon);
+            assert!(
+                (from_moon - 10.92).abs() < 0.15,
+                "{from_moon}, {:?}",
+                game.shown
+            );
+        }
     }
 
     /// What an attack or a dodge does to a controller that nothing pilots: its
