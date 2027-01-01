@@ -16,6 +16,10 @@ Physics.Banner.StartOver: 重新开始
 Physics.Banner.SaveFailed: 无法保存：%{error}
 Physics.Banner.Repaired: 加载时已修复：%{notes}
 Physics.Banner.Dismiss: 忽略
+Physics.Banner.ChangedOnDisk: "文件在打开后已在磁盘上被修改。未保存任何内容。"
+Physics.Banner.KeepMine: "保留我的"
+Physics.Banner.LoadTheirs: "载入对方的"
+Physics.Banner.CancelSave: "取消"
 Physics.Edit.StartOver: 重新开始
 Physics.Count.Issues: "%{count} 个问题"
 Physics.Count.Notes: "%{count} 条提示"

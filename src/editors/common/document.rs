@@ -78,6 +78,10 @@ impl<A: Asset> Kind<A> for Editors {
                 rust_i18n::t!("Physics.Banner.Repaired", notes = notes).to_string()
             }
             Text::Dismiss => rust_i18n::t!("Physics.Banner.Dismiss").to_string(),
+            Text::BannerChangedOnDisk => rust_i18n::t!("Physics.Banner.ChangedOnDisk").to_string(),
+            Text::KeepMine => rust_i18n::t!("Physics.Banner.KeepMine").to_string(),
+            Text::LoadTheirs => rust_i18n::t!("Physics.Banner.LoadTheirs").to_string(),
+            Text::CancelSave => rust_i18n::t!("Physics.Banner.CancelSave").to_string(),
         }
     }
 }

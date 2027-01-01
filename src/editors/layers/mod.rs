@@ -228,6 +228,14 @@ impl ui::dock::Panel for LayersEditor {
         self.doc.read(cx).is_dirty()
     }
 
+    fn can_save_tab(&self, cx: &App) -> bool {
+        self.doc.read(cx).can_save()
+    }
+
+    fn save_tab(&mut self, _: &mut Window, cx: &mut App) -> ui::dock::SaveTab {
+        self.doc.update(cx, |d, cx| d.save_then(cx))
+    }
+
     fn panel_file_path(&self, cx: &App) -> Option<PathBuf> {
         self.doc.read(cx).path().map(PathBuf::from)
     }
