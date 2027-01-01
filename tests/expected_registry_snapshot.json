@@ -16,6 +16,12 @@
           "type": "[f32; 3]"
         },
         {
+          "name": "feet_at_origin",
+          "display_name": "Feet At Origin",
+          "category": "Capsule",
+          "type": "bool"
+        },
+        {
           "name": "gravity_scale",
           "display_name": "Gravity Scale",
           "category": "Movement",
@@ -154,6 +160,17 @@
           "category": "Motion",
           "params": [],
           "return_type": "[f32; 3]",
+          "flags": {
+            "side_effect_free": true,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "get_feet_at_origin",
+          "display_name": "Get Feet_at_origin",
+          "category": "Capsule",
+          "params": [],
+          "return_type": "bool",
           "flags": {
             "side_effect_free": true,
             "deterministic": false
@@ -403,6 +420,22 @@
             {
               "name": "value",
               "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null,
+          "flags": {
+            "side_effect_free": false,
+            "deterministic": false
+          }
+        },
+        {
+          "name": "set_feet_at_origin",
+          "display_name": "Set Feet_at_origin",
+          "category": "Capsule",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
             }
           ],
           "return_type": null,
