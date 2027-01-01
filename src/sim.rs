@@ -218,6 +218,8 @@ pub struct Sim {
     pub told: Gravity,
     /// It, with what pulls where the simulation has that by now.
     pub gravity: Gravity,
+    /// It was logged that the debug lines leave something out.
+    pub(crate) said_debug_cut: bool,
     /// The bodies the last step pushed ([`Sim::push`]).
     pushed: Vec<RigidBodyHandle>,
     collisions: Receiver<CollisionEvent>,
@@ -257,6 +259,7 @@ impl Default for Sim {
             weights: HashMap::new(),
             layers: Layers::default(),
             surfaces: Surfaces::default(),
+            said_debug_cut: false,
             refresh: false,
             problems: Problems::default(),
             placed: HashMap::new(),

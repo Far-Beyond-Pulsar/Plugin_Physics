@@ -22,7 +22,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::assets::material::SurfaceType;
 use crate::behavior::{
-    read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
+    read_rows_with, say_rejected, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched,
+    WriteCtx,
 };
 use crate::carriers::{self, holder};
 use crate::components::collider_asset;
@@ -596,6 +597,17 @@ fn read_rows(
     }
     // After it is noted, so that moving what it is under reads it again.
     rows.reject_unplaceable(world);
+    rows.upsert.retain(|row| {
+        let finite = row.cfg.cfg.description().is_finite();
+        if !finite {
+            say_rejected(
+                world,
+                row.owner,
+                "a collider size, center or rotation is not finite",
+            );
+        }
+        finite
+    });
     // Only for a collider that is new or edited: a moved one keeps the shape it
     // has.
     let changed: HashSet<Entity> = touched.changed.iter().copied().collect();

@@ -54,7 +54,8 @@ pub(crate) struct DebugHere(pub(crate) Arc<DebugLines>);
 
 impl Sim {
     /// The segments that show the simulation as it is now.
-    pub(crate) fn debug_segments(&self) -> Vec<Segment> {
+    pub(crate) fn debug_segments(&mut self) -> Vec<Segment> {
+        let mut is_cut = self.colliders.len() > MOST;
         let mut segments = Vec::new();
         for (_, collider) in self.colliders.iter().take(MOST) {
             let group = Group::of(collider.user_data);
@@ -93,7 +94,11 @@ impl Sim {
             for manifold in pair.solver_manifolds() {
                 for contact in &manifold.points {
                     // A point predicted but not yet touching is not a contact.
-                    if contact.dist > 0.0 || contacts >= MOST {
+                    if contact.dist > 0.0 {
+                        continue;
+                    }
+                    if contacts >= MOST {
+                        is_cut = true;
                         continue;
                     }
                     contacts += 1;
@@ -113,6 +118,12 @@ impl Sim {
                 }
             }
         }
+        if is_cut && !std::mem::replace(&mut self.said_debug_cut, true) {
+            tracing::warn!(
+                "Show Physics Debug draws at most {MOST} colliders and {MOST} contacts: there are \
+                 more, so some are not drawn"
+            );
+        }
         segments
     }
 }
@@ -122,5 +133,52 @@ fn segment(from: impl Into<DVec3>, to: impl Into<DVec3>, color: [f32; 4]) -> Seg
         from: from.into(),
         to: to.into(),
         color,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rapier3d::geometry::ColliderBuilder;
+
+    use super::*;
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn what_is_not_drawn_is_said_once() {
+        let log = Log::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || writer.clone())
+            .finish();
+        let mut sim = Sim::default();
+        let lines = || String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+        tracing::subscriber::with_default(subscriber, || {
+            let add = |sim: &mut Sim| {
+                sim.colliders
+                    .insert(ColliderBuilder::ball(0.5), Group::default());
+            };
+            (0..MOST).for_each(|_| add(&mut sim));
+            assert_eq!(sim.debug_segments().len(), MOST * 12);
+            assert_eq!(lines(), "");
+            add(&mut sim);
+            for _ in 0..2 {
+                assert_eq!(sim.debug_segments().len(), MOST * 12);
+            }
+        });
+        assert_eq!(lines().matches("are not drawn").count(), 1, "{}", lines());
     }
 }
