@@ -30,14 +30,14 @@
 //!   and `write_back` applies it on the game thread.
 
 use std::any::Any;
-use std::collections::{HashMap, HashSet};
-use std::sync::Once;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Mutex, PoisonError};
 
 use pulsar_events::contacts::ContactChange;
 use pulsar_scenedb::{component_id, Component, ComponentId, Entity, World};
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::world_transform_of;
 use pulsar_world_registry::pulsar_scene_model::{
-    attachments, ComponentOwner, SceneWorldExt, Transform, TransformValue,
+    attachments, ComponentOwner, Name, SceneWorldExt, Transform, TransformValue,
 };
 
 use crate::apart::{Apart, Places};
@@ -267,23 +267,50 @@ pub struct Rows<C> {
 
 impl<C> Rows<C> {
     /// Leave out the rows whose object, or something above it, has a
-    /// `Transform` that is not finite. What the simulation already has of them
-    /// stays as it was; what it does not have yet waits until the object is
-    /// moved to a place.
+    /// `Transform` that cannot be used ([`placed_finitely`]). What the
+    /// simulation already has of them stays as it was; what it does not have yet
+    /// waits until the object is moved to a place.
     pub fn reject_unplaceable(&mut self, world: &World) {
         self.upsert.retain(|row| {
             let placed = placed_finitely(world, row.owner);
             if !placed {
-                static SAID: Once = Once::new();
-                SAID.call_once(|| {
-                    tracing::warn!(
-                        object = row.owner.bits(),
-                        "physics ignores a Transform that is not finite"
-                    );
-                });
+                say_rejected(
+                    world,
+                    row.owner,
+                    "its Transform, or one above it, is not finite, or one above it has a scale of zero",
+                );
             }
             placed
         });
+    }
+}
+
+/// What [`say_rejected`] has said of a world.
+#[derive(Default)]
+pub struct Rejected(Mutex<BTreeSet<String>>);
+
+impl Rejected {
+    #[cfg(test)]
+    pub fn said(&self) -> Vec<String> {
+        let said = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        said.iter().cloned().collect()
+    }
+}
+
+/// Log that physics does not take something of `object`, once for each object
+/// and `why`.
+pub fn say_rejected(world: &World, object: Entity, why: &str) {
+    let name = world.get::<Name>(object).map(|name| name.0.clone());
+    let message = format!(
+        "physics: object `{}` (entity {}): {why}; it is ignored until corrected",
+        name.as_deref().unwrap_or("unnamed"),
+        object.bits(),
+    );
+    let said = world.extension::<Rejected>();
+    let mut said = said.0.lock().unwrap_or_else(PoisonError::into_inner);
+    if !said.contains(&message) {
+        tracing::warn!("{message}");
+        said.insert(message);
     }
 }
 

@@ -26,7 +26,7 @@ use rapier3d::prelude::*;
 use crate::asked::Asked;
 use crate::assets::material::SurfaceType;
 use crate::behavior::{
-    read_rows, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
+    read_rows, say_rejected, Output, Part, PhysEvent, PhysicsBehavior, Row, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
 use crate::grids::{self, Crossed};
@@ -670,6 +670,17 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
     }
     if let Some(rows) = &mut rows {
         rows.reject_unplaceable(world);
+        rows.upsert.retain(|row| {
+            let sized = row.cfg.radius.is_finite() && row.cfg.height.is_finite();
+            if !sized {
+                say_rejected(
+                    world,
+                    row.owner,
+                    "its character controller radius or height is not finite",
+                );
+            }
+            sized
+        });
     }
     let piloted: Vec<Entity> = world.query::<&Piloted>().map(|(owner, _)| owner).collect();
     let orders = piloted.into_iter().filter_map(|owner| {
@@ -732,6 +743,11 @@ fn reject_velocities(world: &mut World, row: &mut Row<CharacterControllerCompone
     if walks && falls {
         return;
     }
+    say_rejected(
+        world,
+        row.owner,
+        "a character controller velocity is not finite",
+    );
     if !walks {
         row.cfg.desired_velocity = [0.0; 3];
     }

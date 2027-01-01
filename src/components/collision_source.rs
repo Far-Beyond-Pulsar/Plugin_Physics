@@ -89,10 +89,11 @@ impl ColliderComponent {
     }
 
     /// The collider's source row with zero velocity, or an inert zeroed row
-    /// when no effect may use it or its shape has no compact form.
+    /// when no effect may use it, its numbers are not finite or its shape has
+    /// no compact form.
     pub fn collision_source(&self) -> CollisionSourceRow {
         let effects = self.effect_mask();
-        if effects == 0 {
+        if effects == 0 || !self.description().is_finite() {
             return CollisionSourceRow::default();
         }
         // One with no compact form in the contract yet is none.

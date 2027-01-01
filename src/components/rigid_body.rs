@@ -25,7 +25,7 @@ use rapier3d::prelude::*;
 use crate::apart::Apart;
 use crate::asked::Asked;
 use crate::behavior::{
-    read_rows_with, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
+    read_rows_with, say_rejected, Output, Part, PhysEvent, PhysicsBehavior, Rows, Touched, WriteCtx,
 };
 use crate::declare_events;
 use crate::ground::Ride;
@@ -398,6 +398,9 @@ fn reject_velocities(world: &mut World, instance: Entity, cfg: &mut RigidBodyCom
     let (linear, angular) = (finite(&cfg.linear_velocity), finite(&cfg.angular_velocity));
     if linear && angular {
         return;
+    }
+    if let Some(object) = world.get::<ComponentOwner>(instance).map(|of| of.entity()) {
+        say_rejected(world, object, "a rigid body velocity is not finite");
     }
     if !linear {
         cfg.linear_velocity = cfg.asked.linear.known().unwrap_or_default();
