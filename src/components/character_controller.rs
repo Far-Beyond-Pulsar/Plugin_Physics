@@ -42,7 +42,14 @@ use pulsar_solids::{Crossing, Passage};
 /// The class name scripts and level files use.
 pub const CHARACTER_CONTROLLER_CLASS_NAME: &str = "CharacterControllerComponent";
 
-#[engine_class(category = "Physics", clone, debug, serialize, deserialize)]
+#[engine_class(
+    category = "Physics",
+    clone,
+    debug,
+    serialize,
+    deserialize,
+    version = 2
+)]
 #[category("Capsule", category_color = "#FF6B6B")]
 #[category("Movement", category_color = "#F4C542")]
 #[category("Water", category_color = "#4A90D9")]
@@ -56,6 +63,12 @@ pub struct CharacterControllerComponent {
     /// top, and grows back once there is room above it (see `capsule_height`).
     #[property(min = 0.0, max = 100.0, step = 0.01, category = "Capsule")]
     pub height: f32,
+    /// The object's origin is where its feet are, as for a mesh modelled
+    /// standing on its origin, so the capsule is above it. Off: the origin is
+    /// the middle of the capsule.
+    #[property(category = "Capsule")]
+    #[added(in = 2)]
+    pub feet_at_origin: bool,
     /// Gap kept between the capsule and surfaces.
     #[property(min = 0.0, max = 1.0, step = 0.001, category = "Capsule")]
     pub skin_width: f32,
@@ -164,6 +177,7 @@ impl Default for CharacterControllerComponent {
             gravity_scale: 1.0,
             layer: DEFAULT_LAYER.into(),
             in_crowd: false,
+            feet_at_origin: false,
             push_dynamic_bodies: true,
             mass: 80.0,
             push_force: 600.0,
@@ -188,6 +202,16 @@ impl Default for CharacterControllerComponent {
 
 impl CharacterControllerComponent {
     /// The capsule it asks for.
+    /// How far below its object's origin the feet of a controller that stands
+    /// `height` tall are.
+    fn feet_below_origin(&self, height: f32) -> f32 {
+        if self.feet_at_origin {
+            0.0
+        } else {
+            height * 0.5
+        }
+    }
+
     fn capsule(&self) -> Size {
         let radius = self.radius.max(0.01);
         Size {
@@ -292,9 +316,12 @@ struct Tracked {
     /// The capsule it has now: what `cfg` asks for, or the last one while
     /// that does not fit.
     capsule: Size,
-    /// How far below the object's origin its feet are: half the height it
-    /// started with. A change of size keeps it, so the object (its mesh, its
-    /// camera) does not jump when the capsule gets shorter.
+    /// The height it started with: how tall it stands.
+    stands: f32,
+    /// How far below the object's origin its feet are
+    /// ([`CharacterControllerComponent::feet_below_origin`] of `stands`). A
+    /// change of size keeps it, so the object (its mesh, its camera) does not
+    /// jump when the capsule gets shorter.
     feet: f32,
     /// How it is turned from standing level in the level ([`Stance`]).
     stance: Rotation,
@@ -441,7 +468,7 @@ fn waded(
     let mut slides = None;
     if t.grounded {
         let feet = position.translation - t.up() * t.feet;
-        let build = t.cfg.walks.unwrap_or(Build::of_height(t.feet * 2.0));
+        let build = t.cfg.walks.unwrap_or(Build::of_height(t.stands));
         let weight = t.cfg.mass * t.cfg.gravity_scale * sim.pull_at(group, feet).length();
         // A foot is round at both ends.
         let pressure = weight / (build.foot[0] * build.foot[1] * std::f32::consts::FRAC_PI_4);
@@ -931,6 +958,10 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 if before.layer != t.cfg.layer || before.in_crowd != t.cfg.in_crowd {
                     dress(sim, t);
                 }
+                if before.feet_at_origin != t.cfg.feet_at_origin {
+                    t.feet = t.cfg.feet_below_origin(t.stands);
+                    set_capsule(sim, t, t.capsule);
+                }
                 continue;
             }
             // One body per object.
@@ -946,7 +977,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
             let body = sim.insert_body(row.owner, &upright(at, up), body);
             sim.walking.insert(body, up * row.cfg.vertical_velocity);
             let capsule = row.cfg.capsule();
-            let feet = capsule.height * 0.5;
+            let feet = row.cfg.feet_below_origin(capsule.height);
             let collider = ColliderBuilder::new(SharedShape::new(capsule.standing(feet)))
                 .active_hooks(ActiveHooks::MODIFY_SOLVER_CONTACTS)
                 .build();
@@ -966,6 +997,7 @@ fn apply_rows(sim: &mut Sim, rows: Rows<CharacterControllerComponent>) {
                 owner: row.owner,
                 collider: handle,
                 capsule,
+                stands: capsule.height,
                 feet,
                 stance,
                 vertical: row.cfg.vertical_velocity,
@@ -1135,7 +1167,10 @@ fn push(
         // At the character's side, at its height clamped to the body's, half
         // way to the body's centre of mass: enough leverage to tip a box
         // without spinning a ball in place.
-        let centre = hit.character_pos.translation;
+        let mut centre = hit.character_pos.translation;
+        if cfg.feet_at_origin {
+            centre += up * (cfg.height * 0.5);
+        }
         let side = centre + normal * cfg.radius.max(0.01);
         let mass_centre = body.center_of_mass();
         let (middle, half) = (bounds.center().dot(up), bounds.half_extents().dot(up.abs()));
@@ -2038,7 +2073,7 @@ fn tread(
         stands: t.grounded,
     };
     // As tall as it stands: who crouches has the same feet.
-    let build = t.cfg.walks.unwrap_or(Build::of_height(t.feet * 2.0));
+    let build = t.cfg.walks.unwrap_or(Build::of_height(t.stands));
     let weight = t.cfg.mass * t.cfg.gravity_scale * sim.pull_at(group, at).length();
     let who = t.owner;
     t.strides.follow(&build, &went, |down| {
@@ -2740,6 +2775,42 @@ mod tests {
             }
         }
         shown
+    }
+
+    /// With its feet at its origin, an object rests on the floor's level and
+    /// not half a capsule over it, and moving the setting moves the capsule.
+    #[test]
+    fn a_controller_with_its_feet_at_its_origin_rests_on_the_floor() {
+        let mut world = World::new();
+        let (instance, owner) = (world.spawn(), world.spawn());
+        let mut sim = Sim::default();
+        let ground = sim.insert_body(
+            world.spawn(),
+            &At::upright([0.0; 3]),
+            RigidBodyBuilder::fixed().build(),
+        );
+        let slab = ColliderBuilder::cuboid(5.0, 0.5, 5.0).translation(Vector::new(0.0, -0.5, 0.0));
+        sim.colliders
+            .insert_with_parent(slab.build(), ground, &mut sim.bodies);
+        let mut news = standing(instance, owner, [0.0, 0.5, 0.0]);
+        if let Some(rows) = &mut news.rows {
+            rows.upsert[0].cfg.feet_at_origin = true;
+        }
+        apply(&mut sim, Box::new(news));
+        let mut shown = [0.0; 3];
+        for _ in 0..120 {
+            for (name, batch) in sim.run(Vec::new(), STEP_SECONDS + 1e-5).batches {
+                if name != NAME {
+                    continue;
+                }
+                if let Ok(results) = batch.downcast::<Vec<MoveOut>>() {
+                    for moved in *results {
+                        shown = moved.position;
+                    }
+                }
+            }
+        }
+        assert!(shown[1].abs() < 0.05, "{shown:?}");
     }
 
     #[test]

@@ -298,8 +298,13 @@ fn characters(world: &World, all: bool, lines: &mut Lines) {
         let height = (walker.height - 2.0 * radius).max(0.0);
         let color = color_of(world, owner, SOLID);
         // It stands on the level whatever way its object faces.
+        let up = if walker.feet_at_origin {
+            Vec3::Y * (height * 0.5 + radius)
+        } else {
+            Vec3::ZERO
+        };
         for [from, to] in edges(Shape::Capsule { radius, height }) {
-            let at = |p: Vec3| frame.position + p.as_dvec3();
+            let at = |p: Vec3| frame.position + (p + up).as_dvec3();
             lines.segment(at(from), at(to), color);
         }
     }
