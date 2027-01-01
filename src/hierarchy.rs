@@ -19,6 +19,8 @@ use std::collections::{HashMap, HashSet};
 
 use glam::{DMat4, DQuat, DVec3};
 use physics_api::body::BodyType;
+use pulsar_scenedb::change_journal::{ChangeCursor, ChangeRead};
+use pulsar_scenedb::component::component_id;
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::Placement;
 use pulsar_world_registry::pulsar_scene_model::hierarchy_transform::{local_matrix_of, MAX_DEPTH};
@@ -141,8 +143,87 @@ pub struct Hierarchy {
     under: Under,
     /// The scale in the world of what moved, when what is under it was read.
     scales: HashMap<Entity, [f32; 3]>,
-    /// The objects that something moves and that have colliders under them.
-    carriers: StableSet<Entity>,
+    /// The objects that something moves and that have colliders under them, by
+    /// themselves and by what is above them.
+    carriers: Under,
+    /// What has lost all that was under it, or may have: looked at next.
+    due: StableSet<Entity>,
+    /// Everything was read again, so what is under what is only known next.
+    recheck: bool,
+    holders: Holders,
+    /// How many carriers were looked at, ever.
+    #[cfg(test)]
+    pub(crate) looked: usize,
+}
+
+/// The components that make [`holds`] true of their object, followed by their
+/// changes, so that what nothing happened to is not asked again.
+#[derive(Default)]
+struct Holders {
+    cursors: Option<[ChangeCursor; 3]>,
+    /// The object of each instance that holds.
+    of: HashMap<Entity, Entity>,
+}
+
+impl Holders {
+    /// The objects that hold, or do not, other than at the last look. `None`:
+    /// any may.
+    fn changed(&mut self, world: &World, relinked: &[Entity], rescan: bool) -> Option<Vec<Entity>> {
+        let mut all = rescan || self.cursors.is_none();
+        let cursors = self.cursors.get_or_insert_with(|| {
+            [
+                world.open_change_cursor_id(component_id::<RigidBodyComponent>()),
+                world.open_change_cursor_id(component_id::<CharacterControllerComponent>()),
+                world.open_change_cursor_id(component_id::<PhysicsGridComponent>()),
+            ]
+        });
+        let mut changes = Vec::new();
+        for cursor in cursors {
+            all |= matches!(
+                world.read_changes(cursor, &mut changes),
+                ChangeRead::Overflowed
+            );
+        }
+        if all {
+            let bodies = world.query::<&RigidBodyComponent>().map(|(at, _)| at);
+            let walkers = world.query::<&CharacterControllerComponent>();
+            let grids = world.query::<&PhysicsGridComponent>().map(|(at, _)| at);
+            let instances = bodies.chain(walkers.map(|(at, _)| at)).chain(grids);
+            self.of = instances
+                .filter_map(|at| Some((at, holding(world, at)?)))
+                .collect();
+            return None;
+        }
+        let mut owners = Vec::new();
+        let changed = changes.iter().map(|change| change.entity);
+        for instance in changed.chain(relinked.iter().copied()) {
+            let now = holding(world, instance);
+            let before = match now {
+                Some(owner) => self.of.insert(instance, owner),
+                None => self.of.remove(&instance),
+            };
+            if now != before {
+                owners.extend(now.into_iter().chain(before));
+            }
+        }
+        Some(owners)
+    }
+}
+
+/// The object `instance` makes hold what is under it.
+fn holding(world: &World, instance: Entity) -> Option<Entity> {
+    let owner = attachments::owner_of(world, instance)?;
+    let holds = attachments::is_enabled(world, instance)
+        && (world
+            .get::<RigidBodyComponent>(instance)
+            .is_some_and(|body| body.enabled)
+            || world
+                .get::<CharacterControllerComponent>(instance)
+                .is_some()
+            || world
+                .get::<PhysicsGridComponent>(instance)
+                .is_some_and(|grid| grid.enabled));
+    holds.then_some(owner)
 }
 
 /// What `object` is under, the nearest first.
@@ -311,37 +392,78 @@ impl Hierarchy {
                 // It moves on that body, or in that grid.
                 self.reread(object, &mut moves);
             } else {
-                self.carriers.insert(object);
+                self.carry(world, object);
             }
         }
         self.follow_carriers(world, touched, &mut moves);
         moves
     }
 
+    /// `object` is one that something moves.
+    fn carry(&mut self, world: &World, object: Entity) {
+        let chain = std::iter::once(object)
+            .chain(above(world, object))
+            .collect();
+        self.carriers.note(object, object, chain);
+    }
+
+    /// Looks at the carriers that something happened to: it or what is above it
+    /// moved or got or lost what holds, or nothing is under it any more. A
+    /// change of parents, or reading everything again, looks at all of them.
     fn follow_carriers(&mut self, world: &World, touched: &Touched, moves: &mut Moves) {
-        // Nothing moves in most levels.
-        let known = std::mem::take(&mut self.carriers);
-        for object in known {
+        let due = std::mem::take(&mut self.due);
+        let recheck = std::mem::replace(&mut self.recheck, touched.rescan);
+        // Nothing moves in most levels, and none of this is followed there.
+        if self.carriers.is_empty() {
+            self.holders = Holders::default();
+            return;
+        }
+        let held_anew = self
+            .holders
+            .changed(world, touched.relinked, touched.rescan);
+        let relinked = !touched.reparented.is_empty();
+        let all = touched.rescan || relinked || recheck || held_anew.is_none();
+        let mut look: Vec<Entity> = if all {
+            self.carriers.chains.keys().copied().collect()
+        } else {
+            let changed = touched.moved.iter().copied();
+            let changed = changed.chain(held_anew.into_iter().flatten());
+            let under = changed.flat_map(|object| self.carriers.of(object));
+            let due = due.into_iter();
+            under
+                .chain(due.filter(|at| self.carriers.chains.contains_key(at)))
+                .collect()
+        };
+        // The simulation takes them in this order, on every machine.
+        look.sort_unstable_by_key(|object| object.bits());
+        look.dedup();
+        for object in look {
+            #[cfg(test)]
+            {
+                self.looked += 1;
+            }
+            if relinked {
+                self.carry(world, object);
+            }
             let gone = !self.under.has(object) && !touched.rescan;
             // One that got a body, or was put on one, goes with that.
             let held = holds(world, object) || above(world, object).any(|at| holds(world, at));
             if !gone && !held && !placed_finitely(world, object) {
-                self.carriers.insert(object);
                 continue;
             }
             let now = (!gone && !held).then(|| stands(world, object)).flatten();
             let Some((now, _)) = now else {
                 moves.dropped.push(object);
                 self.reread(object, moves);
+                self.carriers.forget(object);
                 continue;
             };
             let moved = touched.moved.contains(&object)
-                || !touched.reparented.is_empty()
+                || relinked
                 || above(world, object).any(|above| touched.moved.contains(&above));
             if moved || touched.rescan {
                 moves.carriers.push((object, now));
             }
-            self.carriers.insert(object);
         }
     }
 
@@ -352,14 +474,21 @@ impl Hierarchy {
     /// `collider`, on `owner`, was read and is under these.
     pub fn note(&mut self, collider: Entity, owner: Entity, above: &[Above]) {
         let above = above.iter().map(|one| one.object).collect();
-        for object in self.under.note(collider, owner, above) {
-            self.scales.remove(&object);
-        }
+        let emptied = self.under.note(collider, owner, above);
+        self.emptied(emptied);
     }
 
     pub fn forget(&mut self, collider: Entity) {
-        for object in self.under.forget(collider) {
+        let emptied = self.under.forget(collider);
+        self.emptied(emptied);
+    }
+
+    fn emptied(&mut self, objects: Vec<Entity>) {
+        for object in objects {
             self.scales.remove(&object);
+            if self.carriers.chains.contains_key(&object) {
+                self.due.insert(object);
+            }
         }
     }
 }
