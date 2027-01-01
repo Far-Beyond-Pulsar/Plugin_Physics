@@ -300,6 +300,29 @@ fn a_small_fast_body_stops_at_a_thin_wall() {
     }
 }
 
+/// The same wall across speeds from a throw to a rifle shot, with and without
+/// `continuous_collision`.
+#[test]
+fn no_speed_takes_a_small_body_through_a_thin_wall() {
+    for speed in [5.0_f32, 20.0, 60.0, 100.0, 250.0] {
+        for continuous in [false, true] {
+            let mut level = Level::new();
+            level.fixed([0.0, 0.0, 0.0], [0.02, 2.0, 2.0], "Default");
+            let object = level.object([-4.2, 0.0, 0.0]);
+            level.attach(object, cuboid([0.05; 3], "Default"));
+            let mut body = RigidBodyComponent::default();
+            body.gravity_scale = 0.0;
+            body.linear_damping = 0.0;
+            body.linear_velocity = [speed, 0.0, 0.0];
+            body.continuous_collision = continuous;
+            level.attach(object, body);
+            level.run(1.5);
+            let x = level.at(object).x;
+            assert!(x < 0.0, "{speed} m/s, continuous {continuous}: at {x}");
+        }
+    }
+}
+
 /// A kinematic body moved at 15 m/s, as a ram or a lift is, takes a crate
 /// that moves with it and never passes through.
 #[test]

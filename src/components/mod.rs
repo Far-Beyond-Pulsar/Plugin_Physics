@@ -43,7 +43,8 @@ pub(crate) use physics_grid::{frame_of_object, grid_at, grid_of};
 pub use physics_grid::{
     GridGravity, PhysicsGridComponent, GRID_ENTERED, GRID_LEFT, PHYSICS_GRID_CLASS_NAME,
 };
-pub use ragdoll::{RagdollComponent, RAGDOLL_CLASS_NAME};
+pub(crate) use ragdoll::keep_poses;
+pub use ragdoll::{RagdollComponent, SavedBone, RAGDOLL_CLASS_NAME};
 pub(crate) use rigid_body::crossed as rigid_body_crossed;
 pub(crate) use rigid_body::moves as body_moves;
 #[cfg(test)]

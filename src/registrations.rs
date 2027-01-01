@@ -158,6 +158,13 @@ pub(crate) fn build(p: &mut pulsar_plugins::PluginBuilder) {
         level_ended: crate::runtime::level_ended,
     });
 
+    // A save holds how each ragdoll lies, which only the simulation knows.
+    p.add(engine_backend::scene::game_hooks::BeforeSaveRegistration {
+        origin: p.origin(),
+        name: "physics.ragdolls",
+        before_save: |world, _| crate::components::keep_poses(world),
+    });
+
     // A streaming level keeps what is solid around what falls and walks.
     p.add(
         engine_backend::scene::level_streaming::StreamingBodiesRegistration {
