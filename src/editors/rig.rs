@@ -15,6 +15,7 @@ use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
 use ui_common::in_task::InTask as _;
+use ui_common::{chrome, tokens};
 
 use crate::assets::rig::{load_skeleton_for_mesh, physics_assets_for_mesh, validate};
 use crate::assets::Severity;
@@ -328,20 +329,11 @@ impl RigEditor {
         let worst = issues.iter().map(|issue| issue.severity).max();
         let body_count = asset.bodies.len();
         let constraint_count = asset.constraints.len();
-        h_flex()
-            .w_full()
-            .flex_shrink_0()
-            .h(px(40.0))
-            .px_2()
-            .gap_2()
-            .items_center()
-            .bg(theme.secondary)
-            .border_b_1()
-            .border_color(theme.border)
+        chrome::toolbar(cx)
             .child(document_controls("physasset", &self.doc, &self.confirm, cx))
             .child(
                 Icon::new(IconName::Box)
-                    .size(px(15.0))
+                    .size(tokens::ICON_BAR)
                     .text_color(theme.warning),
             )
             .child(
@@ -670,7 +662,7 @@ impl RigEditor {
                                     .bottom(px(10.0))
                                     .max_w(px(520.0))
                                     .p_2()
-                                    .rounded(px(6.0))
+                                    .rounded(theme.radius)
                                     .bg(theme.background)
                                     .text_xs()
                                     .text_color(theme.warning)

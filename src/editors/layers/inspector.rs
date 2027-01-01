@@ -8,12 +8,11 @@ use ui::input::{InputEvent, InputState, TextInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Disableable, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::layers::{RowOp, MAX_LAYERS};
 use crate::assets::{auto_color, hex_color, parse_hex_color};
-use crate::editors::common::chrome::{
-    caption, color_of, empty_message, panel_header, section, swatch, MONO,
-};
+use crate::editors::common::parts::{caption, color_of, section, swatch};
 use ui_asset_editor::panel::dock_panel;
 
 use super::state::{duplicate_layer, move_layer, remove_layer, Doc, Sel};
@@ -192,7 +191,7 @@ impl LayerInspector {
             div()
                 .id(SharedString::from(format!("palette-{n}")))
                 .size(px(18.0))
-                .rounded(px(5.0))
+                .rounded(theme.radius)
                 .cursor_pointer()
                 .bg(color_of(rgb))
                 .border_1()
@@ -232,7 +231,7 @@ impl LayerInspector {
                             .items_center()
                             .child(
                                 Icon::new(IconName::TriangleAlert)
-                                    .size(px(11.0))
+                                    .size(tokens::ICON_ROW)
                                     .text_color(theme.danger),
                             )
                             .child(
@@ -314,7 +313,7 @@ impl LayerInspector {
                 .child(
                     div()
                         .text_xs()
-                        .font_family(MONO)
+                        .font_family(tokens::MONO)
                         .text_color(theme.foreground.opacity(0.92))
                         .child(value),
                 )
@@ -377,7 +376,7 @@ impl LayerInspector {
                 .px_1()
                 .gap_2()
                 .items_center()
-                .rounded(px(5.0))
+                .rounded(theme.radius)
                 .hover(|s| s.bg(theme.list_hover))
                 .child(
                     Checkbox::new(SharedString::from(format!("partner-check-{j}")))
@@ -524,7 +523,7 @@ impl Render for LayerInspector {
                 div()
                     .flex_1()
                     .min_h_0()
-                    .child(empty_message(
+                    .child(chrome::empty_state(
                         IconName::List,
                         rust_i18n::t!("Physics.Inspector.NoSelection").to_string(),
                         rust_i18n::t!("Physics.Inspector.NoSelectionHint").to_string(),
@@ -560,7 +559,7 @@ impl Render for LayerInspector {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(IconName::Settings, title, badge, cx))
+            .child(chrome::titled_header(IconName::Settings, title, cx).children(badge))
             .child(body)
     }
 }

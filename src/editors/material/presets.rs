@@ -6,12 +6,13 @@ use ui::input::{InputEvent, InputState, TextInput};
 use ui::scroll::ScrollbarAxis;
 use ui::tag::Tag;
 use ui::{h_flex, v_flex, ActiveTheme, Icon, IconName, Sizable, StyledExt};
+use ui_common::{chrome, tokens};
 
 use crate::assets::material::{
     matching_preset, PhysicsMaterial, Preset, PRESETS, PRESET_CATEGORIES,
 };
-use crate::editors::common::chrome::{color_of, empty_message, panel_header, swatch, MONO};
 use crate::editors::common::document::Document;
+use crate::editors::common::parts::{color_of, swatch};
 use ui_asset_editor::panel::dock_panel;
 
 type Doc = Entity<Document<PhysicsMaterial>>;
@@ -126,8 +127,8 @@ impl PresetsPanel {
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
-                            .font_family(MONO)
+                            .text_xs()
+                            .font_family(tokens::MONO)
                             .text_color(theme.muted_foreground)
                             .child(format!(
                                 "μ {:.2}  e {:.2}  ρ {:.0}",
@@ -138,7 +139,7 @@ impl PresetsPanel {
             .when(active, |row| {
                 row.child(
                     Icon::new(IconName::Check)
-                        .size(px(13.0))
+                        .size(tokens::ICON_ROW)
                         .text_color(theme.primary),
                 )
             })
@@ -170,7 +171,7 @@ impl Render for PresetsPanel {
             list = list.child(
                 h_flex().w_full().px_3().pt_2p5().pb_1().child(
                     div()
-                        .text_size(px(10.5))
+                        .text_xs()
                         .font_semibold()
                         .text_color(theme.muted_foreground)
                         .child(crate::editors::labels::preset_category(category).to_uppercase()),
@@ -186,7 +187,7 @@ impl Render for PresetsPanel {
             div()
                 .flex_1()
                 .min_h_0()
-                .child(empty_message(
+                .child(chrome::empty_state(
                     IconName::Search,
                     rust_i18n::t!("Physics.MaterialPresets.NoMatch").to_string(),
                     rust_i18n::t!("Physics.MaterialPresets.NoMatchHint").to_string(),
@@ -206,18 +207,19 @@ impl Render for PresetsPanel {
         v_flex()
             .size_full()
             .bg(theme.sidebar)
-            .child(panel_header(
-                IconName::Droplet,
-                rust_i18n::t!("Physics.Presets.Title").to_string(),
-                Some(
+            .child(
+                chrome::titled_header(
+                    IconName::Droplet,
+                    rust_i18n::t!("Physics.Presets.Title").to_string(),
+                    cx,
+                )
+                .child(
                     Tag::secondary()
                         .small()
                         .rounded_full()
-                        .child(PRESETS.len().to_string())
-                        .into_any_element(),
+                        .child(PRESETS.len().to_string()),
                 ),
-                cx,
-            ))
+            )
             .child(
                 div()
                     .w_full()

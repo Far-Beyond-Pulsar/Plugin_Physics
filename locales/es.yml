@@ -152,7 +152,6 @@ Physics.Matrix.NoLayersHint: Añade capas para rellenar la matriz de colisión
 Physics.Matrix.TipCollide: "%{a} y %{b} colisionan. Haz clic para alternar."
 Physics.Matrix.TipIgnore: "%{a} y %{b} se ignoran. Haz clic para alternar."
 Physics.Matrix.TipOneSided: "%{a} y %{b} solo figuran en un lado (sin colisión). Haz clic para alternar."
-Physics.Matrix.PanelTitle: Matriz de colisión
 Physics.Presets.Title: Ajustes preestablecidos
 Physics.Presets.LayerCount: "%{count} capas"
 Physics.Presets.Replaces: Sustituye todas las capas. Deshacer (Ctrl+Z) recupera las tuyas.

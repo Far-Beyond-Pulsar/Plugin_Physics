@@ -152,7 +152,6 @@ Physics.Matrix.NoLayersHint: レイヤーを追加すると衝突マトリクス
 Physics.Matrix.TipCollide: "%{a} と %{b} は衝突します。クリックで切り替え。"
 Physics.Matrix.TipIgnore: "%{a} と %{b} は互いに無視します。クリックで切り替え。"
 Physics.Matrix.TipOneSided: "%{a} と %{b} は片側にしか登録されていません (衝突なし)。クリックで切り替え。"
-Physics.Matrix.PanelTitle: 衝突マトリクス
 Physics.Presets.Title: プリセット
 Physics.Presets.LayerCount: "%{count} レイヤー"
 Physics.Presets.Replaces: すべてのレイヤーを置き換えます。元に戻す (Ctrl+Z) で復元できます。

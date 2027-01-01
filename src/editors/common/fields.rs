@@ -184,7 +184,7 @@ impl<A: Asset> ScalarField<A> {
             )
             .child(
                 div()
-                    .w(px(86.0))
+                    .w(px(104.0))
                     .child(NumberInput::new(&self.input).small().disabled(disabled)),
             )
     }

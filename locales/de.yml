@@ -152,7 +152,6 @@ Physics.Matrix.NoLayersHint: Fügen Sie Ebenen hinzu, um die Kollisionsmatrix zu
 Physics.Matrix.TipCollide: "%{a} und %{b} kollidieren. Klicken zum Umschalten."
 Physics.Matrix.TipIgnore: "%{a} und %{b} ignorieren einander. Klicken zum Umschalten."
 Physics.Matrix.TipOneSided: "%{a} und %{b} sind nur auf einer Seite eingetragen (keine Kollision). Klicken zum Umschalten."
-Physics.Matrix.PanelTitle: Kollisionsmatrix
 Physics.Presets.Title: Voreinstellungen
 Physics.Presets.LayerCount: "%{count} Ebenen"
 Physics.Presets.Replaces: Ersetzt alle Ebenen. Rückgängig (Strg+Z) stellt Ihre wieder her.
