@@ -1,0 +1,3732 @@
+---
+source: plugins/vendor/physics_plugin/src/golden_metadata.rs
+expression: own_classes_snapshot()
+---
+{
+  "classes": [
+    {
+      "methods": [
+        {
+          "category": "Motion",
+          "display_name": "Get Capsule_height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_capsule_height",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Desired_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_desired_velocity",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Get Feet_at_origin",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_feet_at_origin",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Gravity_scale",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_gravity_scale",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Grounded",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_grounded",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Get Height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_height",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Get In_crowd",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_in_crowd",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Get Layer",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_layer",
+          "params": [],
+          "return_type": "String"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_mass",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Push_dynamic_bodies",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_push_dynamic_bodies",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Push_force",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_push_force",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Get Radius",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_radius",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Get Skin_width",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_skin_width",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Slides_on_ice",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_slides_on_ice",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Slope_limit_degrees",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_slope_limit_degrees",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Slowed_by_soft_ground",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_slowed_by_soft_ground",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Smooth_motion",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_smooth_motion",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Snap_to_ground",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_snap_to_ground",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Get Step_height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_step_height",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Swimming",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_swimming",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Water",
+          "display_name": "Get Swims",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_swims",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Vertical_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_vertical_velocity",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Water_depth",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_water_depth",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Capsule_height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_capsule_height",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Desired_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_desired_velocity",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Set Feet_at_origin",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_feet_at_origin",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Gravity_scale",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_gravity_scale",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Grounded",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_grounded",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Set Height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_height",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Set In_crowd",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_in_crowd",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Set Layer",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_layer",
+          "params": [
+            {
+              "name": "value",
+              "type": "String"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_mass",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Push_dynamic_bodies",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_push_dynamic_bodies",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Push_force",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_push_force",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Set Radius",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_radius",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Set Skin_width",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_skin_width",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Slides_on_ice",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_slides_on_ice",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Slope_limit_degrees",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_slope_limit_degrees",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Slowed_by_soft_ground",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_slowed_by_soft_ground",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Smooth_motion",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_smooth_motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Snap_to_ground",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_snap_to_ground",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Movement",
+          "display_name": "Set Step_height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_step_height",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Swimming",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_swimming",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Water",
+          "display_name": "Set Swims",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_swims",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Vertical_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_vertical_velocity",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Water_depth",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_water_depth",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "CharacterControllerComponent",
+      "properties": [
+        {
+          "category": "Motion",
+          "display_name": "Capsule Height",
+          "name": "capsule_height",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Desired Velocity",
+          "name": "desired_velocity",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Feet At Origin",
+          "name": "feet_at_origin",
+          "type": "bool"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Gravity Scale",
+          "name": "gravity_scale",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Grounded",
+          "name": "grounded",
+          "type": "bool"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Height",
+          "name": "height",
+          "type": "f32"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "In Crowd",
+          "name": "in_crowd",
+          "type": "bool"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Layer",
+          "name": "layer",
+          "type": "String"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Mass",
+          "name": "mass",
+          "type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Push Dynamic Bodies",
+          "name": "push_dynamic_bodies",
+          "type": "bool"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Push Force",
+          "name": "push_force",
+          "type": "f32"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Radius",
+          "name": "radius",
+          "type": "f32"
+        },
+        {
+          "category": "Capsule",
+          "display_name": "Skin Width",
+          "name": "skin_width",
+          "type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Slides On Ice",
+          "name": "slides_on_ice",
+          "type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Slope Limit Degrees",
+          "name": "slope_limit_degrees",
+          "type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Slowed By Soft Ground",
+          "name": "slowed_by_soft_ground",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Smooth Motion",
+          "name": "smooth_motion",
+          "type": "bool"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Snap To Ground",
+          "name": "snap_to_ground",
+          "type": "f32"
+        },
+        {
+          "category": "Movement",
+          "display_name": "Step Height",
+          "name": "step_height",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Swimming",
+          "name": "swimming",
+          "type": "bool"
+        },
+        {
+          "category": "Water",
+          "display_name": "Swims",
+          "name": "swims",
+          "type": "bool"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Vertical Velocity",
+          "name": "vertical_velocity",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Water Depth",
+          "name": "water_depth",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "methods": [
+        {
+          "category": "Effects",
+          "display_name": "Get Affects_fluids",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_affects_fluids",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Effects",
+          "display_name": "Get Affects_particles",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_affects_particles",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Axis",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_axis",
+          "params": [],
+          "return_type": "ColliderAxis"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Center",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_center",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_enabled",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Half_extents",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_half_extents",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_height",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Get Is_trigger",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_is_trigger",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Get Layer",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_layer",
+          "params": [],
+          "return_type": "String"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Mesh",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_mesh",
+          "params": [],
+          "return_type": "CollisionMeshPath"
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Get Physics_material",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_physics_material",
+          "params": [],
+          "return_type": "PhysicsMaterialPath"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Radius",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_radius",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Rotation",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_rotation",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Scale_with_object",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_scale_with_object",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Get Shape",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_shape",
+          "params": [],
+          "return_type": "ColliderShape"
+        },
+        {
+          "category": "Effects",
+          "display_name": "Set Affects_fluids",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_affects_fluids",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Effects",
+          "display_name": "Set Affects_particles",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_affects_particles",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Axis",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_axis",
+          "params": [
+            {
+              "name": "value",
+              "type": "ColliderAxis"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Center",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_center",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_enabled",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Half_extents",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_half_extents",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Height",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_height",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Set Is_trigger",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_is_trigger",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Set Layer",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_layer",
+          "params": [
+            {
+              "name": "value",
+              "type": "String"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Mesh",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_mesh",
+          "params": [
+            {
+              "name": "value",
+              "type": "CollisionMeshPath"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Set Physics_material",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_physics_material",
+          "params": [
+            {
+              "name": "value",
+              "type": "PhysicsMaterialPath"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Radius",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_radius",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Rotation",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_rotation",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Scale_with_object",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_scale_with_object",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Shape",
+          "display_name": "Set Shape",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_shape",
+          "params": [
+            {
+              "name": "value",
+              "type": "ColliderShape"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "ColliderComponent",
+      "properties": [
+        {
+          "category": "Effects",
+          "display_name": "Affects Fluids",
+          "name": "affects_fluids",
+          "type": "bool"
+        },
+        {
+          "category": "Effects",
+          "display_name": "Affects Particles",
+          "name": "affects_particles",
+          "type": "bool"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Axis",
+          "name": "axis",
+          "type": "ColliderAxis"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Center",
+          "name": "center",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Enabled",
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Half Extents",
+          "name": "half_extents",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Height",
+          "name": "height",
+          "type": "f32"
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Is Trigger",
+          "name": "is_trigger",
+          "type": "bool"
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Layer",
+          "name": "layer",
+          "type": "String"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Mesh",
+          "name": "mesh",
+          "type": "CollisionMeshPath"
+        },
+        {
+          "category": "Filtering",
+          "display_name": "Physics Material",
+          "name": "physics_material",
+          "type": "PhysicsMaterialPath"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Radius",
+          "name": "radius",
+          "type": "f32"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Rotation",
+          "name": "rotation",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Scale With Object",
+          "name": "scale_with_object",
+          "type": "bool"
+        },
+        {
+          "category": "Shape",
+          "display_name": "Shape",
+          "name": "shape",
+          "type": "ColliderShape"
+        }
+      ]
+    },
+    {
+      "methods": [
+        {
+          "category": "Range",
+          "display_name": "Get Affected_layer",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_affected_layer",
+          "params": [],
+          "return_type": "String"
+        },
+        {
+          "category": "Field",
+          "display_name": "Get Direction",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_direction",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Field",
+          "display_name": "Get Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_enabled",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Range",
+          "display_name": "Get Falloff",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_falloff",
+          "params": [],
+          "return_type": "FalloffMode"
+        },
+        {
+          "category": "Field",
+          "display_name": "Get Kind",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_kind",
+          "params": [],
+          "return_type": "ForceFieldKind"
+        },
+        {
+          "category": "Range",
+          "display_name": "Get Radius",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_radius",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Field",
+          "display_name": "Get Strength",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_strength",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Range",
+          "display_name": "Set Affected_layer",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_affected_layer",
+          "params": [
+            {
+              "name": "value",
+              "type": "String"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Field",
+          "display_name": "Set Direction",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_direction",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Field",
+          "display_name": "Set Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_enabled",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Range",
+          "display_name": "Set Falloff",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_falloff",
+          "params": [
+            {
+              "name": "value",
+              "type": "FalloffMode"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Field",
+          "display_name": "Set Kind",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_kind",
+          "params": [
+            {
+              "name": "value",
+              "type": "ForceFieldKind"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Range",
+          "display_name": "Set Radius",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_radius",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Field",
+          "display_name": "Set Strength",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_strength",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "ForceFieldComponent",
+      "properties": [
+        {
+          "category": "Range",
+          "display_name": "Affected Layer",
+          "name": "affected_layer",
+          "type": "String"
+        },
+        {
+          "category": "Field",
+          "display_name": "Direction",
+          "name": "direction",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Field",
+          "display_name": "Enabled",
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Range",
+          "display_name": "Falloff",
+          "name": "falloff",
+          "type": "FalloffMode"
+        },
+        {
+          "category": "Field",
+          "display_name": "Kind",
+          "name": "kind",
+          "type": "ForceFieldKind"
+        },
+        {
+          "category": "Range",
+          "display_name": "Radius",
+          "name": "radius",
+          "type": "f32"
+        },
+        {
+          "category": "Field",
+          "display_name": "Strength",
+          "name": "strength",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "methods": [
+        {
+          "category": "Joint",
+          "display_name": "Get Anchor",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_anchor",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Axis",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_axis",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Break_force",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_break_force",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Broken",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_broken",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Collide_connected",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_collide_connected",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Connected_anchor",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_connected_anchor",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Connected_object",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_connected_object",
+          "params": [],
+          "return_type": "String"
+        },
+        {
+          "category": "Spring",
+          "display_name": "Get Damping",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_damping",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Get Kind",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_kind",
+          "params": [],
+          "return_type": "JointKind"
+        },
+        {
+          "category": "Limits",
+          "display_name": "Get Limit_max",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_limit_max",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Limits",
+          "display_name": "Get Limit_min",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_limit_min",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Limits",
+          "display_name": "Get Limits_enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_limits_enabled",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Get Motor",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_motor",
+          "params": [],
+          "return_type": "MotorMode"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Get Motor_position",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_motor_position",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Get Motor_strength",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_motor_strength",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Get Motor_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_motor_velocity",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Spring",
+          "display_name": "Get Rest_length",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_rest_length",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Spring",
+          "display_name": "Get Stiffness",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_stiffness",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Anchor",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_anchor",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Axis",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_axis",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Break_force",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_break_force",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Broken",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_broken",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Collide_connected",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_collide_connected",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Connected_anchor",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_connected_anchor",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Connected_object",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_connected_object",
+          "params": [
+            {
+              "name": "value",
+              "type": "String"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Spring",
+          "display_name": "Set Damping",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_damping",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Joint",
+          "display_name": "Set Kind",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_kind",
+          "params": [
+            {
+              "name": "value",
+              "type": "JointKind"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Limits",
+          "display_name": "Set Limit_max",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_limit_max",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Limits",
+          "display_name": "Set Limit_min",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_limit_min",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Limits",
+          "display_name": "Set Limits_enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_limits_enabled",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motor",
+          "display_name": "Set Motor",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_motor",
+          "params": [
+            {
+              "name": "value",
+              "type": "MotorMode"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motor",
+          "display_name": "Set Motor_position",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_motor_position",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motor",
+          "display_name": "Set Motor_strength",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_motor_strength",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motor",
+          "display_name": "Set Motor_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_motor_velocity",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Spring",
+          "display_name": "Set Rest_length",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_rest_length",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Spring",
+          "display_name": "Set Stiffness",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_stiffness",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "JointComponent",
+      "properties": [
+        {
+          "category": "Joint",
+          "display_name": "Anchor",
+          "name": "anchor",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Axis",
+          "name": "axis",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Break Force",
+          "name": "break_force",
+          "type": "f32"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Broken",
+          "name": "broken",
+          "type": "bool"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Collide Connected",
+          "name": "collide_connected",
+          "type": "bool"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Connected Anchor",
+          "name": "connected_anchor",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Connected Object",
+          "name": "connected_object",
+          "type": "String"
+        },
+        {
+          "category": "Spring",
+          "display_name": "Damping",
+          "name": "damping",
+          "type": "f32"
+        },
+        {
+          "category": "Joint",
+          "display_name": "Kind",
+          "name": "kind",
+          "type": "JointKind"
+        },
+        {
+          "category": "Limits",
+          "display_name": "Limit Max",
+          "name": "limit_max",
+          "type": "f32"
+        },
+        {
+          "category": "Limits",
+          "display_name": "Limit Min",
+          "name": "limit_min",
+          "type": "f32"
+        },
+        {
+          "category": "Limits",
+          "display_name": "Limits Enabled",
+          "name": "limits_enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Motor",
+          "name": "motor",
+          "type": "MotorMode"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Motor Position",
+          "name": "motor_position",
+          "type": "f32"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Motor Strength",
+          "name": "motor_strength",
+          "type": "f32"
+        },
+        {
+          "category": "Motor",
+          "display_name": "Motor Velocity",
+          "name": "motor_velocity",
+          "type": "f32"
+        },
+        {
+          "category": "Spring",
+          "display_name": "Rest Length",
+          "name": "rest_length",
+          "type": "f32"
+        },
+        {
+          "category": "Spring",
+          "display_name": "Stiffness",
+          "name": "stiffness",
+          "type": "f32"
+        }
+      ]
+    },
+    {
+      "methods": [],
+      "name": "PhysicsComponent",
+      "properties": [
+        {
+          "category": "Collision",
+          "display_name": "All Channels Response",
+          "name": "all_channels_response",
+          "type": "CollisionResponse"
+        },
+        {
+          "category": "Collision",
+          "display_name": "Channel Responses",
+          "name": "channel_responses",
+          "type": "alloc::vec::Vec<physics_plugin::components::legacy::physics_component::sub_props::collision::ChannelCollisionResponse>"
+        },
+        {
+          "category": "Collision",
+          "display_name": "Collision Channel",
+          "name": "collision_channel",
+          "type": "u64"
+        },
+        {
+          "category": "General",
+          "display_name": "Collision Enabled",
+          "name": "collision_enabled",
+          "type": "bool"
+        },
+        {
+          "category": "General",
+          "display_name": "Collision On Rotation",
+          "name": "collision_on_rotation",
+          "type": "bool"
+        },
+        {
+          "category": "Collision",
+          "display_name": "Collision Preset",
+          "name": "collision_preset",
+          "type": "CollisionPreset"
+        },
+        {
+          "category": "Physics Material",
+          "display_name": "Combined Friction",
+          "name": "combined_friction",
+          "type": "f32"
+        },
+        {
+          "category": "Physics Material",
+          "display_name": "Combined Restitution",
+          "name": "combined_restitution",
+          "type": "f32"
+        },
+        {
+          "category": "Collision",
+          "display_name": "Complex As Simple",
+          "name": "complex_as_simple",
+          "type": "bool"
+        },
+        {
+          "category": "Collision",
+          "display_name": "Create Physics State",
+          "name": "create_physics_state",
+          "type": "bool"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Enable Sleeping",
+          "name": "enable_sleeping",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Enable Transform Interpolation",
+          "name": "enable_transform_interpolation",
+          "type": "bool"
+        },
+        {
+          "category": "General",
+          "display_name": "Enabled",
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Physics Material",
+          "display_name": "Friction",
+          "name": "friction",
+          "type": "f32"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Generate Collision Events",
+          "name": "generate_collision_events",
+          "type": "bool"
+        },
+        {
+          "category": "General",
+          "display_name": "Generate Overlap Events",
+          "name": "generate_overlap_events",
+          "type": "bool"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Interface",
+          "name": "interface",
+          "type": "SimulationInterface"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Interpolation Method",
+          "name": "interpolation_method",
+          "type": "InterpolationMethod"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Max Delta Time",
+          "name": "max_delta_time",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Min Rotation For Interpolation",
+          "name": "min_rotation_for_interpolation",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Min Translation For Interpolation",
+          "name": "min_translation_for_interpolation",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Override Angular Velocity",
+          "name": "override_angular_velocity",
+          "type": "bool"
+        },
+        {
+          "category": "Collision",
+          "display_name": "Override Collision Preset",
+          "name": "override_collision_preset",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Override Linear Velocity",
+          "name": "override_linear_velocity",
+          "type": "bool"
+        },
+        {
+          "category": "Physics Material",
+          "display_name": "Override Physics Material",
+          "name": "override_physics_material",
+          "type": "bool"
+        },
+        {
+          "category": "Physics Material",
+          "display_name": "Physics Material",
+          "name": "physics_material",
+          "type": "PhysicsMaterialPath"
+        },
+        {
+          "category": "Physics Material",
+          "display_name": "Restitution",
+          "name": "restitution",
+          "type": "f32"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Simulate Physics",
+          "name": "simulate_physics",
+          "type": "bool"
+        },
+        {
+          "category": "General",
+          "display_name": "Simulation Generates Hits",
+          "name": "simulation_generates_hits",
+          "type": "bool"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Sleep Threshold",
+          "name": "sleep_threshold",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Sync To Physics",
+          "name": "sync_to_physics",
+          "type": "bool"
+        },
+        {
+          "category": "Simulation",
+          "display_name": "Wake On Collision",
+          "name": "wake_on_collision",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "methods": [
+        {
+          "category": "Volume",
+          "display_name": "Get Center",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_center",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Get Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_enabled",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Get Feel_limit",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_feel_limit",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Get Feel_motion",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_feel_motion",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Gravity",
+          "display_name": "Get Gravity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_gravity",
+          "params": [],
+          "return_type": "GridGravity"
+        },
+        {
+          "category": "Gravity",
+          "display_name": "Get Gravity_vector",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_gravity_vector",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Get Half_extents",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_half_extents",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Get Margin",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_margin",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Get Points",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_points",
+          "params": [],
+          "return_type": "alloc::vec::Vec<[f32; 3]>"
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Get Push_back",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_push_back",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Set Center",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_center",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Volume",
+          "display_name": "Set Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_enabled",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Set Feel_limit",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_feel_limit",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Set Feel_motion",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_feel_motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Gravity",
+          "display_name": "Set Gravity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_gravity",
+          "params": [
+            {
+              "name": "value",
+              "type": "GridGravity"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Gravity",
+          "display_name": "Set Gravity_vector",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_gravity_vector",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Volume",
+          "display_name": "Set Half_extents",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_half_extents",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Volume",
+          "display_name": "Set Margin",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_margin",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Volume",
+          "display_name": "Set Points",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_points",
+          "params": [
+            {
+              "name": "value",
+              "type": "alloc::vec::Vec<[f32; 3]>"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Set Push_back",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_push_back",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "PhysicsGridComponent",
+      "properties": [
+        {
+          "category": "Volume",
+          "display_name": "Center",
+          "name": "center",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Enabled",
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Feel Limit",
+          "name": "feel_limit",
+          "type": "f32"
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Feel Motion",
+          "name": "feel_motion",
+          "type": "f32"
+        },
+        {
+          "category": "Gravity",
+          "display_name": "Gravity",
+          "name": "gravity",
+          "type": "GridGravity"
+        },
+        {
+          "category": "Gravity",
+          "display_name": "Gravity Vector",
+          "name": "gravity_vector",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Half Extents",
+          "name": "half_extents",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Margin",
+          "name": "margin",
+          "type": "f32"
+        },
+        {
+          "category": "Volume",
+          "display_name": "Points",
+          "name": "points",
+          "type": "alloc::vec::Vec<[f32; 3]>"
+        },
+        {
+          "category": "Ship forces",
+          "display_name": "Push Back",
+          "name": "push_back",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "methods": [
+        {
+          "category": "Ragdoll",
+          "display_name": "Get Blend_weight",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_blend_weight",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Get Full_body",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_full_body",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Get Get_up_seconds",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_get_up_seconds",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Get Ragdoll",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_ragdoll",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Set Blend_weight",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_blend_weight",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Set Full_body",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_full_body",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Set Get_up_seconds",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_get_up_seconds",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Set Ragdoll",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_ragdoll",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "RagdollComponent",
+      "properties": [
+        {
+          "category": "Ragdoll",
+          "display_name": "Blend Weight",
+          "name": "blend_weight",
+          "type": "f32"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Full Body",
+          "name": "full_body",
+          "type": "bool"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Get Up Seconds",
+          "name": "get_up_seconds",
+          "type": "f32"
+        },
+        {
+          "category": "Ragdoll",
+          "display_name": "Ragdoll",
+          "name": "ragdoll",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "methods": [
+        {
+          "category": "Damping",
+          "display_name": "Get Angular_damping",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_angular_damping",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Angular_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_angular_velocity",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Body_type",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_body_type",
+          "params": [],
+          "return_type": "BodyType"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Can_sleep",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_can_sleep",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Center_of_mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_center_of_mass",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Continuous_collision",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_continuous_collision",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Custom_center_of_mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_custom_center_of_mass",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_enabled",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Gravity_scale",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_gravity_scale",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Inertia",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_inertia",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Get Linear_damping",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_linear_damping",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Linear_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_linear_velocity",
+          "params": [],
+          "return_type": "[f32; 3]"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Get Lock_position_x",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_lock_position_x",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Get Lock_position_y",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_lock_position_y",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Get Lock_position_z",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_lock_position_z",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Get Lock_rotation_x",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_lock_rotation_x",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Get Lock_rotation_y",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_lock_rotation_y",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Get Lock_rotation_z",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_lock_rotation_z",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Get Mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_mass",
+          "params": [],
+          "return_type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Get Smooth_motion",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": true
+          },
+          "name": "get_smooth_motion",
+          "params": [],
+          "return_type": "bool"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Set Angular_damping",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_angular_damping",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Angular_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_angular_velocity",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Body_type",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_body_type",
+          "params": [
+            {
+              "name": "value",
+              "type": "BodyType"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Can_sleep",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_can_sleep",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Center_of_mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_center_of_mass",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Continuous_collision",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_continuous_collision",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Custom_center_of_mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_custom_center_of_mass",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Enabled",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_enabled",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Gravity_scale",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_gravity_scale",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Inertia",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_inertia",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Damping",
+          "display_name": "Set Linear_damping",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_linear_damping",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Linear_velocity",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_linear_velocity",
+          "params": [
+            {
+              "name": "value",
+              "type": "[f32; 3]"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Set Lock_position_x",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_lock_position_x",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Set Lock_position_y",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_lock_position_y",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Set Lock_position_z",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_lock_position_z",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Set Lock_rotation_x",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_lock_rotation_x",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Set Lock_rotation_y",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_lock_rotation_y",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Set Lock_rotation_z",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_lock_rotation_z",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Body",
+          "display_name": "Set Mass",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_mass",
+          "params": [
+            {
+              "name": "value",
+              "type": "f32"
+            }
+          ],
+          "return_type": null
+        },
+        {
+          "category": "Motion",
+          "display_name": "Set Smooth_motion",
+          "flags": {
+            "deterministic": false,
+            "side_effect_free": false
+          },
+          "name": "set_smooth_motion",
+          "params": [
+            {
+              "name": "value",
+              "type": "bool"
+            }
+          ],
+          "return_type": null
+        }
+      ],
+      "name": "RigidBodyComponent",
+      "properties": [
+        {
+          "category": "Damping",
+          "display_name": "Angular Damping",
+          "name": "angular_damping",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Angular Velocity",
+          "name": "angular_velocity",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Body",
+          "display_name": "Body Type",
+          "name": "body_type",
+          "type": "BodyType"
+        },
+        {
+          "category": "Body",
+          "display_name": "Can Sleep",
+          "name": "can_sleep",
+          "type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Center Of Mass",
+          "name": "center_of_mass",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Body",
+          "display_name": "Continuous Collision",
+          "name": "continuous_collision",
+          "type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Custom Center Of Mass",
+          "name": "custom_center_of_mass",
+          "type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Enabled",
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Gravity Scale",
+          "name": "gravity_scale",
+          "type": "f32"
+        },
+        {
+          "category": "Body",
+          "display_name": "Inertia",
+          "name": "inertia",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Linear Damping",
+          "name": "linear_damping",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Linear Velocity",
+          "name": "linear_velocity",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Position X",
+          "name": "lock_position_x",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Position Y",
+          "name": "lock_position_y",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Position Z",
+          "name": "lock_position_z",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Rotation X",
+          "name": "lock_rotation_x",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Rotation Y",
+          "name": "lock_rotation_y",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Rotation Z",
+          "name": "lock_rotation_z",
+          "type": "bool"
+        },
+        {
+          "category": "Body",
+          "display_name": "Mass",
+          "name": "mass",
+          "type": "f32"
+        },
+        {
+          "category": "Motion",
+          "display_name": "Smooth Motion",
+          "name": "smooth_motion",
+          "type": "bool"
+        }
+      ]
+    },
+    {
+      "methods": [],
+      "name": "RigidbodyComponent",
+      "properties": [
+        {
+          "category": "Damping",
+          "display_name": "Angular Damping",
+          "name": "angular_damping",
+          "type": "f32"
+        },
+        {
+          "category": "Velocity",
+          "display_name": "Angular Velocity",
+          "name": "angular_velocity",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Apply Angular Impulse",
+          "name": "apply_angular_impulse",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Apply Force",
+          "name": "apply_force",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Apply Force Position",
+          "name": "apply_force_position",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Apply Impulse",
+          "name": "apply_impulse",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Apply Impulse Position",
+          "name": "apply_impulse_position",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Apply Torque",
+          "name": "apply_torque",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Velocity",
+          "display_name": "Auto Compute Angular Velocity",
+          "name": "auto_compute_angular_velocity",
+          "type": "bool"
+        },
+        {
+          "category": "Velocity",
+          "display_name": "Auto Compute Linear Velocity",
+          "name": "auto_compute_linear_velocity",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Auto Update Constraints",
+          "name": "auto_update_constraints",
+          "type": "bool"
+        },
+        {
+          "category": "Velocity",
+          "display_name": "Compute Velocity From Displacement",
+          "name": "compute_velocity_from_displacement",
+          "type": "bool"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Custom Gravity",
+          "name": "custom_gravity",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Default Angular Damping",
+          "name": "default_angular_damping",
+          "type": "f32"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Default Linear Damping",
+          "name": "default_linear_damping",
+          "type": "f32"
+        },
+        {
+          "category": "General",
+          "display_name": "Density",
+          "name": "density",
+          "type": "f32"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Disable All Forces",
+          "name": "disable_all_forces",
+          "type": "bool"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Disable Animation Damping",
+          "name": "disable_animation_damping",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Disable Collision",
+          "name": "disable_collision",
+          "type": "bool"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Disable Pose Animation Damping",
+          "name": "disable_pose_animation_damping",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Enable Gravity",
+          "name": "enable_gravity",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Enable Locked Motions Override",
+          "name": "enable_locked_motions_override",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Enable Sleeping",
+          "name": "enable_sleeping",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Enable Sync To Physics",
+          "name": "enable_sync_to_physics",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Enable Transform Interpolation",
+          "name": "enable_transform_interpolation",
+          "type": "bool"
+        },
+        {
+          "category": "General",
+          "display_name": "Enabled",
+          "name": "enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Gravity Enabled",
+          "name": "gravity_enabled",
+          "type": "bool"
+        },
+        {
+          "category": "Forces",
+          "display_name": "Gravity Scale",
+          "name": "gravity_scale",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Interpolation Method",
+          "name": "interpolation_method",
+          "type": "InterpolationMethod"
+        },
+        {
+          "category": "Damping",
+          "display_name": "Linear Damping",
+          "name": "linear_damping",
+          "type": "f32"
+        },
+        {
+          "category": "Velocity",
+          "display_name": "Linear Velocity",
+          "name": "linear_velocity",
+          "type": "[f32; 3]"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Angular X",
+          "name": "lock_angular_x",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Angular Y",
+          "name": "lock_angular_y",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Angular Z",
+          "name": "lock_angular_z",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Linear X",
+          "name": "lock_linear_x",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Linear Y",
+          "name": "lock_linear_y",
+          "type": "bool"
+        },
+        {
+          "category": "Constraints",
+          "display_name": "Lock Linear Z",
+          "name": "lock_linear_z",
+          "type": "bool"
+        },
+        {
+          "category": "General",
+          "display_name": "Mass",
+          "name": "mass",
+          "type": "f32"
+        },
+        {
+          "category": "General",
+          "display_name": "Mass Scale",
+          "name": "mass_scale",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Min Rotation For Interpolation",
+          "name": "min_rotation_for_interpolation",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Min Translation For Interpolation",
+          "name": "min_translation_for_interpolation",
+          "type": "f32"
+        },
+        {
+          "category": "General",
+          "display_name": "Motion Type",
+          "name": "motion_type",
+          "type": "MotionType"
+        },
+        {
+          "category": "General",
+          "display_name": "Override Mass",
+          "name": "override_mass",
+          "type": "bool"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Sleep Threshold",
+          "name": "sleep_threshold",
+          "type": "f32"
+        },
+        {
+          "category": "Advanced",
+          "display_name": "Wake On Collision",
+          "name": "wake_on_collision",
+          "type": "bool"
+        }
+      ]
+    }
+  ]
+}
