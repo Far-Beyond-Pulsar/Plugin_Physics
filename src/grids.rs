@@ -629,6 +629,7 @@ pub fn follow(sim: &mut Sim, run: f32) {
         let place = grid.place();
         sim.space.set_grid(group, place);
         if wakes {
+            #[expect(clippy::needless_collect, reason = "waking a body needs all of `sim`")]
             let resting: Vec<_> = sim
                 .bodies
                 .iter()

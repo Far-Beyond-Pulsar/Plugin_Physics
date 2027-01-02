@@ -74,13 +74,12 @@ mod tests {
     fn every_physics_file_type_has_exactly_one_editor() {
         let editors = editors();
         for file_type in file_types() {
-            let handling: Vec<_> = editors
+            let handling = editors
                 .iter()
                 .filter(|e| e.supported_file_types.contains(&file_type.id))
-                .collect();
+                .count();
             assert_eq!(
-                handling.len(),
-                1,
+                handling, 1,
                 "{} should have one editor",
                 file_type.display_name
             );
