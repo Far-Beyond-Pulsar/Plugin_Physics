@@ -654,6 +654,7 @@ impl Sim {
 
     /// Wakes what touches `body`, which is about to change or go.
     pub fn wake_around(&mut self, body: RigidBodyHandle) {
+        #[expect(clippy::needless_collect, reason = "waking a body needs all of `self`")]
         let touching: Vec<_> = self.touching(body).collect();
         self.wake(touching.into_iter());
     }

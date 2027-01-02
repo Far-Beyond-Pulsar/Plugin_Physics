@@ -709,6 +709,10 @@ fn read(world: &mut World, touched: &Touched) -> Option<Part> {
             sized
         });
     }
+    #[expect(
+        clippy::needless_collect,
+        reason = "the query borrows the world the orders are taken from"
+    )]
     let piloted: Vec<Entity> = world.query::<&Piloted>().map(|(owner, _)| owner).collect();
     let orders = piloted.into_iter().filter_map(|owner| {
         let mut piloted = world.get_mut::<Piloted>(owner)?;
