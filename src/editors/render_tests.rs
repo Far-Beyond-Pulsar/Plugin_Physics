@@ -5,6 +5,8 @@
 //! every step. That runs every panel's `render` against real state, which is
 //! where re-entrant entity borrows and bad indices would show up.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::path::PathBuf;
 
 use gpui::{TestAppContext, VisualTestContext};

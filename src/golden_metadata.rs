@@ -27,6 +27,8 @@
 //! (fully sorted, stable across runs); `find_overloaded_methods` enforces
 //! the overload-policy half of #645.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use pulsar_world_registry::{find_overloaded_methods, metadata_snapshot_json};
 
 const SNAPSHOT_PATH: &str = concat!(

@@ -6,7 +6,6 @@ use physics_api::world::{Filter, Ray};
 use pulsar_scenedb::{Entity, World};
 use pulsar_solids::loose::{LooseBody, LooseId, LooseMoved, LooseSource, PlacedLoose};
 use pulsar_solids::{Met, Placement, Region};
-use rapier3d::prelude::*;
 
 use super::*;
 use crate::assets::material::SurfaceType;

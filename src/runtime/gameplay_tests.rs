@@ -2,6 +2,8 @@
 //! a SceneDB world, the simulation on its thread, answers from
 //! `physics_api::world` and from the script functions.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use super::*;
 use crate::assets::material::{PhysicsMaterial, SurfaceType};
 use crate::assets::Asset;

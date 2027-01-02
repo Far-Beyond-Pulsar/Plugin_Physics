@@ -327,7 +327,11 @@ mod tests {
             for (name, ground, top) in grounds {
                 for i in 0..200 {
                     let i = i as f32;
-                    let edge = if i as usize % 4 == 0 { half - 1.0 } else { 0.0 };
+                    let edge = if (i as usize).is_multiple_of(4) {
+                        half - 1.0
+                    } else {
+                        0.0
+                    };
                     let place = at(
                         edge + (i * 0.713).sin() * 0.5,
                         top + 0.6,
