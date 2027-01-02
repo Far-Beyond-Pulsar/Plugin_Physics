@@ -106,7 +106,7 @@ pub type EventIds = HashMap<EventSpec, u64>;
 pub fn register_all(hub: &EventHub) -> EventIds {
     let mut ids = EventIds::new();
     for spec in inventory::iter::<EventSpec> {
-        match hub.register(spec.descriptor(), EventCategory::Physics) {
+        match hub.register(spec.descriptor(), EventCategory::Simulation) {
             Ok(id) => {
                 ids.insert(*spec, id);
             }
