@@ -2549,11 +2549,11 @@ mod tests {
         let hero = object(&mut world, [-1.0, 1.45, 0.0]);
         let controller = attach(&mut world, hero, CharacterControllerComponent::default());
         let at = |world: &World| world.get::<Transform>(hero).unwrap().load().position;
-        let mut set = |world: &mut World,
-                       state: &mut ComponentRuntimeState,
-                       height: f32,
-                       speed: f32,
-                       seconds| {
+        let set = |world: &mut World,
+                   state: &mut ComponentRuntimeState,
+                   height: f32,
+                   speed: f32,
+                   seconds| {
             let mut c = world
                 .get_mut::<CharacterControllerComponent>(controller)
                 .unwrap();
