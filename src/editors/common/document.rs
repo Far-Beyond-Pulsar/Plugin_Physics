@@ -1,6 +1,8 @@
 //! The physics editors' document: [`ui_asset_editor::document`] with what is
 //! the physics editors' own.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use ui_asset_editor::document::{Kind, Text};
 
 use crate::assets::Asset;

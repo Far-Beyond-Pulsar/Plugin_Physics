@@ -8,6 +8,8 @@
 //! removed during play changes which of the two has a pose, and so which rig
 //! exists.
 
+#![cfg_attr(test, expect(clippy::disallowed_methods))]
+
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};

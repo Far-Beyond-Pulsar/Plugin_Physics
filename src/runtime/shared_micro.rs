@@ -93,7 +93,7 @@ fn shared_write_paths() {
         };
         // B. `shared_view` on the exclusive world (no gate), plain journal.
         let b = {
-            let (mut w, ids) = world(n);
+            let (w, ids) = world(n);
             let mut cursor = w.open_change_cursor::<SharedCell<Xf>>();
             let mut out = Vec::new();
             run(n, 9, |p| {
@@ -109,7 +109,7 @@ fn shared_write_paths() {
         };
         // C. same, coalesced cursor.
         let c = {
-            let (mut w, ids) = world(n);
+            let (w, ids) = world(n);
             let mut cursor = w.open_change_cursor_coalesced::<SharedCell<Xf>>();
             let mut out = Vec::new();
             run(n, 9, |p| {
@@ -125,7 +125,7 @@ fn shared_write_paths() {
         };
         // D. `write_many` through a SharedWorld, coalesced cursor, one thread.
         let d = {
-            let (mut w, ids) = world(n);
+            let (w, ids) = world(n);
             let mut cursor = w.open_change_cursor_coalesced::<SharedCell<Xf>>();
             let shared = SharedWorld::new(w);
             let mut out = Vec::new();
@@ -142,7 +142,7 @@ fn shared_write_paths() {
         };
         // E. four threads, disjoint slices, `write_many`, coalesced cursor.
         let e = {
-            let (mut w, ids) = world(n);
+            let (w, ids) = world(n);
             let mut cursor = w.open_change_cursor_coalesced::<SharedCell<Xf>>();
             let shared = SharedWorld::new(w);
             let mut out = Vec::new();
