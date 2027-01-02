@@ -1,4 +1,29 @@
-# Plugin_Physics
+# Physics
+
+Make objects fall, collide and rest. Physics adds rigid bodies, colliders, joints and character controllers, with editors for friction, bounce and which layers touch.
+
+## Get started
+
+1. Select an object and add a **ColliderComponent**, which gives it a solid shape.
+2. To make it move under gravity, also add a **RigidBodyComponent**. A floor needs only the collider.
+3. Press **Play in Editor**.
+
+The guide [Physics and collisions](https://github.com/Far-Beyond-Pulsar/docs/blob/main/public/docs/guides/game-dev/physics-and-collisions.md) walks through one example.
+
+The plugin comes with Pulsar and is on by default, so there is nothing to add to your project. To turn it off for a project, add this to the project's `Pulsar.toml`:
+
+```toml
+[plugins]
+"pulsar.physics" = false
+```
+
+## What you need
+
+- The Pulsar editor.
+
+The [current limits](#current-limits) are listed further down.
+
+## For developers
 
 Physics for the Pulsar editor and engine: asset types, five physics
 components, and a [Rapier](https://rapier.rs) simulation that runs on its own
@@ -21,7 +46,7 @@ as a git submodule at `plugins/vendor/physics_plugin`.
 - [Current limits](#current-limits)
 - [Source layout](#source-layout)
 
-## What it provides
+### What it provides
 
 | | |
 |---|---|
@@ -63,7 +88,7 @@ asset models but no editor; the editor links it with `editor` and `builtin`.
 A DLL build (`editor` without `builtin`) is loaded by the editor's plugin
 manager through `export_plugin!`.
 
-## Components
+### Components
 
 All five appear in the property panel's *Add component* list under
 **Physics**. Components are ordinary SceneDB components: they live on
@@ -82,7 +107,7 @@ The object keeps what the simulation already had of it, and is taken in once
 the value is corrected. A velocity that is not finite is replaced by the last
 one.
 
-### RigidBodyComponent
+#### RigidBodyComponent
 
 Makes an object move under the simulation.
 
@@ -100,7 +125,7 @@ Makes an object move under the simulation.
 
 One body per object: the first body component wins.
 
-#### Bodies under other objects
+##### Bodies under other objects
 
 A body starts where its object is in the world, under any number of parents, and
 its colliders are as large. What it does when something above it moves depends
@@ -118,7 +143,7 @@ A kinematic or static body does not touch the bodies and characters it is under
 Giving a body another parent puts it where its `Transform` then says. Under a
 physics grid's object the grid decides ([below](#physicsgridcomponent)).
 
-### ColliderComponent
+#### ColliderComponent
 
 A collision shape: box, sphere, capsule, cylinder or cone, with `center`,
 `rotation` (degrees, about its centre) and `axis`. It attaches to the body on
@@ -166,7 +191,7 @@ shows, with everything under it, or from the `.mesh` file it names, placed by
 that name the same file at the same scale share one shape in memory
 (`src/components/collider_asset.rs`).
 
-#### Under other objects
+##### Under other objects
 
 A collider is where its object is in the world, under any number of parents, and
 as large (`src/hierarchy.rs`). What takes it along is the nearest of these:
@@ -182,7 +207,7 @@ as large (`src/hierarchy.rs`). What takes it along is the nearest of these:
 
 One that is under nothing that moves is fixed scenery.
 
-### JointComponent
+#### JointComponent
 
 Constrains this object's body to another object's (`connected_object`, by
 name) or to the world when empty. Kinds: `Fixed`, `Hinge`, `Slider`,
@@ -199,7 +224,7 @@ property, which is saved with the game: a broken joint stays broken after a
 load, and after its component is disabled and enabled. `reconnect_joint`,
 unsetting `broken` or editing the joint joins it again.
 
-### CharacterControllerComponent
+#### CharacterControllerComponent
 
 A kinematic capsule mover built on Rapier's `KinematicCharacterController`:
 step height, slope limit, snap-to-ground and skin width. Scripts drive it:
@@ -258,7 +283,7 @@ shoes hold there, about 1 m/s each second: from a walk of 4 m/s it slides 8 m.
 A roof keeps rain and ice from the ground, which is looked for with one ray
 from its feet, and only where something is wet.
 
-### ForceFieldComponent
+#### ForceFieldComponent
 
 A region that pushes dynamic bodies: `Directional`, `Radial`, `Vortex` or
 `Drag`, with `strength`, `radius` and `falloff` (`Constant`, `Linear`,
@@ -270,7 +295,7 @@ it and with what that is under, also when physics moves those. `direction` and
 the axis of a `Vortex` are in the object's axes. `radius` is in metres, whatever
 the scale.
 
-### RagdollComponent
+#### RagdollComponent
 
 Turns the ragdoll of the object's skeletal mesh on and off. The bodies and
 joints are the mesh's `.physasset`. A mesh a `.physasset` names is otherwise
@@ -300,7 +325,7 @@ A knockdown with a get-up, as a script on the character:
 3. `set_ragdoll(false)` and play a get-up Montage (`anim_play_montage`). The
    mesh blends into it over `get_up_seconds`.
 
-### PhysicsGridComponent
+#### PhysicsGridComponent
 
 A moving interior: a ship, a train, a lift. What is in the box it names
 (`center`, `half_extents`, in the object's axes) is simulated as if the object
@@ -355,7 +380,7 @@ Not yet: water, moving ground, interiors seen by other plugins as solid ground,
 a joint between two grids that leaves each end on its own deck, and editing
 volumes in the viewport.
 
-## In the editor viewport
+### In the editor viewport
 
 The selected objects show their colliders (a character's capsule too) and their
 joints as lines: colliders in orange, a joint's anchors and axis in magenta and
@@ -364,7 +389,7 @@ the travel its limits leave the object in yellow. **Show All Colliders**
 green and triggers in blue. A mesh collider of more than 20 000 triangles is
 drawn as its bounds (`src/outline.rs`).
 
-## Asset types
+### Asset types
 
 | Asset | Extension | Contents |
 |---|---|---|
@@ -397,7 +422,7 @@ The editors add a few optional fields, all ignored by older readers:
 | `.physlayers` | `layers[].color` | `#rrggbb` swatch for the editor and debug draw |
 | `.physlayers` | `layers[].description` | Free-form notes |
 
-## The editors
+### The editors
 
 Each asset type has its own editor, a docked workspace of panels (drag them
 around, tab them together) over one shared document. Both give you:
@@ -410,7 +435,7 @@ around, tab them together) over one shared document. Both give you:
   that can't be read at all is left untouched until you choose *Start over*.
 - **Validation** with one-click repairs.
 
-### Physics Material editor (`.physmat`)
+#### Physics Material editor (`.physmat`)
 
 | Panel | What it does |
 |---|---|
@@ -424,7 +449,7 @@ The previews are closed-form, so they follow the sliders instantly, and the
 combine rules are Rapier's (the rule with the higher priority wins when the two
 materials ask for different ones).
 
-### Collision Layers editor (`.physlayers`)
+#### Collision Layers editor (`.physlayers`)
 
 | Panel | What it does |
 |---|---|
@@ -441,7 +466,7 @@ filter test). A one-sided entry silently does nothing, so the editor reports it
 and offers to make both collide or neither. The engine's masks are 32 bits wide,
 so there are at most 32 layers; a layer's position is its bit.
 
-## Events
+### Events
 
 Every component can raise events that scripts and Rust code hook like any
 other engine event. They live in Gamma's `physics` namespace, so scripts name
@@ -484,7 +509,7 @@ let _sub = hub.bus().subscribe_dyn(
 );
 ```
 
-## Asking and pushing the scene
+### Asking and pushing the scene
 
 From Rust, `physics_api::world` (in a game's own `src/`: `crate::plugins::physics`):
 
@@ -535,7 +560,7 @@ The simulation keeps three and brings the one nobody reads up to date with the
 colliders the last runs touched, so the cost follows what moved and not the size
 of the level, and a level at rest makes none.
 
-## Driving bodies step by step
+### Driving bodies step by step
 
 A push from the game thread is a frame old and the same for all of a frame's
 steps: too late for a stiff spring, a tire or a hull in water. A plugin that
@@ -565,7 +590,7 @@ the simulation, as anything in a step does. `drivers.rs` does all this; without 
 driver a step does none of it. With one, the colliders the last step moved are
 brought up to date for its rays before each step rather than once a run.
 
-## How it works
+### How it works
 
 SceneDB is the source of truth. Components are never copied into a second
 world; the simulation follows them through SceneDB's change journals.
@@ -696,7 +721,7 @@ per-instance tick could not see the other rows that colliders, joints and
 force fields relate to. `runtime.rs` has that single driver and knows no
 component by name; it does nothing while the session has no simulation.
 
-## Adding or changing a component
+### Adding or changing a component
 
 Behavior lives in the component's own file. A component registers a
 `PhysicsBehavior` next to its definition:
@@ -734,7 +759,7 @@ inventory::submit! {
 `order` decides application order within a run: bodies before the colliders
 that attach to them, colliders before the joints that connect bodies.
 
-## Threading, profiling and timing
+### Threading, profiling and timing
 
 - One simulation thread per session (not per address: two sessions in a
   process never share one), named `Pulsar-Physics`, a service of the engine's
@@ -751,7 +776,7 @@ that attach to them, colliders before the joints that connect bodies.
   `Publish` on the simulation thread. Plugins built before profiler sharing
   keep a private (never read) profiler.
 
-## Building and testing
+### Building and testing
 
 This crate depends on workspace dependencies, so it builds as a member of the
 Pulsar-Native workspace:
@@ -769,7 +794,7 @@ an idle scene sends nothing to the simulation, the level's gravity and
 `physics_enabled` apply, sessions do not share a simulation, and the thread
 stops with the last component and with the session.
 
-## Current limits
+### Current limits
 
 - A convex hull or triangle mesh collider that names a mesh file reads it on the
   physics thread the first time, which holds up that step.
@@ -800,7 +825,7 @@ stops with the last component and with the session.
   minutes, bodies creep by up to a few centimetres a second and never sleep.
 - `break_force` compares a joint's impulse per second, a rough measure.
 
-## Source layout
+### Source layout
 
 | File | Role |
 |---|---|
@@ -840,6 +865,6 @@ stops with the last component and with the session.
 | `src/editors/material/` | The Physics Material editor's panels |
 | `src/editors/layers/` | The Collision Layers editor's panels |
 
-## License
+### License
 
-MIT, as the rest of Pulsar.
+MPL-2.0, as the rest of Pulsar (`LICENSE`).

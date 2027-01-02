@@ -1,5 +1,8 @@
 [package]
 name = "physics_plugin"
+license = "MPL-2.0"
+authors = ["Far Beyond Pulsar"]
+repository = "https://github.com/Far-Beyond-Pulsar/Plugin_Physics"
 version = "0.1.1"
 edition = "2021"
 description = "Physics (`pulsar.physics`): the physics components, their Rapier simulation and the physics asset models; with `editor`, the asset editors. The plugin's root crate: `registrations` is the one place it registers what it contributes"
